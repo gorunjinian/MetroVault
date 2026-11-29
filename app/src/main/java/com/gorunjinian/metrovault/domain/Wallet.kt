@@ -37,6 +37,7 @@ import com.gorunjinian.metrovault.domain.service.scan.ExtendedKeyChecker
 import com.gorunjinian.metrovault.domain.service.scan.KeyCheck
 import com.gorunjinian.metrovault.domain.service.scan.KeyCheckWallet
 import com.gorunjinian.metrovault.domain.service.scan.ScanHandoff
+import com.gorunjinian.metrovault.domain.service.scan.ScanWallet
 import com.gorunjinian.metrovault.domain.service.scan.ScannedExtendedKey
 import com.gorunjinian.metrovault.domain.service.bitcoin.TransactionDecoder
 import com.gorunjinian.metrovault.domain.service.bitcoin.TransactionDetails
@@ -872,6 +873,37 @@ class   Wallet(context: Context) : WalletPassphrases {
     }
 
     // ==================== Scanned Keys and Transactions ====================
+
+    /**
+     * The open wallet as the scan router sees it (the router's `ScanContext.activeWallet`), or null
+     * when none is open. Its fingerprints and silent payment keys are the loaded ones, not the
+     * stored ones: a session passphrase gives the wallet, or a multisig's local key, another seed,
+     * and a PSBT made for the passphrase wallet names that seed's fingerprint.
+     */
+    suspend fun getActiveScanWallet(): ScanWallet? = withContext(Dispatchers.Default) {
+        val profile = getActiveWalletProfile() ?: return@withContext null
+        // A stateless wallet has no stored record; a stored one's fills in whatever isn't loaded
+        val stored = if (profile.isStateless) null else activeWalletId
+            ?.let { secureStorage.loadWalletMetadata(it, isDecoyMode) }
+            ?.let { ScanWallet.of(it) }
+        val loadedFingerprints = when (profile.kind) {
+            WalletKind.MULTISIG -> stored?.id
+                ?.let { id -> getCalculatedKeyFingerprints(id).map { it.calculatedFingerprint } }
+                .orEmpty()
+            else -> listOfNotNull(getActiveWalletState()?.fingerprint)
+        }.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        val silentPaymentKeys = if (profile.kind == WalletKind.SILENT_PAYMENT) getActiveSilentPaymentKeys() else null
+        ScanWallet(
+            id = stored?.id,
+            profile = profile,
+            isTestnet = isActiveWalletTestnet(),
+            fingerprints = loadedFingerprints.ifEmpty { stored?.fingerprints.orEmpty() },
+            silentPaymentScanPubKey = silentPaymentKeys?.scanPublicKey?.toHex()
+                ?: stored?.silentPaymentScanPubKey.orEmpty(),
+            silentPaymentSpendPubKey = silentPaymentKeys?.spendPublicKey?.toHex()
+                ?: stored?.silentPaymentSpendPubKey.orEmpty()
+        )
+    }
 
     /**
      * Checks scanned extended public keys against the open wallet's seed; see [ExtendedKeyChecker].

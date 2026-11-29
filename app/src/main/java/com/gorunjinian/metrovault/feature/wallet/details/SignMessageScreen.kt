@@ -16,17 +16,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.gorunjinian.metrovault.R
-import com.gorunjinian.metrovault.core.qr.QRDensity
 import com.gorunjinian.metrovault.core.ui.components.MetroTopBar
 import com.gorunjinian.metrovault.core.ui.components.SecureOutlinedTextField
 import com.gorunjinian.metrovault.core.ui.components.SegmentedToggle
 import com.gorunjinian.metrovault.core.util.SecurityUtils
 import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
 import com.gorunjinian.metrovault.feature.scan.components.ScannerView
+import com.gorunjinian.metrovault.feature.transaction.components.QrDensityButton
 import com.gorunjinian.metrovault.feature.transaction.components.SignedPSBTDisplay
 import com.gorunjinian.vaultovich.MessageSigning
-import kotlinx.coroutines.delay
-import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Sign/Verify Message Screen.
@@ -50,24 +48,11 @@ fun SignMessageScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
 
-    var showDensityMenu by remember { mutableStateOf(false) }
-
     val context = LocalContext.current
 
     LaunchedEffect(Unit) {
         viewModel.applyPrefilledAddress(prefilledAddress)
         takeScan?.invoke()?.let { viewModel.onScanHandedOver(it) }
-    }
-
-    /** Advance the animated signed-PSBT QR while it's visible. */
-    LaunchedEffect(uiState.signedQRResult, uiState.isQRPaused, uiState.showSignedPsbtDisplay) {
-        val result = uiState.signedQRResult ?: return@LaunchedEffect
-        if (uiState.showSignedPsbtDisplay && result.isAnimated && result.frames.size > 1 && !uiState.isQRPaused) {
-            while (true) {
-                delay(result.recommendedFrameDelayMs.milliseconds)
-                viewModel.advanceDisplayFrame()
-            }
-        }
     }
 
     // Back gesture: close the scanner or the signed-PSBT display before leaving the screen
@@ -97,36 +82,7 @@ fun SignMessageScreen(
                 actions = {
                     // QR density control, only while the signed message PSBT is displayed
                     if (uiState.showSignedPsbtDisplay && uiState.signedQRResult != null) {
-                        Box {
-                            IconButton(onClick = { showDensityMenu = true }) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_density),
-                                    contentDescription = "QR Density"
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = showDensityMenu,
-                                onDismissRequest = { showDensityMenu = false }
-                            ) {
-                                QRDensity.entries.forEach { density ->
-                                    DropdownMenuItem(
-                                        text = { Text(density.displayName) },
-                                        onClick = {
-                                            viewModel.setDensity(density)
-                                            showDensityMenu = false
-                                        },
-                                        leadingIcon = if (uiState.selectedDensity == density) {
-                                            {
-                                                Icon(
-                                                    painter = painterResource(R.drawable.ic_check),
-                                                    contentDescription = null
-                                                )
-                                            }
-                                        } else null
-                                    )
-                                }
-                            }
-                        }
+                        QrDensityButton(selected = uiState.selectedDensity, onSelect = viewModel::setDensity)
                     }
                 }
             )
@@ -163,15 +119,10 @@ fun SignMessageScreen(
                 ) {
                     SignedPSBTDisplay(
                         signedQRResult = uiState.signedQRResult!!,
-                        currentFrame = uiState.currentDisplayFrame,
                         selectedFormat = uiState.selectedOutputFormat,
-                        isPaused = uiState.isQRPaused,
                         isLoading = uiState.isRegeneratingQR,
                         title = "Message Signed",
                         scanAnotherLabel = "Scan Another Message PSBT",
-                        onPauseToggle = { viewModel.setQRPaused(it) },
-                        onPreviousFrame = { viewModel.previousDisplayFrame() },
-                        onNextFrame = { viewModel.advanceDisplayFrame() },
                         onFormatChange = { viewModel.setOutputFormat(it) },
                         onScanAnother = { viewModel.scanAnother() },
                         onDone = { viewModel.setShowSignedPsbtDisplay(false) }

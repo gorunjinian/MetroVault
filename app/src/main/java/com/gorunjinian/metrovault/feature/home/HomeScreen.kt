@@ -351,10 +351,9 @@ fun HomeScreen(
                             }
                         }
                         "fab" -> {
-                            // Scan stays disabled until the scan screen exists
                             HomeActionPill(
                                 onAdd = { showCreateDialog = true },
-                                onScan = null,
+                                onScan = { navController.navigate(Screen.Scan.createRoute(inWallet = false)) },
                                 modifier = Modifier.padding(bottom = 12.dp)
                             )
                         }

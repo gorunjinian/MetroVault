@@ -1,0 +1,111 @@
+package com.gorunjinian.metrovault.navigation
+
+import com.gorunjinian.metrovault.core.qr.OutputFormat
+import com.gorunjinian.metrovault.data.model.WalletKind
+import com.gorunjinian.metrovault.data.model.WalletProfile
+import com.gorunjinian.metrovault.domain.service.bitcoin.SignMessageRequest
+import com.gorunjinian.metrovault.domain.service.multisig.MultisigSetupFormat
+import com.gorunjinian.metrovault.domain.service.scan.InvalidKind
+import com.gorunjinian.metrovault.domain.service.scan.KeyMatch
+import com.gorunjinian.metrovault.domain.service.scan.ScanAction
+import com.gorunjinian.metrovault.domain.service.scan.ScanNetwork
+import com.gorunjinian.metrovault.domain.service.scan.ScannedPayload
+import com.gorunjinian.metrovault.domain.service.scan.SeedFormat
+import com.gorunjinian.metrovault.domain.service.scan.SignatureEncoding
+import com.gorunjinian.metrovault.domain.service.scan.WalletTarget
+import com.gorunjinian.metrovault.feature.scan.unopenedMessage
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+/**
+ * Where a scan read inside a wallet opens, and what the scan screen says when nothing does. Wallet
+ * features go through [routeFor], so a scan reaches only screens the wallet offers.
+ */
+class ScanDestinationsTest {
+
+    private val singleSig = WalletProfile(WalletKind.SINGLE_SIG, isStateless = false)
+    private val silentPayment = WalletProfile(WalletKind.SILENT_PAYMENT, isStateless = false)
+    private val multisig = WalletProfile(WalletKind.MULTISIG, isStateless = false)
+    private val statelessSingleSig = WalletProfile(WalletKind.SINGLE_SIG, isStateless = true)
+    private val profiles = listOf(singleSig, silentPayment, multisig, statelessSingleSig)
+
+    private val here = WalletTarget.ActiveWallet
+
+    private val signPsbt = ScanAction.SignPsbt(
+        ScannedPayload.Psbt("cHNidP8=", OutputFormat.UR_MODERN, setOf("73c5da0a")), here, KeyMatch.MATCHED
+    )
+    private val signMessagePsbt = ScanAction.SignMessagePsbt(
+        ScannedPayload.MessagePsbt("cHNidP8=", OutputFormat.UR_LEGACY, setOf("73c5da0a")), here, KeyMatch.MATCHED
+    )
+    private val signTextRequest = ScanAction.SignTextRequest(
+        ScannedPayload.SignRequest(SignMessageRequest.parse("signmessage m/84h/0h/0h/0/5 ascii:hi")!!), here
+    )
+    private val verifySignedMessage = ScanAction.VerifySignedMessage(ScannedPayload.SignedMessage("m", "a", "s"))
+    private val verifySignature =
+        ScanAction.VerifySignature(ScannedPayload.Signature("sig", SignatureEncoding.BIP322_SIMPLE))
+    private val checkAddress = ScanAction.CheckAddress(ScannedPayload.Address("bc1qexample", ScanNetwork.MAINNET), here)
+    private val importMultisig =
+        ScanAction.ImportMultisig(ScannedPayload.MultisigSetup("wsh(...)", MultisigSetupFormat.DESCRIPTOR))
+
+    private val noScreenYet = listOf(
+        ScanAction.SilentPaymentAddressOwnership(
+            ScannedPayload.SilentPaymentAddress("sp1example", ScanNetwork.MAINNET, "02aa", "03bb"),
+            activeWalletOwns = true,
+            ownerWalletIds = emptyList()
+        ),
+        ScanAction.CheckExtendedKeys(ScannedPayload.ExtendedKeys(emptyList()), here, KeyMatch.NO_KEY_INFO),
+        ScanAction.ImportSeed(ScannedPayload.Seed(List(12) { "word$it" }, SeedFormat.WORDS), emptyList()),
+        ScanAction.ShowTransaction(ScannedPayload.RawTransaction("00", "txid")),
+        ScanAction.ShowText(ScannedPayload.Text("hello")),
+        ScanAction.Unsupported(ScannedPayload.Text("hello"), "Not here."),
+        ScanAction.Rejected(ScannedPayload.Invalid(InvalidKind.PSBT, "Damaged."))
+    )
+
+    @Test
+    fun `a single-sig wallet opens every screen that takes a scan`() {
+        assertEquals(Screen.ScanPSBT.route, signPsbt.screenIn(singleSig))
+        for (action in listOf(signMessagePsbt, signTextRequest, verifySignedMessage, verifySignature)) {
+            assertEquals("$action", Screen.SignMessage.createRoute(), action.screenIn(singleSig))
+        }
+        assertEquals(Screen.CheckAddress.route, checkAddress.screenIn(singleSig))
+        assertEquals(Screen.ImportMultisig.route, importMultisig.screenIn(singleSig))
+        assertEquals(Screen.ScanPSBT.route, signPsbt.screenIn(statelessSingleSig))
+    }
+
+    @Test
+    fun `a scan reaches only screens the wallet offers`() {
+        // Multisig wallets have no Sign/Verify Message
+        assertNull(verifySignedMessage.screenIn(multisig))
+        assertNull(verifySignature.screenIn(multisig))
+        assertEquals(Screen.ScanPSBT.route, signPsbt.screenIn(multisig))
+        assertEquals(Screen.CheckAddress.route, checkAddress.screenIn(multisig))
+        // Silent payment wallets have no address list to check
+        assertNull(checkAddress.screenIn(silentPayment))
+        assertEquals(Screen.SignMessage.createRoute(), signMessagePsbt.screenIn(silentPayment))
+    }
+
+    @Test
+    fun `importing a multisig setup doesn't depend on the open wallet`() {
+        for (profile in profiles) assertEquals("$profile", Screen.ImportMultisig.route, importMultisig.screenIn(profile))
+    }
+
+    @Test
+    fun `actions without a screen yet open nothing`() {
+        for (profile in profiles) {
+            for (action in noScreenYet) assertNull("$action on $profile", action.screenIn(profile))
+        }
+    }
+
+    @Test
+    fun `an unopened scan says why, or what it holds`() {
+        assertEquals("Not here.", ScanAction.Unsupported(ScannedPayload.Text("x"), "Not here.").unopenedMessage(ScannedPayload.Text("x")))
+        val damaged = ScannedPayload.Invalid(InvalidKind.PSBT, "Damaged.")
+        assertEquals("Damaged.", ScanAction.Rejected(damaged).unopenedMessage(damaged))
+        val text = ScannedPayload.Text("hello")
+        assertEquals(
+            "This QR code holds plain text, which the scanner can't open here yet.",
+            ScanAction.ShowText(text).unopenedMessage(text)
+        )
+    }
+}

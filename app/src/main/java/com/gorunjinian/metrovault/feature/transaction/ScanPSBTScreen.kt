@@ -1,253 +1,56 @@
 package com.gorunjinian.metrovault.feature.transaction
 
-import android.annotation.SuppressLint
-import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.gorunjinian.metrovault.R
-import com.gorunjinian.metrovault.core.logging.AppLog
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.gorunjinian.metrovault.core.ui.components.MetroTopBar
-import com.gorunjinian.metrovault.domain.Wallet
-import com.gorunjinian.metrovault.data.model.InputSigningRefusal
-import com.gorunjinian.metrovault.data.model.PsbtDetails
 import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
-import com.gorunjinian.metrovault.domain.service.scan.ScannedPayload
 import com.gorunjinian.metrovault.feature.scan.components.ScannerView
-import com.gorunjinian.metrovault.feature.scan.mismatchMessage
-import com.gorunjinian.metrovault.feature.transaction.components.OutputWithType
+import com.gorunjinian.metrovault.feature.transaction.ScanPSBTViewModel.Stage
+import com.gorunjinian.metrovault.feature.transaction.components.QrDensityButton
 import com.gorunjinian.metrovault.feature.transaction.components.SignedPSBTDisplay
 import com.gorunjinian.metrovault.feature.transaction.components.TransactionConfirmation
-import com.gorunjinian.metrovault.core.qr.AnimatedQRResult
-import com.gorunjinian.metrovault.core.qr.OutputFormat
-import com.gorunjinian.metrovault.core.qr.QRCodeUtils
-import com.gorunjinian.metrovault.core.qr.QRDensity
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import kotlin.time.Duration.Companion.milliseconds
-
-/**
- * Appended to a refusal the user may waive with "Sign Anyway": what the override gives up, and the
- * one habit that turns the missing data into an exploitable attack.
- */
-private const val SIGN_ANYWAY_NOTE =
-    "Sign anyway only if you have not signed this transaction before. Signing the same inputs " +
-        "twice enables a fee attack."
 
 /**
  * PSBT scanning and signing: scan a PSBT in any supported QR format, review it, sign it, and show
- * the result as a QR again. [ScannerView] does the scanning; this screen takes the PSBT from there.
+ * the result as a QR again. [ScannerView] does the scanning and [ScanPSBTViewModel] the rest; this
+ * file shows the stage it is at.
  *
  * @param takeScan Returns, once, the scan another screen opened this one with; null when there is none
  */
-
 @Composable
-@SuppressLint("DefaultLocale")
 fun ScanPSBTScreen(
-    wallet: Wallet,
     onBack: () -> Unit,
-    takeScan: (() -> CompletedScan?)? = null
+    takeScan: (() -> CompletedScan?)? = null,
+    viewModel: ScanPSBTViewModel = viewModel()
 ) {
-    // ==================== State ====================
-    var scannedPSBT by remember { mutableStateOf<String?>(null) }
-    var psbtDetails by remember { mutableStateOf<PsbtDetails?>(null) }
-    var outputsWithType by remember { mutableStateOf<List<OutputWithType>?>(null) }
-    var signedPSBT by remember { mutableStateOf<String?>(null) }
-    var signedQRResult by remember { mutableStateOf<AnimatedQRResult?>(null) }
-    var errorMessage by remember { mutableStateOf("") }
-    var isProcessing by remember { mutableStateOf(false) }
-    var alternativePathsUsed by remember { mutableStateOf<List<String>>(emptyList()) }  // Track alternative paths (Stage 2)
-    // Track when Stage 3 (address-lookup fallback) fired. Surfaces a warning banner
-    // in the signed-transaction display so users notice when their coordinator/source
-    // wallet is producing PSBTs without correct BIP32 derivation metadata.
-    var addressLookupFallbackUsed by remember { mutableStateOf(false) }
-    var addressLookupInputIndices by remember { mutableStateOf<List<Int>>(emptyList()) }
-    var signingRefusals by remember { mutableStateOf<List<InputSigningRefusal>>(emptyList()) }
-    // Set when the last attempt was refused for missing previous transactions — the one refusal
-    // the user may waive. Offers "Sign Anyway" on the confirmation screen for exactly that attempt.
-    var signAnywayAvailable by remember { mutableStateOf(false) }
-
-    // Starts true when a scan was handed over, so the camera isn't started just to be stopped again
-    var isParsingPSBT by remember { mutableStateOf(takeScan != null) }
-
-    // Animated QR display state (for signed output)
-    var currentDisplayFrame by remember { mutableIntStateOf(0) }
-    var selectedOutputFormat by remember { mutableStateOf(OutputFormat.UR_LEGACY) }
-    var selectedDensity by remember { mutableStateOf(QRDensity.HIGH) }
-    var isQRPaused by remember { mutableStateOf(false) }
-    var isRegeneratingQR by remember { mutableStateOf(false) }
-    
-    // Finalization state (single-sig or fully-signed multi-sig)
-    var canFinalize by remember { mutableStateOf(false) }
-    var isFinalized by remember { mutableStateOf(false) }
-    var finalizedTxHex by remember { mutableStateOf<String?>(null) }
-
-    val wallets by wallet.wallets.collectAsState()
-    val scope = rememberCoroutineScope()
-
-    // ==================== Animated QR Display Timer ====================
-    LaunchedEffect(signedQRResult, isQRPaused) {
-        signedQRResult?.let { result ->
-            if (result.isAnimated && result.frames.size > 1 && !isQRPaused) {
-                while (true) {
-                    delay(result.recommendedFrameDelayMs.milliseconds)
-                    if (!isQRPaused) {
-                        currentDisplayFrame = (currentDisplayFrame + 1) % result.frames.size
-                    }
-                }
-            }
-        }
-    }
-
-    // ==================== Reset Function ====================
-    fun resetScanner() {
-        scannedPSBT = null
-        psbtDetails = null
-        outputsWithType = null
-        signedPSBT = null
-        signedQRResult = null
-        errorMessage = ""
-        alternativePathsUsed = emptyList()
-        addressLookupFallbackUsed = false
-        addressLookupInputIndices = emptyList()
-        signingRefusals = emptyList()
-        signAnywayAvailable = false
-        currentDisplayFrame = 0
-        canFinalize = false
-        isFinalized = false
-        finalizedTxHex = null
-    }
-
-    // ==================== Scanning ====================
-    /** Parse a scanned PSBT for review; the signed PSBT goes back in [replyFormat]. */
-    fun openPsbt(psbtBase64: String, replyFormat: OutputFormat) {
-        scannedPSBT = psbtBase64
-        selectedOutputFormat = replyFormat
-        errorMessage = ""
-        isParsingPSBT = true
-
-        // Parse PSBT details and compute output types on background thread
-        // to avoid blocking the Main thread during composition
-        scope.launch(Dispatchers.IO) {
-            val details = wallet.getPsbtDetails(psbtBase64)
-
-            // Also pre-compute output types on background thread
-            // (this can involve expensive address scanning)
-            val computedOutputsWithType = details?.outputs?.let { outputs ->
-                val ownership = wallet.classifyPsbtOutputs(psbtBase64, outputs.map { it.address })
-                outputs.zip(ownership) { output, owner -> OutputWithType.of(output, owner) }
-            }
-
-            // Switch back to Main thread for state updates
-            withContext(Dispatchers.Main) {
-                if (details != null && computedOutputsWithType != null) {
-                    psbtDetails = details
-                    outputsWithType = computedOutputsWithType
-                } else {
-                    errorMessage = "Failed to parse PSBT. Invalid format or unsupported transaction type."
-                    scannedPSBT = null
-                }
-                isParsingPSBT = false
-            }
-        }
-    }
-
-    /** Whether [payload] is a PSBT to review; otherwise says why not and the camera keeps scanning. */
-    fun handlePayload(payload: ScannedPayload): Boolean {
-        when (payload) {
-            is ScannedPayload.Psbt -> openPsbt(payload.base64, payload.replyFormat)
-            is ScannedPayload.MessagePsbt -> openPsbt(payload.base64, payload.replyFormat)
-            else -> {
-                errorMessage = payload.mismatchMessage("a transaction to sign")
-                return false
-            }
-        }
-        return true
-    }
+    val uiState by viewModel.uiState.collectAsState()
+    val stage = uiState.stage
 
     LaunchedEffect(Unit) {
-        val scan = takeScan?.invoke()
-        if (scan == null || !handlePayload(scan.payload)) isParsingPSBT = false
+        viewModel.begin(takeScan?.invoke())
     }
-
-    // ==================== Signing ====================
-    // The first attempt always runs strict. `trustWitnessUtxo` is the user's explicit "Sign Anyway"
-    // for a multi-input segwit v0 PSBT that omits its previous transactions (see PsbtSigner).
-    fun signScannedPsbt(trustWitnessUtxo: Boolean) {
-        val psbtToSign = scannedPSBT ?: return
-        scope.launch {
-            isProcessing = true
-            errorMessage = ""
-            signAnywayAvailable = false
-
-            try {
-                val signingResult = withContext(Dispatchers.Default) {
-                    wallet.signPsbt(psbtToSign, trustWitnessUtxo = trustWitnessUtxo)
-                }
-
-                when (signingResult) {
-                    is Wallet.PsbtSigningResult.Success -> {
-                        val signed = signingResult.signedPsbt
-
-                        // Track alternative paths used (Stage 2)
-                        alternativePathsUsed = signingResult.alternativePathsUsed
-                        // Track Stage 3 fallback — surfaces a warning banner
-                        // on the signed-display screen.
-                        addressLookupFallbackUsed = signingResult.usedAddressLookupFallback
-                        addressLookupInputIndices = signingResult.addressLookupInputIndices
-                        // Inputs that are ours but were refused: the result is
-                        // only a partial signature and must say so.
-                        signingRefusals = signingResult.refusals
-
-                        // Check if this PSBT can be finalized (all required signatures present)
-                        canFinalize = withContext(Dispatchers.Default) {
-                            wallet.canFinalize(signed)
-                        }
-
-                        // Use smart QR generation for animated support
-                        val qrResult = withContext(Dispatchers.Default) {
-                            QRCodeUtils.generateSmartPSBTQR(
-                                signed,
-                                density = selectedDensity
-                            )
-                        }
-
-                        signedPSBT = signed
-                        signedQRResult = qrResult
-                        currentDisplayFrame = 0
-
-                        if (qrResult == null) {
-                            errorMessage = "Failed to generate QR code"
-                        }
-                    }
-                    is Wallet.PsbtSigningResult.Failure -> {
-                        val missingPreviousTx = signingResult.refusals.any {
-                            it is InputSigningRefusal.MissingPreviousTransaction
-                        }
-                        errorMessage = if (missingPreviousTx) {
-                            "${signingResult.message}\n\n$SIGN_ANYWAY_NOTE"
-                        } else {
-                            signingResult.message
-                        }
-                        signAnywayAvailable = missingPreviousTx
-                    }
-                }
-            } catch (e: Exception) {
-                errorMessage = "Signing error: ${e.message}"
-            } finally {
-                isProcessing = false
-            }
-        }
-    }
-
-    // State for density dropdown menu in TopAppBar
-    var showDensityMenu by remember { mutableStateOf(false) }
-
 
     Scaffold(
         topBar = {
@@ -255,85 +58,12 @@ fun ScanPSBTScreen(
                 title = "Sign PSBT",
                 onBack = onBack,
                 actions = {
-                    // Only show density button when signed transaction is displayed
-                    if (signedPSBT != null && signedQRResult != null) {
-                        // Finalized badge
-                        if (isFinalized) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.tertiaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                                shape = androidx.compose.foundation.shape.RoundedCornerShape(6.dp)
-                            ) {
-                                Text(
-                                    text = "Finalized",
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
-                                )
-                            }
+                    if (stage is Stage.Signed) {
+                        if (stage.showsFinalized) {
+                            FinalizedBadge()
                             Spacer(modifier = Modifier.width(8.dp))
                         }
-                        
-                        Box {
-                            IconButton(onClick = { showDensityMenu = true }) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_density),
-                                    contentDescription = "QR Density"
-                                )
-                            }
-                            
-                            DropdownMenu(
-                                expanded = showDensityMenu,
-                                onDismissRequest = { showDensityMenu = false }
-                            ) {
-                                QRDensity.entries.forEach { density ->
-                                    DropdownMenuItem(
-                                        text = { Text(density.displayName) },
-                                        onClick = {
-                                            // Trigger density change
-                                            if (density != selectedDensity) {
-                                                selectedDensity = density
-                                                currentDisplayFrame = 0
-                                                isRegeneratingQR = true
-                                                val previousResult = signedQRResult
-                                                scope.launch {
-                                                    val newQR = withContext(Dispatchers.Default) {
-                                                        // Generate appropriate QR based on finalization state
-                                                        if (isFinalized && finalizedTxHex != null) {
-                                                            QRCodeUtils.generateRawTxQR(
-                                                                finalizedTxHex!!,
-                                                                format = selectedOutputFormat,
-                                                                density = density
-                                                            )
-                                                        } else {
-                                                            QRCodeUtils.generateSmartPSBTQR(
-                                                                signedPSBT!!,
-                                                                format = selectedOutputFormat,
-                                                                density = density
-                                                            )
-                                                        }
-                                                    }
-                                                    if (newQR != null) {
-                                                        signedQRResult = newQR
-                                                    } else {
-                                                        signedQRResult = previousResult
-                                                        AppLog.w("ScanPSBTScreen") { "QR generation failed for density $density, keeping previous" }
-                                                    }
-                                                    isRegeneratingQR = false
-                                                }
-                                            }
-                                            showDensityMenu = false
-                                        },
-                                        leadingIcon = if (selectedDensity == density) {
-                                            { Icon(painterResource(
-                                                R.drawable.ic_check),
-                                                contentDescription = null)
-                                            }
-                                        } else null
-                                    )
-                                }
-                            }
-                        }
+                        QrDensityButton(selected = uiState.density, onSelect = viewModel::setDensity)
                     }
                 }
             )
@@ -346,191 +76,89 @@ fun ScanPSBTScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            when {
-                // ==================== PARSING PSBT LOADING STATE ====================
-                isParsingPSBT -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(64.dp),
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Spacer(modifier = Modifier.height(16.dp))
-                            Text(
-                                text = "Parsing transaction...",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                }
-                
-                // ==================== SIGNED TRANSACTION DISPLAY ====================
-                signedPSBT != null && signedQRResult != null -> {
-                    SignedPSBTDisplay(
-                        signedQRResult = signedQRResult!!,
-                        currentFrame = currentDisplayFrame,
-                        selectedFormat = selectedOutputFormat,
-                        isPaused = isQRPaused,
-                        isLoading = isRegeneratingQR,
-                        alternativePathsUsed = alternativePathsUsed,
-                        addressLookupFallbackUsed = addressLookupFallbackUsed,
-                        addressLookupInputIndices = addressLookupInputIndices,
-                refusals = signingRefusals,
-                        canFinalize = canFinalize,
-                        isFinalized = isFinalized,
-                        onFinalize = {
-                            // Finalize the PSBT and generate raw tx QR
-                            isRegeneratingQR = true
-                            scope.launch {
-                                val result = withContext(Dispatchers.Default) {
-                                    wallet.finalizePsbt(signedPSBT!!)
-                                }
-                                when (result) {
-                                    is com.gorunjinian.metrovault.domain.service.psbt.PsbtService.FinalizePsbtResult.Success -> {
-                                        finalizedTxHex = result.txHex
-                                        val txQR = withContext(Dispatchers.Default) {
-                                            QRCodeUtils.generateRawTxQR(
-                                                result.txHex,
-                                                format = selectedOutputFormat,
-                                                density = selectedDensity
-                                            )
-                                        }
-                                        if (txQR != null) {
-                                            signedQRResult = txQR
-                                            isFinalized = true
-                                            currentDisplayFrame = 0
-                                        }
-                                    }
-                                    is com.gorunjinian.metrovault.domain.service.psbt.PsbtService.FinalizePsbtResult.Failure -> {
-                                        AppLog.e("ScanPSBTScreen") { "Finalization failed: ${result.message}" }
-                                    }
-                                }
-                                isRegeneratingQR = false
-                            }
-                        },
-                        onToggleView = {
-                            // Toggle between finalized tx and signed PSBT view
-                            isRegeneratingQR = true
-                            scope.launch {
-                                val newQR = withContext(Dispatchers.Default) {
-                                    if (isFinalized) {
-                                        // Switch to signed PSBT view
-                                        QRCodeUtils.generateSmartPSBTQR(
-                                            signedPSBT!!,
-                                            format = selectedOutputFormat,
-                                            density = selectedDensity
-                                        )
-                                    } else {
-                                        // Switch to finalized tx view
-                                        finalizedTxHex?.let {
-                                            QRCodeUtils.generateRawTxQR(
-                                                it,
-                                                format = selectedOutputFormat,
-                                                density = selectedDensity
-                                            )
-                                        }
-                                    }
-                                }
-                                if (newQR != null) {
-                                    signedQRResult = newQR
-                                    isFinalized = !isFinalized
-                                    currentDisplayFrame = 0
-                                }
-                                isRegeneratingQR = false
-                            }
-                        },
-                        onPauseToggle = { isQRPaused = it },
-                        onPreviousFrame = {
-                            val totalFrames = signedQRResult!!.frames.size
-                            currentDisplayFrame = (currentDisplayFrame - 1 + totalFrames) % totalFrames
-                        },
-                        onNextFrame = {
-                            val totalFrames = signedQRResult!!.frames.size
-                            currentDisplayFrame = (currentDisplayFrame + 1) % totalFrames
-                        },
-                        onFormatChange = { newFormat ->
-                            selectedOutputFormat = newFormat
-                            currentDisplayFrame = 0
-                            isRegeneratingQR = true
-                            // Regenerate QR in new format - keep previous result if generation fails
-                            val previousResult = signedQRResult
-                            scope.launch {
-                                val newQR = withContext(Dispatchers.Default) {
-                                    // Generate appropriate QR based on finalization state
-                                    if (isFinalized && finalizedTxHex != null) {
-                                        QRCodeUtils.generateRawTxQR(
-                                            finalizedTxHex!!,
-                                            format = newFormat,
-                                            density = selectedDensity
-                                        )
-                                    } else {
-                                        QRCodeUtils.generateSmartPSBTQR(
-                                            signedPSBT!!,
-                                            format = newFormat,
-                                            density = selectedDensity
-                                        )
-                                    }
-                                }
-                                // Only update if generation succeeded
-                                if (newQR != null) {
-                                    signedQRResult = newQR
-                                } else {
-                                    // Keep previous result and revert format selection
-                                    signedQRResult = previousResult
-                                    AppLog.w("ScanPSBTScreen") { "QR generation failed for format $newFormat, keeping previous" }
-                                }
-                                isRegeneratingQR = false
-                            }
-                        },
-                        onScanAnother = { resetScanner() },
-                        onDone = onBack
-                    )
-                }
+            when (stage) {
+                // Blank for the moment until the screen knows whether a scan was handed over
+                Stage.Starting -> {}
 
-                // ==================== TRANSACTION DETAILS CONFIRMATION ====================
-                psbtDetails != null && scannedPSBT != null && outputsWithType != null -> {
-                    // Surface an early notice for an unverified multisig wallet (the authoritative
-                    // block lives in Wallet.signPsbt; this just disables Sign and explains why).
-                    val activeMultisigMeta = wallet.getActiveWalletId()?.let { id ->
-                        wallets.find { it.id == id }
-                    }?.takeIf { it.isMultisig }
-                    val signBlockedReason = if (activeMultisigMeta != null && !wallet.isMultisigRegistered(activeMultisigMeta)) {
-                        "This multisig wallet isn't verified yet. Register it from Wallet Details before signing."
+                is Stage.Scanning -> ScannerView(
+                    onScan = viewModel::onScan,
+                    errorMessage = stage.error,
+                    modifier = Modifier.weight(1f)
+                )
+
+                Stage.Parsing -> ParsingIndicator()
+
+                is Stage.Reviewing -> TransactionConfirmation(
+                    psbtDetails = stage.details,
+                    outputsWithType = stage.outputs,
+                    isProcessing = stage.isSigning,
+                    errorMessage = stage.error,
+                    onSign = { viewModel.sign(trustWitnessUtxo = false) },
+                    onSignAnyway = if (stage.signAnywayAvailable) {
+                        { viewModel.sign(trustWitnessUtxo = true) }
                     } else {
                         null
-                    }
-                    TransactionConfirmation(
-                        psbtDetails = psbtDetails!!,
-                        outputsWithType = outputsWithType!!,
-                        isProcessing = isProcessing,
-                        errorMessage = errorMessage,
-                        onSign = { signScannedPsbt(trustWitnessUtxo = false) },
-                        onSignAnyway = if (signAnywayAvailable) {
-                            { signScannedPsbt(trustWitnessUtxo = true) }
-                        } else {
-                            null
-                        },
-                        onCancel = { resetScanner() },
-                        signBlockedReason = signBlockedReason
-                    )
-                }
+                    },
+                    onCancel = viewModel::scanAgain,
+                    signBlockedReason = stage.signBlockedReason
+                )
 
-                // ==================== CAMERA SCANNING VIEW ====================
-                else -> {
-                    ScannerView(
-                        onScan = { handlePayload(it.payload) },
-                        errorMessage = errorMessage,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+                is Stage.Signed -> SignedPSBTDisplay(
+                    signedQRResult = stage.qr,
+                    selectedFormat = uiState.outputFormat,
+                    isLoading = stage.isDrawingQr,
+                    errorMessage = stage.error,
+                    alternativePathsUsed = stage.signing.alternativePathsUsed,
+                    addressLookupFallbackUsed = stage.signing.usedAddressLookupFallback,
+                    addressLookupInputIndices = stage.signing.addressLookupInputIndices,
+                    refusals = stage.signing.refusals,
+                    canFinalize = stage.canFinalize,
+                    isFinalized = stage.showsFinalized,
+                    onFinalize = { viewModel.showFinalized(true) },
+                    onToggleView = { viewModel.showFinalized(!stage.showsFinalized) },
+                    onFormatChange = viewModel::setOutputFormat,
+                    onScanAnother = viewModel::scanAgain,
+                    onDone = onBack
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun ParsingIndicator() {
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(64.dp),
+                color = MaterialTheme.colorScheme.primary
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = "Parsing transaction...",
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+}
+
+/** Marks the top bar while the QR shows the finalized transaction rather than the signed PSBT. */
+@Composable
+private fun FinalizedBadge() {
+    Surface(
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+        shape = RoundedCornerShape(6.dp)
+    ) {
+        Text(
+            text = "Finalized",
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold
+        )
     }
 }

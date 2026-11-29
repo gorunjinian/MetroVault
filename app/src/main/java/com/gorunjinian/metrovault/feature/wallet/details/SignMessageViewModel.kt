@@ -70,14 +70,13 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
         // changes, since the address shown is the one derived from that path.
         val pendingSignRequest: SignMessageRequest? = null,
 
-        // The signed message PSBT, displayed via SignedPSBTDisplay for the watching wallet to scan.
+        // The signed message PSBT, displayed via SignedPSBTDisplay (which plays its frames) for
+        // the watching wallet to scan.
         val signedMessagePsbt: String? = null,
         val signedQRResult: AnimatedQRResult? = null,
         val showSignedPsbtDisplay: Boolean = false,
-        val currentDisplayFrame: Int = 0,
         val selectedOutputFormat: OutputFormat = OutputFormat.UR_LEGACY,
         val selectedDensity: QRDensity = QRDensity.HIGH,
-        val isQRPaused: Boolean = false,
         val isRegeneratingQR: Boolean = false
     ) {
         // Sign if address+message only, Verify if all three
@@ -335,7 +334,6 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
                                         successMessage = "Message signed successfully ✓",
                                         signedMessagePsbt = signed.signedPsbtBase64,
                                         signedQRResult = qr,
-                                        currentDisplayFrame = 0,
                                         showSignedPsbtDisplay = qr != null,
                                         errorMessage = if (qr == null) "Failed to generate QR code" else ""
                                     )
@@ -422,7 +420,7 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
     /** Regenerate the signed-PSBT QR for the current format/density, keeping the old QR on failure. */
     private fun regenerateSignedQr() {
         val psbt = _uiState.value.signedMessagePsbt ?: return
-        _uiState.update { it.copy(currentDisplayFrame = 0, isRegeneratingQR = true) }
+        _uiState.update { it.copy(isRegeneratingQR = true) }
         viewModelScope.launch {
             val state = _uiState.value
             val newQR = withContext(Dispatchers.Default) {
@@ -445,24 +443,6 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
 
     fun setShowSignedPsbtDisplay(show: Boolean) {
         _uiState.update { it.copy(showSignedPsbtDisplay = show) }
-    }
-
-    fun setQRPaused(paused: Boolean) {
-        _uiState.update { it.copy(isQRPaused = paused) }
-    }
-
-    fun advanceDisplayFrame() {
-        _uiState.update { state ->
-            val totalFrames = state.signedQRResult?.frames?.size ?: return
-            state.copy(currentDisplayFrame = (state.currentDisplayFrame + 1) % totalFrames)
-        }
-    }
-
-    fun previousDisplayFrame() {
-        _uiState.update { state ->
-            val totalFrames = state.signedQRResult?.frames?.size ?: return
-            state.copy(currentDisplayFrame = (state.currentDisplayFrame - 1 + totalFrames) % totalFrames)
-        }
     }
 
     /** Leaves the signed-PSBT display, clears the request and opens the scanner for the next one. */

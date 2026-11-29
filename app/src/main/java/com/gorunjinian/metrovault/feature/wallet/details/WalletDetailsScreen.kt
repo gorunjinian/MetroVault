@@ -42,6 +42,7 @@ fun WalletDetailsScreen(
     userPreferencesRepository: UserPreferencesRepository,
     onOpenFeature: (WalletFeature) -> Unit,
     onVerifyMultisig: (walletId: String) -> Unit,
+    onScan: () -> Unit,
     onLock: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -115,12 +116,11 @@ fun WalletDetailsScreen(
 
     Scaffold(
         floatingActionButton = {
-            // Disabled until the scan screen exists
             CollapsibleFab(
                 icon = painterResource(R.drawable.ic_qr_code_scanner),
                 text = "Scan a QR",
                 expanded = scanExpanded,
-                onClick = null
+                onClick = onScan
             )
         },
         topBar = {

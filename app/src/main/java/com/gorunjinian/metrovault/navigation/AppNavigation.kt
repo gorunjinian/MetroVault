@@ -34,6 +34,7 @@ import com.gorunjinian.metrovault.data.repository.UserPreferencesRepository
 import com.gorunjinian.metrovault.feature.auth.SetupPasswordScreen
 import com.gorunjinian.metrovault.feature.auth.UnlockScreen
 import com.gorunjinian.metrovault.feature.home.HomeScreen
+import com.gorunjinian.metrovault.feature.scan.ScanScreen
 import com.gorunjinian.metrovault.feature.settings.AboutScreen
 import com.gorunjinian.metrovault.feature.transaction.CheckAddressScreen
 import com.gorunjinian.metrovault.feature.transaction.ScanPSBTScreen
@@ -113,6 +114,10 @@ sealed class Screen(val route: String) {
         }
     }
     object ScanPSBT : Screen("scan_psbt")
+    /** The scanner behind the Scan buttons, opened from Home or from inside a wallet. */
+    object Scan : Screen("scan?inWallet={inWallet}") {
+        fun createRoute(inWallet: Boolean): String = "scan?inWallet=$inWallet"
+    }
     object ExportOptions : Screen("export_options")
     object CoordinatorExport : Screen("coordinator_export")
     object ExportMultiSig : Screen("export_multisig")
@@ -383,6 +388,7 @@ fun AppNavigation(
                 userPreferencesRepository = userPreferencesRepository,
                 onOpenFeature = { feature -> navController.openWalletFeature(wallet, feature) },
                 onVerifyMultisig = { walletId -> navController.navigate(Screen.VerifyMultisig.createRoute(walletId)) },
+                onScan = { navController.navigate(Screen.Scan.createRoute(inWallet = true)) },
                 onLock = { navController.navigateToUnlockAfterManualLock() },
                 onBack = {
                     if (navController.previousBackStackEntry != null) {
@@ -459,9 +465,36 @@ fun AppNavigation(
 
         composable(Screen.ScanPSBT.route) { backStackEntry ->
             ScanPSBTScreen(
-                wallet = wallet,
                 takeScan = backStackEntry.rememberScanTaker(wallet.scanHandoff),
                 onBack = { navController.navigateBackOr(Screen.Home) }
+            )
+        }
+
+        composable(
+            route = Screen.Scan.route,
+            arguments = listOf(
+                navArgument("inWallet") {
+                    type = NavType.BoolType
+                    defaultValue = false
+                }
+            )
+        ) { backStackEntry ->
+            val inWallet = backStackEntry.arguments?.getBoolean("inWallet") ?: false
+            ScanScreen(
+                wallet = wallet,
+                inWallet = inWallet,
+                onBack = { navController.navigateBackOr(Screen.Home) },
+                onOpen = { action, scan ->
+                    // Only scans read inside a wallet open a screen so far; from Home they're described
+                    val route = if (inWallet) wallet.getActiveWalletProfile()?.let { action.screenIn(it) } else null
+                    if (route != null) {
+                        // The screen replaces the scanner, so leaving it returns to where Scan was pressed
+                        navController.navigateWithScan(route, scan, wallet.scanHandoff) {
+                            popUpTo(backStackEntry.destination.id) { inclusive = true }
+                        }
+                    }
+                    route != null
+                }
             )
         }
 

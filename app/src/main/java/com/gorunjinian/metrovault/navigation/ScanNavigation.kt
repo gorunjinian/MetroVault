@@ -5,7 +5,10 @@ import androidx.compose.runtime.remember
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import androidx.navigation.NavOptionsBuilder
+import com.gorunjinian.metrovault.data.model.WalletFeature
+import com.gorunjinian.metrovault.data.model.WalletProfile
 import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
+import com.gorunjinian.metrovault.domain.service.scan.ScanAction
 import com.gorunjinian.metrovault.domain.service.scan.ScanHandoff
 
 /** Set on a screen's entry by [navigateWithScan]. */
@@ -35,3 +38,28 @@ internal fun NavBackStackEntry.rememberScanTaker(handoff: ScanHandoff): (() -> C
     remember(this) {
         savedStateHandle.get<String>(SCAN_TICKET)?.let { ticket -> { handoff.take(ticket) } }
     }
+
+/**
+ * The screen that takes [this] action when it was scanned in a wallet with [profile], or null when
+ * no screen takes it yet. Wallet features go through [routeFor], so a scan can't reach a screen
+ * the wallet doesn't offer.
+ */
+internal fun ScanAction.screenIn(profile: WalletProfile): String? = when (this) {
+    is ScanAction.SignPsbt -> WalletFeature.SIGN_PSBT.routeFor(profile)
+    // Sign/Verify Message shows a message-signing PSBT's message before signing it
+    is ScanAction.SignMessagePsbt,
+    is ScanAction.SignTextRequest,
+    is ScanAction.VerifySignedMessage,
+    is ScanAction.VerifySignature -> WalletFeature.SIGN_MESSAGE.routeFor(profile)
+    is ScanAction.CheckAddress -> WalletFeature.CHECK_ADDRESS.routeFor(profile)
+    is ScanAction.ImportMultisig -> Screen.ImportMultisig.route
+    // No screen for these yet
+    is ScanAction.SilentPaymentAddressOwnership,
+    is ScanAction.CheckExtendedKeys,
+    is ScanAction.ImportSeed,
+    is ScanAction.ShowTransaction,
+    is ScanAction.ShowText -> null
+    // Explained under the camera instead
+    is ScanAction.Unsupported,
+    is ScanAction.Rejected -> null
+}
