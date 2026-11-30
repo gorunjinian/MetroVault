@@ -91,6 +91,9 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
 
     private var prefillApplied = false
 
+    // Opened with no wallet (a signature scanned on Home): only verifying is possible
+    private var verifyOnly = false
+
     /** The active wallet's kind comes from storage — resolve it off the main thread. */
     private val walletKindLookup = viewModelScope.launch {
         val isSilentPayment = withContext(Dispatchers.IO) { wallet.isActiveSilentPayment() }
@@ -111,6 +114,11 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
         if (!address.isNullOrBlank()) {
             _uiState.update { it.copy(addressInput = address) }
         }
+    }
+
+    /** Set before anything is scanned or signed, when the screen opens with no wallet. */
+    fun setVerifyOnly(value: Boolean) {
+        verifyOnly = value
     }
 
     // ========== Input fields ==========
@@ -185,8 +193,8 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
 
     private fun fillIn(input: MessageScanInput) {
         when (input) {
-            is MessageScanInput.MessagePsbt -> stageMessagePsbt(input.base64)
-            is MessageScanInput.Request -> stageSignRequest(input.request)
+            is MessageScanInput.MessagePsbt -> if (verifyOnly) refuseSigning() else stageMessagePsbt(input.base64)
+            is MessageScanInput.Request -> if (verifyOnly) refuseSigning() else stageSignRequest(input.request)
             is MessageScanInput.Address -> _uiState.update {
                 it.copy(
                     addressInput = input.address,
@@ -222,6 +230,17 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    /** A signing request scanned with no wallet open. */
+    private fun refuseSigning() {
+        _uiState.update {
+            it.copy(
+                errorMessage = "This QR code holds a message-signing request. Signing needs a wallet: " +
+                    "scan it from inside the wallet it's for.",
+                successMessage = ""
+            )
+        }
+    }
+
     /** A scanned BIP-322 message-signing PSBT: validate and fill the request, don't sign yet. */
     private fun stageMessagePsbt(psbtBase64: String) {
         viewModelScope.launch {
@@ -239,8 +258,7 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
                                 signatureInput = "",
                                 signatureFormat = MessageSigning.SignatureFormat.BIP322,
                                 pendingMessagePsbt = psbtBase64,
-                                pendingSignRequest = null,
-                                successMessage = "Message-signing request."
+                                pendingSignRequest = null
                             )
                         }
                     },
@@ -295,8 +313,7 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
                             MessageSigning.SignatureFormat.ELECTRUM
                         } else {
                             it.signatureFormat
-                        },
-                        successMessage = "Message-signing request."
+                        }
                     )
                 }
             } finally {
@@ -312,7 +329,7 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
             val state = _uiState.value
             _uiState.update { it.copy(isProcessing = true, errorMessage = "", successMessage = "") }
             try {
-                if (state.canSign) {
+                if (state.canSign && !verifyOnly) {
                     val pending = state.pendingMessagePsbt
                     if (pending != null) {
                         // A scanned message-signing PSBT: sign it and show the signed PSBT QR.

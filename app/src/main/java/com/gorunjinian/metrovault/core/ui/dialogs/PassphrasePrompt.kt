@@ -55,18 +55,21 @@ class PassphrasePromptState(
     /**
      * Calls [onReady] once the wallet can be opened: right away when nothing is missing, otherwise
      * after the user enters the passphrase (for a multisig, the passphrase of each local key that
-     * needs one). Never called if the user cancels.
+     * needs one).
+     *
+     * @param onCancel Called instead when the wallet won't open: the user backed out, or the
+     *   wallet's key couldn't be read. Not called when a newer request replaces this one.
      */
-    fun open(metadata: WalletMetadata, onReady: () -> Unit) = start {
+    fun open(metadata: WalletMetadata, onCancel: () -> Unit = {}, onReady: () -> Unit) = start {
         val prompts = when {
             metadata.isMultisig -> multisigPrompts(metadata.id)
             wallet.needsPassphraseInput(metadata.id) -> {
                 val note = if (metadata.hasPassphrase) null else OLDER_VERSION_NOTE
-                listOf(walletPrompt(metadata, note) ?: return@start)
+                listOf(walletPrompt(metadata, note) ?: return@start onCancel())
             }
             else -> emptyList()
         }
-        if (askAll(prompts)) onReady()
+        if (askAll(prompts)) onReady() else onCancel()
     }
 
     /**

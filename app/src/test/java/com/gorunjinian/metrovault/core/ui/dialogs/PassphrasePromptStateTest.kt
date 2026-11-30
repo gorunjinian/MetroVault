@@ -71,6 +71,9 @@ class PassphrasePromptStateTest {
     /** The wallets that became ready to open, in order. */
     private val ready = mutableListOf<String>()
 
+    /** The wallets that won't open, in order. */
+    private val cancelled = mutableListOf<String>()
+
     private fun metadata(id: String, hasPassphrase: Boolean = false, isMultisig: Boolean = false) = WalletMetadata(
         id = id,
         name = "Wallet $id",
@@ -83,7 +86,8 @@ class PassphrasePromptStateTest {
 
     private fun key(id: String) = KeyPassphraseInfo(id, "Key $id", "fp-$id", listOf("seed-$id"))
 
-    private fun open(metadata: WalletMetadata) = state.open(metadata) { ready += metadata.id }
+    private fun open(metadata: WalletMetadata) =
+        state.open(metadata, onCancel = { cancelled += metadata.id }) { ready += metadata.id }
 
     private fun passphraseWallet(id: String, hasPassphrase: Boolean = true): WalletMetadata {
         wallet.needing += id
@@ -106,6 +110,7 @@ class PassphrasePromptStateTest {
         assertEquals(listOf("plain", "multi"), ready)
         assertNull(state.current)
         assertTrue(wallet.entered.isEmpty())
+        assertTrue(cancelled.isEmpty())
     }
 
     // ==================== Single-seed wallets ====================
@@ -126,6 +131,7 @@ class PassphrasePromptStateTest {
         assertEquals(listOf("a" to "secret"), wallet.entered)
         assertEquals(listOf("a"), ready)
         assertNull(state.current)
+        assertTrue(cancelled.isEmpty())
     }
 
     @Test
@@ -147,6 +153,7 @@ class PassphrasePromptStateTest {
         assertNull(state.current)
         assertTrue(wallet.entered.isEmpty())
         assertTrue(ready.isEmpty())
+        assertEquals(listOf("a"), cancelled)
     }
 
     @Test
@@ -191,6 +198,7 @@ class PassphrasePromptStateTest {
 
         assertNull(state.current)
         assertTrue(ready.isEmpty())
+        assertEquals("the caller still hears it won't open", listOf("a"), cancelled)
     }
 
     // ==================== Adding a passphrase ====================
@@ -265,6 +273,7 @@ class PassphrasePromptStateTest {
         assertNull(state.current)
         assertEquals(listOf("k1" to "one"), wallet.entered)
         assertTrue(ready.isEmpty())
+        assertEquals(listOf("multi"), cancelled)
     }
 
     // ==================== One wallet at a time ====================
@@ -280,6 +289,7 @@ class PassphrasePromptStateTest {
         assertEquals(listOf("b" to "secret"), wallet.entered)
         assertEquals(listOf("b"), ready)
         assertNull("the dropped request must not come back", state.current)
+        assertTrue("a replaced request wasn't cancelled by the user", cancelled.isEmpty())
     }
 
     @Test

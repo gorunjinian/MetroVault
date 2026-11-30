@@ -270,12 +270,12 @@ class ScanRouter(private val seedFingerprint: (List<String>) -> String?) {
 
     private companion object {
         val PSBT_SIGNING = Eligibility(
-            noWalletReason = "There's no wallet in this vault to sign it with.",
+            noWalletReason = "There's no wallet to sign it with.",
             refusal = { null }
         )
 
         val MESSAGE_PSBT_SIGNING = Eligibility(
-            noWalletReason = "No wallet in this vault can sign messages."
+            noWalletReason = "None of your wallets can sign messages."
         ) { wallet ->
             if (wallet.profile.supports(WalletFeature.SIGN_MESSAGE)) null else "Multisig wallets can't sign messages."
         }
@@ -287,7 +287,7 @@ class ScanRouter(private val seedFingerprint: (List<String>) -> String?) {
                 DeterministicWallet.hardened(1) -> ScanNetwork.TESTNET
                 else -> null
             }
-            return Eligibility(noWalletReason = "No wallet in this vault can sign this request.") { wallet ->
+            return Eligibility(noWalletReason = "None of your wallets can sign this request.") { wallet ->
                 when {
                     !wallet.profile.supports(WalletFeature.SIGN_MESSAGE) -> "Multisig wallets can't sign messages."
                     wallet.profile.kind == WalletKind.SILENT_PAYMENT ->
@@ -299,7 +299,7 @@ class ScanRouter(private val seedFingerprint: (List<String>) -> String?) {
         }
 
         fun addressCheck(network: ScanNetwork) = Eligibility(
-            noWalletReason = "No wallet in this vault can check a ${network.label} address."
+            noWalletReason = "None of your wallets can check a ${network.label} address."
         ) { wallet ->
             when {
                 !wallet.profile.supports(WalletFeature.CHECK_ADDRESS) ->
@@ -310,7 +310,7 @@ class ScanRouter(private val seedFingerprint: (List<String>) -> String?) {
         }
 
         fun keyCheck(networks: Set<ScanNetwork>) = Eligibility(
-            noWalletReason = "No single-signature wallet in this vault is on this key's network."
+            noWalletReason = "You have no single-signature wallet on this key's network."
         ) { wallet ->
             when {
                 wallet.profile.kind != WalletKind.SINGLE_SIG -> "Only single-signature wallets can check extended public keys."

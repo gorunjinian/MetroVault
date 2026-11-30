@@ -17,6 +17,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
+import androidx.navigation.NavOptionsBuilder
 import androidx.navigation.NavType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -128,13 +129,14 @@ sealed class Screen(val route: String) {
     object SilentPaymentExport : Screen("silent_payment_export")
     object SPAddress : Screen("sp_address")
     object BIP85Derive : Screen("bip85_derive")
-    object SignMessage : Screen("sign_message?address={address}") {
-        fun createRoute(address: String? = null): String {
-            return if (address != null) {
-                "sign_message?address=${encodeNavArg(address)}"
-            } else {
-                "sign_message"
-            }
+    object SignMessage : Screen("sign_message?address={address}&verifyOnly={verifyOnly}") {
+        /** @param verifyOnly Open with no wallet, to verify signatures only */
+        fun createRoute(address: String? = null, verifyOnly: Boolean = false): String {
+            val args = listOfNotNull(
+                address?.let { "address=${encodeNavArg(it)}" },
+                "verifyOnly=true".takeIf { verifyOnly }
+            )
+            return if (args.isEmpty()) "sign_message" else "sign_message?" + args.joinToString("&")
         }
     }
     object CheckAddress : Screen("check_address")
@@ -480,21 +482,31 @@ fun AppNavigation(
             )
         ) { backStackEntry ->
             val inWallet = backStackEntry.arguments?.getBoolean("inWallet") ?: false
+            // Every screen opened from here replaces the scanner, so leaving it returns to where
+            // Scan was pressed: Home closes a wallet the scan opened, as it does any other
+            val replaceScanner: NavOptionsBuilder.() -> Unit = {
+                popUpTo(backStackEntry.destination.id) { inclusive = true }
+            }
             ScanScreen(
                 wallet = wallet,
                 inWallet = inWallet,
                 onBack = { navController.navigateBackOr(Screen.Home) },
                 onOpen = { action, scan ->
-                    // Only scans read inside a wallet open a screen so far; from Home they're described
-                    val route = if (inWallet) wallet.getActiveWalletProfile()?.let { action.screenIn(it) } else null
-                    if (route != null) {
-                        // The screen replaces the scanner, so leaving it returns to where Scan was pressed
-                        navController.navigateWithScan(route, scan, wallet.scanHandoff) {
-                            popUpTo(backStackEntry.destination.id) { inclusive = true }
-                        }
+                    // On Home, the scan screen has opened the wallet the action needs, if any
+                    val profile = wallet.getActiveWalletProfile()
+                    val route = if (inWallet) {
+                        profile?.let { action.screenIn(it) }
+                    } else {
+                        action.screenWithoutWallet() ?: profile?.let { action.screenIn(it) }
                     }
+                    if (route != null) navController.navigateWithScan(route, scan, wallet.scanHandoff, replaceScanner)
                     route != null
-                }
+                },
+                onImportSeed = { stateless, scan ->
+                    val route = if (stateless) Screen.ImportStateless.route else Screen.ImportWallet.route
+                    navController.navigateWithScan(route, scan, wallet.scanHandoff, replaceScanner)
+                },
+                onOpenWallet = { navController.navigate(Screen.WalletDetails.route, replaceScanner) }
             )
         }
 
@@ -641,6 +653,10 @@ fun AppNavigation(
                     type = NavType.StringType
                     nullable = true
                     defaultValue = null
+                },
+                navArgument("verifyOnly") {
+                    type = NavType.BoolType
+                    defaultValue = false
                 }
             )
         ) { backStackEntry ->
@@ -648,6 +664,7 @@ fun AppNavigation(
             SignMessageScreen(
                 onBack = { navController.navigateBackOr(Screen.Home) },
                 prefilledAddress = address,
+                verifyOnly = backStackEntry.arguments?.getBoolean("verifyOnly") ?: false,
                 takeScan = backStackEntry.rememberScanTaker(wallet.scanHandoff)
             )
         }

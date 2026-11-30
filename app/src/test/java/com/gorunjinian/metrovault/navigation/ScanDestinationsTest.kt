@@ -13,14 +13,17 @@ import com.gorunjinian.metrovault.domain.service.scan.ScannedPayload
 import com.gorunjinian.metrovault.domain.service.scan.SeedFormat
 import com.gorunjinian.metrovault.domain.service.scan.SignatureEncoding
 import com.gorunjinian.metrovault.domain.service.scan.WalletTarget
+import com.gorunjinian.metrovault.feature.scan.HomeScanStep
+import com.gorunjinian.metrovault.feature.scan.homeStep
 import com.gorunjinian.metrovault.feature.scan.unopenedMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * Where a scan read inside a wallet opens, and what the scan screen says when nothing does. Wallet
- * features go through [routeFor], so a scan reaches only screens the wallet offers.
+ * Where a scan opens, inside a wallet or on Home with none, and what the scan screen says when
+ * nothing does. Wallet features go through [routeFor], so a scan reaches only screens the wallet
+ * offers.
  */
 class ScanDestinationsTest {
 
@@ -95,6 +98,46 @@ class ScanDestinationsTest {
         for (profile in profiles) {
             for (action in noScreenYet) assertNull("$action on $profile", action.screenIn(profile))
         }
+    }
+
+    // ==================== From Home ====================
+
+    @Test
+    fun `verifying and importing a multisig open with no wallet`() {
+        assertEquals(Screen.SignMessage.createRoute(verifyOnly = true), verifySignedMessage.screenWithoutWallet())
+        assertEquals(Screen.SignMessage.createRoute(verifyOnly = true), verifySignature.screenWithoutWallet())
+        assertEquals(Screen.ImportMultisig.route, importMultisig.screenWithoutWallet())
+        for (action in listOf(signPsbt, signMessagePsbt, signTextRequest, checkAddress) + noScreenYet) {
+            assertNull("$action", action.screenWithoutWallet())
+        }
+    }
+
+    @Test
+    fun `the scan screen opens at once exactly what has a screen without a wallet`() {
+        val home = WalletTarget.Resolved("w1")
+        val actions = listOf(
+            signPsbt.copy(target = home),
+            signMessagePsbt.copy(target = home),
+            signTextRequest.copy(target = home),
+            checkAddress.copy(target = home),
+            verifySignedMessage,
+            verifySignature,
+            importMultisig
+        ) + noScreenYet
+        for (action in actions) {
+            assertEquals("$action", action.screenWithoutWallet() != null, action.homeStep() == HomeScanStep.OpenNow)
+        }
+    }
+
+    @Test
+    fun `sign message routes carry only the arguments given`() {
+        assertEquals("sign_message", Screen.SignMessage.createRoute())
+        assertEquals("sign_message?verifyOnly=true", Screen.SignMessage.createRoute(verifyOnly = true))
+        assertEquals("sign_message?address=bc1qx", Screen.SignMessage.createRoute(address = "bc1qx"))
+        assertEquals(
+            "sign_message?address=bc1qx&verifyOnly=true",
+            Screen.SignMessage.createRoute(address = "bc1qx", verifyOnly = true)
+        )
     }
 
     @Test

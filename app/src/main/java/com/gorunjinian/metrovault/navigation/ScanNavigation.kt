@@ -63,3 +63,27 @@ internal fun ScanAction.screenIn(profile: WalletProfile): String? = when (this) 
     is ScanAction.Unsupported,
     is ScanAction.Rejected -> null
 }
+
+/**
+ * The screen that takes [this] action with no wallet open (scanned on Home), or null when it needs
+ * one. Agrees with [com.gorunjinian.metrovault.feature.scan.HomeScanStep.OpenNow].
+ */
+internal fun ScanAction.screenWithoutWallet(): String? = when (this) {
+    is ScanAction.ImportMultisig -> Screen.ImportMultisig.route
+    // Verifying needs only the address, the message and the signature
+    is ScanAction.VerifySignedMessage,
+    is ScanAction.VerifySignature -> Screen.SignMessage.createRoute(verifyOnly = true)
+    // These need a wallet
+    is ScanAction.SignPsbt,
+    is ScanAction.SignMessagePsbt,
+    is ScanAction.SignTextRequest,
+    is ScanAction.CheckAddress,
+    is ScanAction.CheckExtendedKeys,
+    is ScanAction.SilentPaymentAddressOwnership -> null
+    // Not opened by a screen, or no screen yet
+    is ScanAction.ImportSeed,
+    is ScanAction.ShowTransaction,
+    is ScanAction.ShowText,
+    is ScanAction.Unsupported,
+    is ScanAction.Rejected -> null
+}

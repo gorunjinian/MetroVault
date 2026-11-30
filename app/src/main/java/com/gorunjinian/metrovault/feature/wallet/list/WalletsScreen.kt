@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -361,51 +362,7 @@ fun WalletCard(
                                 // In edit mode, use primary color to hint it's editable
                                 color = if (isEditMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                             )
-                            // Testnet badge
-                            if (isTestnet) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.secondaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    shape = RoundedCornerShape(4.dp)
-                                ) {
-                                    Text(
-                                        text = "Testnet",
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                }
-                            }
-                            // Multi-Sig badge
-                            if (isMultisig) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.tertiaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                                    shape = RoundedCornerShape(4.dp)
-                                ) {
-                                    Text(
-                                        text = "Multi-Sig",
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                }
-                            }
-                            // Silent Payments badge
-                            if (isSilentPayment) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    shape = RoundedCornerShape(4.dp)
-                                ) {
-                                    Text(
-                                        text = "Silent Payments",
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                }
-                            }
+                            WalletBadges(isTestnet = isTestnet, isMultisig = isMultisig, isSilentPayment = isSilentPayment)
                         }
                         if (masterFingerprint.isNotEmpty() && !isEditMode && !isMultisig) {
                             Text(
@@ -468,6 +425,32 @@ fun WalletCard(
                 }
             }
         }
+    }
+}
+
+/** The badges after a wallet's name, each emitted into the caller's row. */
+@Composable
+fun WalletBadges(isTestnet: Boolean, isMultisig: Boolean, isSilentPayment: Boolean) {
+    if (isTestnet) {
+        WalletBadge("Testnet", MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
+    }
+    if (isMultisig) {
+        WalletBadge("Multi-Sig", MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer)
+    }
+    if (isSilentPayment) {
+        WalletBadge("Silent Payments", MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer)
+    }
+}
+
+@Composable
+private fun WalletBadge(text: String, color: Color, contentColor: Color) {
+    Surface(color = color, contentColor = contentColor, shape = RoundedCornerShape(4.dp)) {
+        Text(
+            text = text,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium
+        )
     }
 }
 

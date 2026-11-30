@@ -36,6 +36,7 @@ import com.gorunjinian.vaultovich.MessageSigning
  * QR display used by the Sign PSBT flow. All flow state and protocol calls live in
  * [SignMessageViewModel]; this file is UI only.
  *
+ * @param verifyOnly Opened with no wallet (a signature scanned on Home), so it only verifies
  * @param takeScan Returns, once, the scan another screen opened this one with; null when there is none
  */
 
@@ -44,6 +45,7 @@ fun SignMessageScreen(
     viewModel: SignMessageViewModel = viewModel(),
     onBack: () -> Unit,
     prefilledAddress: String? = null,
+    verifyOnly: Boolean = false,
     takeScan: (() -> CompletedScan?)? = null
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -51,6 +53,7 @@ fun SignMessageScreen(
     val context = LocalContext.current
 
     LaunchedEffect(Unit) {
+        viewModel.setVerifyOnly(verifyOnly)
         viewModel.applyPrefilledAddress(prefilledAddress)
         takeScan?.invoke()?.let { viewModel.onScanHandedOver(it) }
     }
@@ -69,6 +72,8 @@ fun SignMessageScreen(
                     } else {
                         "Scan Message QR"
                     }
+                } else if (verifyOnly) {
+                    "Verify Message"
                 } else {
                     "Sign/Verify Message"
                 },
@@ -146,7 +151,10 @@ fun SignMessageScreen(
                         )
                     ) {
                         Text(
-                            text = if (uiState.isSilentPayment) {
+                            text = if (verifyOnly) {
+                                "Verify a signature with the address, the message exactly as it was " +
+                                "signed, and the signature."
+                            } else if (uiState.isSilentPayment) {
                                 "Verify signatures, or sign messages for your silent payment addresses by " +
                                 "scanning the message-signing QR from the watching wallet."
                             } else {
@@ -265,13 +273,14 @@ fun SignMessageScreen(
                     )
 
                     IconTextButton(
-                        text = "Sign by QR",
+                        text = if (verifyOnly) "Scan Message QR" else "Sign by QR",
                         iconRes = R.drawable.ic_qr_code_scanner,
                         enabled = !uiState.isProcessing,
                         onClick = { viewModel.startScanning(MessageScanTarget.MESSAGE) }
                     )
 
-                    if (uiState.signatureInput.isNotBlank()) {
+                    // Re-showing a signature that came from elsewhere serves no one
+                    if (!verifyOnly && uiState.signatureInput.isNotBlank()) {
                         IconTextButton(
                             text = "Show Signature QR",
                             iconRes = R.drawable.ic_qr_code_2,
@@ -324,7 +333,7 @@ fun SignMessageScreen(
                     Button(
                         onClick = { viewModel.signOrVerify() },
                         modifier = Modifier.fillMaxWidth(),
-                        enabled = (uiState.canSign || uiState.canVerify) && !uiState.isProcessing
+                        enabled = (uiState.canVerify || (uiState.canSign && !verifyOnly)) && !uiState.isProcessing
                     ) {
                         if (uiState.isProcessing) {
                             CircularProgressIndicator(
@@ -332,7 +341,7 @@ fun SignMessageScreen(
                                 color = MaterialTheme.colorScheme.onPrimary
                             )
                         } else {
-                            Text(if (uiState.canVerify) "Verify" else "Sign")
+                            Text(if (uiState.canVerify || verifyOnly) "Verify" else "Sign")
                         }
                     }
 

@@ -1,5 +1,6 @@
 package com.gorunjinian.metrovault.feature.scan
 
+import com.gorunjinian.metrovault.domain.service.scan.ChooseReason
 import com.gorunjinian.metrovault.domain.service.scan.ScanAction
 import com.gorunjinian.metrovault.domain.service.scan.ScannedPayload
 
@@ -36,6 +37,40 @@ fun ScanAction.unopenedMessage(payload: ScannedPayload): String = when (this) {
     is ScanAction.Unsupported -> reason
     is ScanAction.Rejected -> invalid.reason
     else -> "This QR code holds ${payload.label}, which the scanner can't open here yet."
+}
+
+/**
+ * The line above the wallet picker, saying why the user is choosing a wallet for [action].
+ *
+ * @param reason Why the router couldn't pick one itself
+ */
+fun pickerMessage(action: ScanAction, reason: ChooseReason): String {
+    val (subject, task) = when (action) {
+        is ScanAction.SignPsbt -> "this transaction" to "sign it"
+        is ScanAction.SignMessagePsbt, is ScanAction.SignTextRequest -> "this message-signing request" to "sign it"
+        is ScanAction.CheckAddress -> "this address" to "check it"
+        else -> "this QR code" to "take it"
+    }
+    return when (reason) {
+        ChooseReason.SEVERAL_MATCH -> "Several of your wallets hold a key in $subject. Which one should $task?"
+        ChooseReason.NO_MATCH -> "None of your wallets' keys appear in $subject. You can still pick one to try."
+        ChooseReason.NOT_DETERMINABLE ->
+            "${subject.replaceFirstChar { it.uppercase() }} doesn't say which wallet it's for. Which one should $task?"
+    }
+}
+
+/**
+ * Warns that a scanned seed is already saved, as the wallets named [walletNames]. Never says
+ * "vault": that would hint that there is more than one.
+ */
+fun seedDuplicateMessage(walletNames: List<String>): String {
+    val quoted = walletNames.map { "\"$it\"" }
+    val names = if (quoted.size <= 1) {
+        quoted.joinToString()
+    } else {
+        quoted.dropLast(1).joinToString() + " and " + quoted.last()
+    }
+    return "This seed is already saved as $names."
 }
 
 /**
