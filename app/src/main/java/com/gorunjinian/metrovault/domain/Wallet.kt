@@ -653,27 +653,8 @@ class   Wallet(context: Context) : WalletPassphrases {
                 "No wallet is currently active. Please open a wallet first."
             )
 
-        // Multisig signing gates (security boundary — runs before any signature is produced):
-        // 1) the wallet must be explicitly verified/registered, and
-        // 2) no output may deceptively claim to be our change while pointing elsewhere.
-        if (activeMetadata.isMultisig) {
-            if (!isMultisigRegistered(activeMetadata)) {
-                return PsbtSigningResult.Failure(
-                    WalletSigningService.SigningError.WALLET_NOT_VERIFIED,
-                    "Verify & register this multisig wallet before signing."
-                )
-            }
-            activeMetadata.multisigConfig?.let { config ->
-                val validation = multisigChangeValidator.validate(psbtString, config)
-                if (validation is MultisigChangeValidator.Result.Mismatch) {
-                    return PsbtSigningResult.Failure(
-                        WalletSigningService.SigningError.CHANGE_OUTPUT_MISMATCH,
-                        "Output #${validation.outputIndex} claims to be your change but does not match this " +
-                            "wallet's registered descriptor. Signing refused."
-                    )
-                }
-            }
-        }
+        // The authoritative run of the multisig gates; the review ran them already
+        multisigGateFailure(activeMetadata, psbtString)?.let { return it }
 
         val result = if (activeMetadata.isMultisig) {
             // Multisig: delegate to signing service
@@ -709,6 +690,43 @@ class   Wallet(context: Context) : WalletPassphrases {
             is WalletSigningService.SigningResult.Failure ->
                 PsbtSigningResult.Failure(result.error, result.message, result.refusals)
         }
+    }
+
+    /**
+     * The multisig signing gates, a security boundary run before any signature is produced: the
+     * wallet must be explicitly verified/registered, and no output may deceptively claim to be
+     * its change while pointing elsewhere. Null when [metadata] may sign [psbtString], and for any
+     * wallet that isn't multisig.
+     */
+    private fun multisigGateFailure(metadata: WalletMetadata, psbtString: String): PsbtSigningResult.Failure? {
+        if (!metadata.isMultisig) return null
+        if (!isMultisigRegistered(metadata)) {
+            return PsbtSigningResult.Failure(
+                WalletSigningService.SigningError.WALLET_NOT_VERIFIED,
+                "This multisig wallet isn't verified yet. Register it from Wallet Details before signing."
+            )
+        }
+        val config = metadata.multisigConfig ?: return null
+        val validation = multisigChangeValidator.validate(psbtString, config)
+        if (validation is MultisigChangeValidator.Result.Mismatch) {
+            return PsbtSigningResult.Failure(
+                WalletSigningService.SigningError.CHANGE_OUTPUT_MISMATCH,
+                "Output #${validation.outputIndex} claims to be your change but does not match this " +
+                    "wallet's registered descriptor. Signing refused."
+            )
+        }
+        return null
+    }
+
+    /**
+     * Why the open wallet can't sign [psbtString], for the review to show before Sign is pressed;
+     * null when nothing blocks it. These are the gates [signPsbt] applies again, run early so a
+     * refused transaction never asks for a cosigner seed held off the phone.
+     */
+    fun signingBlockedReason(psbtString: String): String? {
+        if (statelessWalletManager.get() != null) return null
+        val metadata = activeWalletId?.let { secureStorage.loadWalletMetadata(it, isDecoyMode) } ?: return null
+        return multisigGateFailure(metadata, psbtString)?.message
     }
 
     fun getPsbtDetails(psbtString: String): PsbtDetails? {

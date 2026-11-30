@@ -71,8 +71,9 @@ class ScanPSBTViewModel(application: Application) : AndroidViewModel(application
         data object Parsing : Stage
 
         /**
-         * @property signBlockedReason Why signing is blocked (an unverified multisig wallet); the
-         *   authoritative check is in [Wallet.signPsbt]
+         * @property signBlockedReason Why signing is blocked ([Wallet.signingBlockedReason]: an
+         *   unverified multisig wallet, or an output posing as its change). Checked before any
+         *   cosigner seed is asked for; [Wallet.signPsbt] checks again
          * @property signAnywayAvailable The last attempt was refused for a check the user may waive
          * @property cosignersToScan The multisig cosigners whose seed the user keeps off the phone
          *   ([Wallet.getCosignersToScan]); signing asks for one of them first
@@ -175,21 +176,13 @@ class ScanPSBTViewModel(application: Application) : AndroidViewModel(application
                     psbt = psbt,
                     details = details,
                     outputs = details.outputs.zip(ownership) { output, owner -> OutputWithType.of(output, owner) },
-                    signBlockedReason = signBlockedReason(),
+                    signBlockedReason = wallet.signingBlockedReason(psbt),
                     cosignersToScan = wallet.getCosignersToScan(),
                     hasSavedKeys = wallet.activeMultisigHasSavedKeys()
                 )
             }
             setStage(review ?: Stage.Scanning("Failed to parse PSBT. Invalid format or unsupported transaction type."))
         }
-    }
-
-    /** Set for an unverified multisig wallet, which can't sign until it's registered. */
-    private fun signBlockedReason(): String? {
-        val id = wallet.getActiveWalletId() ?: return null
-        val metadata = wallet.wallets.value.find { it.id == id }?.takeIf { it.isMultisig } ?: return null
-        if (wallet.isMultisigRegistered(metadata)) return null
-        return "This multisig wallet isn't verified yet. Register it from Wallet Details before signing."
     }
 
     /**
@@ -202,6 +195,8 @@ class ScanPSBTViewModel(application: Application) : AndroidViewModel(application
         // What every outcome builds on: the previous attempt's error and "Sign Anyway" are gone
         val review = (_uiState.value.stage as? Stage.Reviewing ?: return)
             .copy(isSigning = false, error = "", signAnywayAvailable = false)
+        // Blocked by the signing gates: no seed is asked for (the button is disabled too)
+        if (review.signBlockedReason != null) return
         work?.cancel()
         if (review.cosignersToScan.isNotEmpty()) {
             setStage(Stage.ScanningCosignerSeed(review, trustWitnessUtxo))

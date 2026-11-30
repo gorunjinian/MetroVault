@@ -18,6 +18,7 @@ import com.gorunjinian.metrovault.core.qr.SeedQRUtils
 import com.gorunjinian.metrovault.core.qr.URDescriptors
 import com.gorunjinian.metrovault.domain.service.bitcoin.SignMessageRequest
 import com.gorunjinian.metrovault.domain.service.multisig.MultisigDescriptorParser
+import com.gorunjinian.metrovault.domain.service.psbt.PsbtUtils
 import com.gorunjinian.vaultovich.Base58Check
 import com.gorunjinian.vaultovich.BIP39Wordlist
 import com.gorunjinian.vaultovich.Bip322
@@ -175,16 +176,10 @@ object ScanPayloadClassifier {
         if (!bytes.hasPsbtMagic()) {
             return ScannedPayload.Invalid(InvalidKind.PSBT, "The scanned data isn't a PSBT.")
         }
-        val psbt = when (val read = Psbt.read(bytes)) {
-            is Either.Right -> read.value
-            is Either.Left -> {
-                AppLog.w(TAG) { "PSBT rejected: ${read.value::class.simpleName}" }
-                return ScannedPayload.Invalid(
-                    InvalidKind.PSBT,
-                    "This PSBT couldn't be read. It may be damaged or of an unsupported version."
-                )
-            }
-        }
+        val psbt = readAsSigned(bytes) ?: return ScannedPayload.Invalid(
+            InvalidKind.PSBT,
+            "This PSBT couldn't be read. It may be damaged or of an unsupported version."
+        )
 
         val base64 = Base64.getEncoder().encodeToString(bytes)
         val fingerprints = psbt.inputs.flatMap { input ->
@@ -200,6 +195,20 @@ object ScanPayloadClassifier {
         } else {
             ScannedPayload.Psbt(base64, replyFormat, fingerprints)
         }
+    }
+
+    /**
+     * Reads a PSBT the way signing does (`PsbtUtils.parsePsbt`): one whose global xpubs fail
+     * vaultovich's strict check is read again without them, since signing never uses them. Some
+     * coordinators write those xpubs with metadata that disagrees with their path, such as a
+     * depth-3 key recorded at a 4-level path. The scan keeps the original bytes.
+     */
+    private fun readAsSigned(bytes: ByteArray): Psbt? {
+        val read = Psbt.read(bytes)
+        if (read is Either.Right) return read.value
+        AppLog.w(TAG) { "PSBT rejected: ${(read as Either.Left).value::class.simpleName}; retrying without global xpubs" }
+        val stripped = PsbtUtils.stripGlobalXpubs(bytes) ?: return null
+        return (Psbt.read(stripped) as? Either.Right)?.value
     }
 
     // ==================== Addresses ====================

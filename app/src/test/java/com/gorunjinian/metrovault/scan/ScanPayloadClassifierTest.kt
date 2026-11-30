@@ -56,12 +56,14 @@ import com.gorunjinian.vaultovich.TxIn
 import com.gorunjinian.vaultovich.TxOut
 import com.gorunjinian.vaultovich.byteVector
 import com.gorunjinian.vaultovich.silentpayments.SilentPaymentAddress
+import com.gorunjinian.vaultovich.utils.Either
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.ByteBuffer
 import java.util.Base64
 import java.util.Random
 
@@ -224,6 +226,37 @@ class ScanPayloadClassifierTest {
     fun psbtWithoutDerivationsHasNoFingerprints() {
         val psbt = text(Base64.getEncoder().encodeToString(spendPsbt(withDerivation = false))).expect<ScannedPayload.Psbt>()
         assertTrue(psbt.inputFingerprints.isEmpty())
+    }
+
+    /**
+     * [psbt] with a global xpub entry for [account] recorded at [path], written byte by byte as
+     * a coordinator would, whether or not its depth and child number agree with the path.
+     */
+    private fun withGlobalXpub(psbt: ByteArray, account: DeterministicWallet.ExtendedPrivateKey, path: List<Long>): ByteArray {
+        val (prefix, payload) = Base58Check.decodeWithIntPrefix(
+            DeterministicWallet.publicKey(account).encode(DeterministicWallet.tpub)
+        )
+        val key = byteArrayOf(0x01) + ByteBuffer.allocate(4).putInt(prefix).array() + payload
+        val value = fingerprintHex.hexToByteArray() +
+            path.flatMap { index -> (0 until 4).map { shift -> (index shr (8 * shift)).toByte() } }
+        return psbt.copyOfRange(0, 5) +
+            byteArrayOf(key.size.toByte()) + key + byteArrayOf(value.size.toByte()) + value +
+            psbt.copyOfRange(5, psbt.size)
+    }
+
+    @Test
+    fun psbtWhoseGlobalXpubDisagreesWithItsPathIsStillRead() {
+        // As a coordinator wrote one: a depth-3 key recorded at the 4-level m/48'/1'/0'/2'
+        val hardened = 0x80000000L
+        val bytes = withGlobalXpub(
+            spendPsbt(), key("m/84'/1'/0'"), listOf(48 + hardened, 1 + hardened, hardened, 2 + hardened)
+        )
+        assertTrue("vaultovich must refuse it, or this tests nothing", Psbt.read(bytes) is Either.Left)
+
+        val psbt = text(Base64.getEncoder().encodeToString(bytes)).expect<ScannedPayload.Psbt>()
+        // Signing reads the original again, as leniently
+        assertEquals(Base64.getEncoder().encodeToString(bytes), psbt.base64)
+        assertEquals(setOf(fingerprintHex), psbt.inputFingerprints)
     }
 
     @Test
