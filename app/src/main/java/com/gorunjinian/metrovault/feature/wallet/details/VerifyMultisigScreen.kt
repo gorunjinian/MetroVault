@@ -23,7 +23,7 @@ import com.gorunjinian.metrovault.data.model.MultisigScriptType
 /**
  * "Verify & Register Multisig" ceremony.
  *
- * The user cross-checks the derived first receive address and the descriptor checksum against
+ * The user cross-checks the derived first receive and change addresses and the descriptor checksum against
  * their coordinator, reviews each cosigner, then registers the wallet — which is what unlocks
  * signing. Reachable both right after import and later from Wallet Details (where it doubles as a
  * "view / re-verify registration" screen).
@@ -123,14 +123,11 @@ private fun ReviewContent(
                 Text(
                     text = "Confirm these match your coordinator",
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = "Before registering, check that the values below match what your wallet coordinator (e.g. Sparrow) displays. A mismatch means the descriptor was altered in transit.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.9f)
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary
                 )
                 LabeledMono(label = "First receive address", value = state.firstReceiveAddress.ifEmpty { "—" })
+                LabeledMono(label = "First change address", value = state.firstChangeAddress.ifEmpty { "—" })
                 LabeledMono(label = "Descriptor checksum", value = if (state.descriptorChecksum.isNotEmpty()) "#${state.descriptorChecksum}" else "—")
             }
         }
@@ -229,6 +226,7 @@ private fun ReceiptContent(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 LabeledMono(label = "First receive address", value = state.firstReceiveAddress.ifEmpty { "—" })
+                LabeledMono(label = "First change address", value = state.firstChangeAddress.ifEmpty { "—" })
                 LabeledMono(label = "Descriptor checksum", value = if (state.descriptorChecksum.isNotEmpty()) "#${state.descriptorChecksum}" else "—")
             }
         }
@@ -252,7 +250,7 @@ private fun CosignerCard(index: Int, cosigner: CosignerInfo) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
-            containerColor = if (cosigner.isLocal)
+            containerColor = if (cosigner.isLocal || cosigner.isExternal)
                 MaterialTheme.colorScheme.secondaryContainer
             else
                 MaterialTheme.colorScheme.surfaceVariant
@@ -281,14 +279,20 @@ private fun CosignerCard(index: Int, cosigner: CosignerInfo) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                if (cosigner.isLocal) {
+                // A key saved here, or one whose seed the user scans each time to sign
+                val badge = when {
+                    cosigner.isLocal -> "This device"
+                    cosigner.isExternal -> "Scanned to sign"
+                    else -> null
+                }
+                if (badge != null) {
                     Surface(
                         color = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary,
                         shape = RoundedCornerShape(4.dp)
                     ) {
                         Text(
-                            text = "This device",
+                            text = badge,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Medium
@@ -335,7 +339,8 @@ private fun LabeledMono(label: String, value: String) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Medium
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.primary
         )
         Text(
             text = value,

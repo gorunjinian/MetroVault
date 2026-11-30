@@ -459,6 +459,38 @@ When session seeds are stored in RAM, they use a specialized `SecureSeedCache` i
 └─────────────────────────────────────────────────────────────────┘
 ```
 
+#### Multisig Cosigners Held Off the Device
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│  External Multisig Cosigners                                    │
+├─────────────────────────────────────────────────────────────────┤
+│                                                                 │
+│  A multisig cosigner can be marked external: the user keeps its │
+│  seed off the phone (a SeedQR card, say) and scans it to sign.  │
+│                                                                 │
+│  Stored on disk:                                                │
+│    • The descriptor, as for any multisig (public data)          │
+│    • isExternal = true on that cosigner, nothing more           │
+│    • No WalletKeys record, no mnemonic, no seed, no passphrase  │
+│                                                                 │
+│  Proof, at import and at every signing:                         │
+│    • The scanned seed (plus optional passphrase) must derive    │
+│      exactly the xpub the setup lists, at the path it lists     │
+│    • The 4-byte fingerprint only picks which cosigner to try    │
+│    • A misread CompactSeedQR (no checksum) cannot match         │
+│                                                                 │
+│  Signing order:                                                 │
+│    1. Review, registration and change-output checks             │
+│    2. Scan the seed (passphrase asked only if needed)           │
+│    3. Match, sign, drop: the seed bytes are zeroed once the     │
+│       master key exists, and the key object is not kept         │
+│                                                                 │
+│  A device seized or opened under duress holds no key for it.    │
+│                                                                 │
+└─────────────────────────────────────────────────────────────────┘
+```
+
 ### Session Key Lifecycle
 
 ```

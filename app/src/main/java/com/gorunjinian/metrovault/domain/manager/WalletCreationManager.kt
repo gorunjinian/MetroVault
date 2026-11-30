@@ -139,11 +139,13 @@ class WalletCreationManager(
     /**
      * Creates a multisig wallet from a parsed configuration.
      *
-     * Multisig wallets reference existing WalletKeys via fingerprint matching.
-     * At least one local key must match a cosigner fingerprint.
+     * Multisig wallets reference existing WalletKeys via fingerprint matching. At least one
+     * cosigner must be able to sign: a saved key matches its fingerprint, or it is external
+     * ([com.gorunjinian.metrovault.data.model.CosignerInfo.isExternal], proven by a scanned seed
+     * before this is called).
      *
      * @param name Display name for the wallet
-     * @param config Parsed multisig configuration from descriptor
+     * @param config Parsed multisig configuration from descriptor, external cosigners marked
      * @return the new wallet id on success, or null on failure
      */
     suspend fun createMultisigWallet(
@@ -169,20 +171,16 @@ class WalletCreationManager(
                 }
             }
 
-            // Validate we have at least one local key (signing device app requirement)
-            if (keyIds.isEmpty()) {
-                AppLog.e(TAG) { "Cannot create multisig wallet: no local keys match cosigner fingerprints" }
+            // A signing device needs something to sign with: a saved key, or a cosigner seed the
+            // user scans each time
+            val signer = updatedCosigners.firstOrNull { it.isLocal }
+                ?: updatedCosigners.firstOrNull { it.isExternal }
+            if (signer == null) {
+                AppLog.e(TAG) { "Cannot create multisig wallet: no cosigner can sign on this device" }
                 return@withContext null
             }
-
-            // Use first local key's fingerprint as the wallet's fingerprint
-            // Safe: keyIds is non-empty, so at least one cosigner has isLocal=true
-            val localCosigner = updatedCosigners.firstOrNull { it.isLocal }
-            if (localCosigner == null) {
-                AppLog.e(TAG) { "Cannot create multisig wallet: inconsistent state - keyIds present but no local cosigner" }
-                return@withContext null
-            }
-            val primaryFingerprint = localCosigner.fingerprint.lowercase()
+            // The wallet's fingerprint is its first local key's, or else its first external cosigner's
+            val primaryFingerprint = signer.fingerprint.lowercase()
 
             // Create updated config with keyId references, normalizing all fingerprints
             val updatedConfig = config.copy(
@@ -212,7 +210,10 @@ class WalletCreationManager(
                 return@withContext null
             }
 
-            AppLog.d(TAG) { "Multisig wallet created (${config.m}-of-${config.n}) with ${keyIds.size} local key(s)" }
+            AppLog.d(TAG) {
+                "Multisig wallet created (${config.m}-of-${config.n}) with ${keyIds.size} local key(s), " +
+                    "${updatedConfig.externalCosigners.size} external"
+            }
             metadata.id
         } catch (e: Exception) {
             AppLog.e(TAG, e) { "Create multisig wallet failed: ${e.message}" }

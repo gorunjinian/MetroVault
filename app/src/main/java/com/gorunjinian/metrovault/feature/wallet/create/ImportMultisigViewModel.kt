@@ -5,9 +5,12 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.gorunjinian.metrovault.core.logging.AppLog
+import com.gorunjinian.metrovault.data.model.CosignerInfo
 import com.gorunjinian.metrovault.data.model.MultisigConfig
 import com.gorunjinian.metrovault.data.model.Result
 import com.gorunjinian.metrovault.domain.Wallet
+import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeedMatch
+import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeedMatcher
 import com.gorunjinian.metrovault.domain.service.multisig.MultisigAddressService
 import com.gorunjinian.metrovault.domain.service.multisig.MultisigDescriptorParser
 import com.gorunjinian.metrovault.domain.service.multisig.MultisigSetupFormat
@@ -61,8 +64,22 @@ class ImportMultisigViewModel(application: Application) : AndroidViewModel(appli
         // BSMS address verification
         val isBsmsFormat: Boolean = false,
         val addressVerified: Boolean? = null, // null = not applicable, true/false = result
-        val verificationAddress: String? = null
-    )
+        val verificationAddress: String? = null,
+        // Proving a cosigner whose seed stays off the phone (see CosignerInfo.isExternal)
+        val isScanningCosignerSeed: Boolean = false,
+        val isCheckingCosignerSeed: Boolean = false,
+        val cosignerSeedError: String = "",
+        /** A scanned seed that matched no cosigner on its own, waiting for its passphrase. */
+        val seedAwaitingPassphrase: ScannedPayload.Seed? = null
+    ) {
+        /** Cosigners nothing on this phone signs for yet, which a scanned seed may prove. */
+        val cosignersToProve: List<CosignerInfo>
+            get() = parsedConfig?.cosigners.orEmpty().filter { !it.isLocal && !it.isExternal }
+
+        /** Whether the camera for a cosigner seed should be up (not while a seed is checked). */
+        val showsCosignerSeedScanner: Boolean
+            get() = isScanningCosignerSeed && !isCheckingCosignerSeed && seedAwaitingPassphrase == null
+    }
 
     private val _uiState = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
@@ -255,6 +272,109 @@ class ImportMultisigViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
+    // ========== Cosigners held off the phone ==========
+
+    /**
+     * Opens the camera for the seed of a cosigner the user keeps off the phone. The seed only
+     * proves which cosigner it is; nothing of it is saved, and the user scans it again to sign.
+     */
+    fun startCosignerSeedScan() {
+        _uiState.update {
+            it.copy(isScanningCosignerSeed = true, cosignerSeedError = "", seedAwaitingPassphrase = null)
+        }
+    }
+
+    fun cancelCosignerSeedScan() {
+        _uiState.update {
+            it.copy(isScanningCosignerSeed = false, cosignerSeedError = "", seedAwaitingPassphrase = null)
+        }
+    }
+
+    /** Takes a scanned seed to check; anything else keeps the camera up and says what it was. */
+    fun onCosignerSeedScan(scan: CompletedScan): Boolean {
+        val seed = scan.payload as? ScannedPayload.Seed
+        if (seed == null) {
+            _uiState.update { it.copy(cosignerSeedError = scan.payload.mismatchMessage("a seed")) }
+            return false
+        }
+        checkCosignerSeed(seed, passphrase = "")
+        return true
+    }
+
+    /** The passphrase for [UiState.seedAwaitingPassphrase]. */
+    fun enterCosignerPassphrase(passphrase: String) {
+        val seed = _uiState.value.seedAwaitingPassphrase ?: return
+        checkCosignerSeed(seed, passphrase)
+    }
+
+    /** Back to the camera without trying a passphrase. */
+    fun cancelCosignerPassphrase() {
+        _uiState.update { it.copy(seedAwaitingPassphrase = null, cosignerSeedError = "") }
+    }
+
+    /** The master fingerprint the awaiting seed has with [passphrase], for the dialog's preview. */
+    suspend fun cosignerSeedFingerprint(passphrase: String): String? {
+        val seed = _uiState.value.seedAwaitingPassphrase ?: return null
+        return withContext(Dispatchers.Default) { wallet.calculateFingerprint(seed.words, passphrase) }
+    }
+
+    private fun checkCosignerSeed(seed: ScannedPayload.Seed, passphrase: String) {
+        val candidates = _uiState.value.cosignersToProve
+        _uiState.update {
+            it.copy(isCheckingCosignerSeed = true, cosignerSeedError = "", seedAwaitingPassphrase = null)
+        }
+        viewModelScope.launch {
+            val match = try {
+                withContext(Dispatchers.Default) { CosignerSeedMatcher.match(seed.words, passphrase, candidates) }
+            } catch (e: Exception) {
+                AppLog.e(TAG, e) { "Checking a cosigner seed failed" }
+                null
+            }
+            _uiState.update { state ->
+                when (match) {
+                    is CosignerSeedMatch.Found -> state.copy(
+                        parsedConfig = state.parsedConfig?.markExternal(match.key.cosigner),
+                        isScanningCosignerSeed = false,
+                        isCheckingCosignerSeed = false
+                    )
+                    is CosignerSeedMatch.NotACosigner -> if (passphrase.isEmpty()) {
+                        // Without a passphrase the seed may simply need one
+                        state.copy(seedAwaitingPassphrase = seed, isCheckingCosignerSeed = false)
+                    } else {
+                        state.copy(
+                            cosignerSeedError = "With that passphrase, the seed's fingerprint is " +
+                                "${match.fingerprint.uppercase()}. ${keysLeftToProve(candidates)}",
+                            isCheckingCosignerSeed = false
+                        )
+                    }
+                    is CosignerSeedMatch.WrongKey -> state.copy(
+                        cosignerSeedError = "That seed is key ${match.cosigner.fingerprint.uppercase()}, but it " +
+                            "doesn't give the public key this setup lists for it at " +
+                            "m/${match.cosigner.derivationPath.removePrefix("m/")}. Check the setup with your coordinator.",
+                        isCheckingCosignerSeed = false
+                    )
+                    null -> state.copy(
+                        cosignerSeedError = "Couldn't read that seed. Try scanning it again.",
+                        isCheckingCosignerSeed = false
+                    )
+                }
+            }
+        }
+    }
+
+    /** The cosigner a scanned seed proved, now marked as held off the phone. */
+    private fun MultisigConfig.markExternal(cosigner: CosignerInfo): MultisigConfig =
+        copy(cosigners = cosigners.map { if (it == cosigner) it.copy(isExternal = true) else it })
+
+    private fun keysLeftToProve(candidates: List<CosignerInfo>): String {
+        val fingerprints = candidates.map { it.fingerprint.uppercase() }
+        return if (fingerprints.size == 1) {
+            "The key this phone can't sign with yet is ${fingerprints.first()}."
+        } else {
+            "The keys this phone can't sign with yet are ${fingerprints.joinToString(", ")}."
+        }
+    }
+
     // ========== Private Helpers ==========
 
     private fun showError(message: String) {
@@ -267,7 +387,17 @@ class ImportMultisigViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
-    private fun getLocalWalletFingerprints(): List<String> {
-        return wallet.wallets.value.map { it.masterFingerprint.lowercase() }
-    }
+    /**
+     * Fingerprints of the saved keys: each single-sig wallet's, and each multisig's local keys. A
+     * multisig's own fingerprint is left out, as it can be an external cosigner's, which no
+     * saved key holds.
+     */
+    private fun getLocalWalletFingerprints(): List<String> =
+        wallet.wallets.value.flatMap { metadata ->
+            if (metadata.isMultisig) {
+                metadata.multisigConfig?.localKeyFingerprints.orEmpty()
+            } else {
+                listOf(metadata.masterFingerprint)
+            }
+        }.map { it.lowercase() }.distinct()
 }

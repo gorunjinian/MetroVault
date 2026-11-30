@@ -27,6 +27,7 @@ import kotlin.time.Duration.Companion.milliseconds
  * @param onConfirm Called when user confirms (passphrase can be empty)
  * @param calculateFingerprint Function to calculate fingerprint from passphrase
  * @param note Optional extra line shown under the prompt
+ * @param prompt Replaces the "Enter the BIP39 passphrase for [label]" line
  */
 @Composable
 fun PassphraseEntryDialog(
@@ -35,7 +36,8 @@ fun PassphraseEntryDialog(
     onDismiss: () -> Unit,
     onConfirm: (passphrase: String, calculatedFingerprint: String) -> Unit,
     calculateFingerprint: suspend (passphrase: String) -> String?,
-    note: String? = null
+    note: String? = null,
+    prompt: String? = null
 ) {
     var passphrase by remember { mutableStateOf("") }
     var currentFingerprint by remember { mutableStateOf("") }
@@ -59,7 +61,7 @@ fun PassphraseEntryDialog(
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 Text(
-                    text = "Enter the BIP39 passphrase for \"$label\"",
+                    text = prompt ?: "Enter the BIP39 passphrase for \"$label\"",
                     style = MaterialTheme.typography.bodyMedium
                 )
 

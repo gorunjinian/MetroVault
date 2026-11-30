@@ -104,7 +104,8 @@ class MultisigDescriptorParserTest {
     // ==================== Validation ====================
 
     @Test
-    fun rejectsSetupFileWithoutLocalKey() {
+    fun parsesASetupWithNoLocalKey() {
+        // Its cosigners may all be held off the phone; the import screen proves one by its seed
         val file = """
             Name: Foreign
             Policy: 2 of 2
@@ -114,9 +115,10 @@ class MultisigDescriptorParserTest {
             dddddddd: $xpub2
         """.trimIndent()
 
-        val result = parser.parse(file, listOf("aaaaaaaa"))
-        assertTrue(result is Result.Error)
-        assertTrue((result as Result.Error).error.contains("local wallets"))
+        val config = parseOk(file).config
+        assertEquals(emptyList<String>(), config.localKeyFingerprints)
+        assertTrue(config.cosigners.none { it.isLocal })
+        assertEquals(false, config.canSignHere)
     }
 
     @Test

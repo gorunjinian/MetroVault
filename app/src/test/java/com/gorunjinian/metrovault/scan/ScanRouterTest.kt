@@ -99,6 +99,22 @@ class ScanRouterTest {
         assertEquals("02aa", ScanWallet.of(silentPayment).silentPaymentScanPubKey)
     }
 
+    @Test
+    fun aMultisigAnswersToTheCosignerItScansToSign() {
+        // A council member's wallet: their key stays on a SeedQR card, nothing of it saved
+        val config = multisig.multisigConfig!!
+        val external = multisig.copy(
+            multisigConfig = config.copy(
+                cosigners = config.cosigners.map { if (it.fingerprint == "33333333") it.copy(isExternal = true) else it }
+            )
+        )
+        assertEquals(setOf("73c5da0a", "33333333"), ScanWallet.of(external).fingerprints)
+
+        val target = router.route(psbt("33333333"), home(listOf(ScanWallet.of(single), ScanWallet.of(external))))
+            .expect<ScanAction.SignPsbt>().target
+        assertEquals(WalletTarget.Resolved("multi"), target)
+    }
+
     // ==================== PSBTs from Home ====================
 
     @Test

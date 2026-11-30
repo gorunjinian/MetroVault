@@ -261,10 +261,9 @@ class MultisigDescriptorParser {
             return Result.Error("Threshold must be at least 1")
         }
 
+        // A setup with no local key still parses: the import screen can prove a cosigner whose
+        // seed stays off the phone, and the wallet is created only once one can sign
         val localKeys = cosigners.filter { it.isLocal }
-        if (localKeys.isEmpty()) {
-            return Result.Error("None of the cosigner keys match your local wallets. Import the corresponding single-sig wallet first.")
-        }
         AppLog.d(TAG) { "Local keys found: ${localKeys.size}" }
 
         return Result.Success(

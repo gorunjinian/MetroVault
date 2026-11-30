@@ -304,11 +304,11 @@ fun WalletDetailsScreen(
                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
                         )
                         
-                        // For multisig: show local cosigner derivation paths (max 2)
-                        // For single-sig: show the regular derivation path
+                        // For multisig: show the paths of the cosigners that sign here, saved or
+                        // scanned each time (max 2). For single-sig: the regular derivation path
                         val displayPath = if (isMultisig) {
                             val localCosignerPaths = activeWalletMetadata?.multisigConfig?.cosigners
-                                ?.filter { it.isLocal }
+                                ?.filter { it.isLocal || it.isExternal }
                                 ?.map { "m/${it.derivationPath}" }
                                 ?: emptyList()
                             when {
@@ -343,12 +343,18 @@ fun WalletDetailsScreen(
                     // For multisig: show calculated local key fingerprints (reflects passphrase if entered)
                     // For single-sig: show single fingerprint
                     if (isMultisig) {
-                        // Multi-sig: use calculated fingerprints (shows passphrase-derived fingerprint if entered)
-                        val displayFingerprints = if (calculatedKeyFingerprints.isNotEmpty()) {
+                        // Multi-sig: use calculated fingerprints (shows passphrase-derived fingerprint if entered),
+                        // then the cosigners whose seed is scanned to sign
+                        val savedKeyFingerprints = if (calculatedKeyFingerprints.isNotEmpty()) {
                             calculatedKeyFingerprints.map { it.calculatedFingerprint }
                         } else {
                             activeWalletMetadata?.multisigConfig?.localKeyFingerprints ?: emptyList()
                         }
+                        val externalFingerprints = activeWalletMetadata?.multisigConfig?.externalCosigners
+                            ?.map { it.fingerprint }
+                            .orEmpty()
+                        val displayFingerprints = (savedKeyFingerprints + externalFingerprints)
+                            .distinctBy { it.lowercase() }
                         val hasAnyMismatch = calculatedKeyFingerprints.any { it.isMismatch }
 
                         if (displayFingerprints.isNotEmpty()) {
@@ -438,6 +444,15 @@ fun WalletDetailsScreen(
 
             // Which cards appear is decided by WalletProfile.supports; the settings toggles
             // (BIP-85, Different Accounts) are user preferences layered on top.
+            if (supports(WalletFeature.SIGN_PSBT)) {
+                ActionCard(
+                    icon = R.drawable.ic_qr_code_scanner,
+                    title = "Sign PSBT",
+                    description = "Scan and sign a transaction",
+                    onClick = { onOpenFeature(WalletFeature.SIGN_PSBT) }
+                )
+            }
+
             if (supports(WalletFeature.VIEW_ADDRESSES)) {
                 ActionCard(
                     icon = R.drawable.ic_addresses,
@@ -445,15 +460,6 @@ fun WalletDetailsScreen(
                     description = if (isSilentPayment) "Show your silent-payment address"
                     else "Generate and view public addresses",
                     onClick = { onOpenFeature(WalletFeature.VIEW_ADDRESSES) }
-                )
-            }
-
-            if (supports(WalletFeature.SIGN_PSBT)) {
-                ActionCard(
-                    icon = R.drawable.ic_qr_code_scanner,
-                    title = "Sign PSBT",
-                    description = "Scan and sign a transaction",
-                    onClick = { onOpenFeature(WalletFeature.SIGN_PSBT) }
                 )
             }
 

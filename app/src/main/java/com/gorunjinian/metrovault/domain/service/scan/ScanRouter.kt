@@ -13,7 +13,7 @@ import com.gorunjinian.vaultovich.DeterministicWallet
  *
  * @property id Null for a stateless wallet, which has no stored record
  * @property fingerprints Lowercase master fingerprints of the wallet's keys: its own, plus every
- *   local cosigner key for a multisig
+ *   local cosigner key for a multisig and every cosigner whose seed is scanned to sign
  * @property silentPaymentScanPubKey Compressed-point hex of B_scan; empty unless silent payment
  */
 data class ScanWallet(
@@ -32,7 +32,11 @@ data class ScanWallet(
             val config = metadata.multisigConfig
             // A multisig's derivationPath is a display label ("multisig/2of3"); its cosigners carry the chain.
             val isTestnet = config?.isTestnet() ?: NetworkUtils.isTestnetPath(metadata.derivationPath)
-            val fingerprints = (listOf(metadata.masterFingerprint) + config?.localKeyFingerprints.orEmpty())
+            val fingerprints = (
+                listOf(metadata.masterFingerprint) +
+                    config?.localKeyFingerprints.orEmpty() +
+                    config?.externalCosigners.orEmpty().map { it.fingerprint }
+                )
                 .map { it.trim().lowercase() }
                 .filterTo(mutableSetOf()) { it.isNotEmpty() }
             return ScanWallet(

@@ -9,9 +9,12 @@ import com.gorunjinian.metrovault.core.qr.AnimatedQRResult
 import com.gorunjinian.metrovault.core.qr.OutputFormat
 import com.gorunjinian.metrovault.core.qr.QRCodeUtils
 import com.gorunjinian.metrovault.core.qr.QRDensity
+import com.gorunjinian.metrovault.data.model.CosignerInfo
 import com.gorunjinian.metrovault.data.model.InputSigningRefusal
 import com.gorunjinian.metrovault.data.model.PsbtDetails
 import com.gorunjinian.metrovault.domain.Wallet
+import com.gorunjinian.metrovault.domain.service.bitcoin.WalletSigningService.SigningError
+import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeed
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtService
 import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
 import com.gorunjinian.metrovault.domain.service.scan.ScannedPayload
@@ -71,6 +74,9 @@ class ScanPSBTViewModel(application: Application) : AndroidViewModel(application
          * @property signBlockedReason Why signing is blocked (an unverified multisig wallet); the
          *   authoritative check is in [Wallet.signPsbt]
          * @property signAnywayAvailable The last attempt was refused for a check the user may waive
+         * @property cosignersToScan The multisig cosigners whose seed the user keeps off the phone
+         *   ([Wallet.getCosignersToScan]); signing asks for one of them first
+         * @property hasSavedKeys The multisig wallet has saved keys, which can sign without a seed
          */
         data class Reviewing(
             val psbt: String,
@@ -79,8 +85,30 @@ class ScanPSBTViewModel(application: Application) : AndroidViewModel(application
             val signBlockedReason: String?,
             val isSigning: Boolean = false,
             val error: String = "",
-            val signAnywayAvailable: Boolean = false
+            val signAnywayAvailable: Boolean = false,
+            val cosignersToScan: List<CosignerInfo> = emptyList(),
+            val hasSavedKeys: Boolean = false
         ) : Stage
+
+        /**
+         * Signing waits for the seed of a cosigner the user keeps off the phone, read for this
+         * signing only. Scanned after the review, so the seed is in memory as briefly as possible.
+         *
+         * @property review The review signing started from, and returns to
+         * @property trustWitnessUtxo What the user chose for this attempt ("Sign Anyway")
+         * @property seedAwaitingPassphrase A scanned seed that is no cosigner on its own and may
+         *   need its passphrase
+         */
+        data class ScanningCosignerSeed(
+            val review: Reviewing,
+            val trustWitnessUtxo: Boolean,
+            val isSigning: Boolean = false,
+            val error: String = "",
+            val seedAwaitingPassphrase: ScannedPayload.Seed? = null
+        ) : Stage {
+            /** The camera is up only while nothing is being signed or asked. */
+            val showsCamera: Boolean get() = !isSigning && seedAwaitingPassphrase == null
+        }
 
         /**
          * @property finalizedTx The raw transaction, once the user has asked for it
@@ -147,7 +175,9 @@ class ScanPSBTViewModel(application: Application) : AndroidViewModel(application
                     psbt = psbt,
                     details = details,
                     outputs = details.outputs.zip(ownership) { output, owner -> OutputWithType.of(output, owner) },
-                    signBlockedReason = signBlockedReason()
+                    signBlockedReason = signBlockedReason(),
+                    cosignersToScan = wallet.getCosignersToScan(),
+                    hasSavedKeys = wallet.activeMultisigHasSavedKeys()
                 )
             }
             setStage(review ?: Stage.Scanning("Failed to parse PSBT. Invalid format or unsupported transaction type."))
@@ -165,31 +195,119 @@ class ScanPSBTViewModel(application: Application) : AndroidViewModel(application
     /**
      * Signs the PSBT under review. The first attempt is always strict; [trustWitnessUtxo] is the
      * user's explicit "Sign Anyway" for a multi-input segwit v0 PSBT that omits its previous
-     * transactions (see `PsbtSigner`).
+     * transactions (see `PsbtSigner`). A multisig wallet with cosigners held off the phone asks
+     * for one's seed first, every attempt: nothing of a seed outlives its signing.
      */
     fun sign(trustWitnessUtxo: Boolean) {
         // What every outcome builds on: the previous attempt's error and "Sign Anyway" are gone
         val review = (_uiState.value.stage as? Stage.Reviewing ?: return)
             .copy(isSigning = false, error = "", signAnywayAvailable = false)
+        work?.cancel()
+        if (review.cosignersToScan.isNotEmpty()) {
+            setStage(Stage.ScanningCosignerSeed(review, trustWitnessUtxo))
+            return
+        }
+        signWith(review, trustWitnessUtxo)
+    }
+
+    private fun signWith(review: Stage.Reviewing, trustWitnessUtxo: Boolean) {
         setStage(review.copy(isSigning = true))
         work?.cancel()
         work = viewModelScope.launch {
-            val state = _uiState.value
             val signing = inBackground("Signing") { wallet.signPsbt(review.psbt, trustWitnessUtxo) }
-            val next = when (signing) {
-                null -> review.copy(error = "Something went wrong while signing. Try again.")
-                is Wallet.PsbtSigningResult.Failure -> review.copy(
-                    error = signing.reviewMessage,
-                    signAnywayAvailable = signing.canSignAnyway
-                )
-                is Wallet.PsbtSigningResult.Success -> {
-                    val shown = inBackground("Drawing the signed PSBT") {
-                        val canFinalize = wallet.canFinalize(signing.signedPsbt)
-                        drawQr(signing.signedPsbt, isTransaction = false, state.outputFormat, state.density)
-                            ?.let { qr -> Stage.Signed(signing, canFinalize, qr) }
-                    }
-                    shown ?: review.copy(error = "Failed to generate QR code")
+            setStage(outcome(review, signing))
+        }
+    }
+
+    /** Where signing [review] goes next: the signed QR, or the review saying why not. */
+    private suspend fun outcome(review: Stage.Reviewing, signing: Wallet.PsbtSigningResult?): Stage {
+        val state = _uiState.value
+        return when (signing) {
+            null -> review.copy(error = "Something went wrong while signing. Try again.")
+            is Wallet.PsbtSigningResult.Failure -> review.copy(
+                error = signing.reviewMessage,
+                signAnywayAvailable = signing.canSignAnyway
+            )
+            is Wallet.PsbtSigningResult.Success -> {
+                val shown = inBackground("Drawing the signed PSBT") {
+                    val canFinalize = wallet.canFinalize(signing.signedPsbt)
+                    drawQr(signing.signedPsbt, isTransaction = false, state.outputFormat, state.density)
+                        ?.let { qr -> Stage.Signed(signing, canFinalize, qr) }
                 }
+                shown ?: review.copy(error = "Failed to generate QR code")
+            }
+        }
+    }
+
+    // ==================== A cosigner seed held off the phone ====================
+
+    /** A scanned seed signs right away; anything else keeps the camera up and says what it was. */
+    fun onCosignerSeedScan(scan: CompletedScan): Boolean {
+        val waiting = _uiState.value.stage as? Stage.ScanningCosignerSeed ?: return false
+        val seed = scan.payload as? ScannedPayload.Seed
+        if (seed == null) {
+            setStage(waiting.copy(error = scan.payload.mismatchMessage("a seed")))
+            return false
+        }
+        signWithSeed(waiting, seed, passphrase = "")
+        return true
+    }
+
+    /** The passphrase for [Stage.ScanningCosignerSeed.seedAwaitingPassphrase]. */
+    fun enterCosignerPassphrase(passphrase: String) {
+        val waiting = _uiState.value.stage as? Stage.ScanningCosignerSeed ?: return
+        val seed = waiting.seedAwaitingPassphrase ?: return
+        signWithSeed(waiting, seed, passphrase)
+    }
+
+    /** Back to the camera without trying a passphrase. */
+    fun cancelCosignerPassphrase() {
+        val waiting = _uiState.value.stage as? Stage.ScanningCosignerSeed ?: return
+        setStage(waiting.copy(seedAwaitingPassphrase = null, error = ""))
+    }
+
+    /** The master fingerprint the awaiting seed has with [passphrase], for the dialog's preview. */
+    suspend fun cosignerSeedFingerprint(passphrase: String): String? {
+        val waiting = _uiState.value.stage as? Stage.ScanningCosignerSeed ?: return null
+        val seed = waiting.seedAwaitingPassphrase ?: return null
+        return inBackground("Computing a fingerprint") { wallet.calculateFingerprint(seed.words, passphrase) }
+    }
+
+    /** Signs with the saved keys alone, for a wallet that has some. */
+    fun signWithoutCosignerSeed() {
+        val waiting = _uiState.value.stage as? Stage.ScanningCosignerSeed ?: return
+        if (!waiting.review.hasSavedKeys) return
+        signWith(waiting.review, waiting.trustWitnessUtxo)
+    }
+
+    /** Back to the review, with no seed scanned. */
+    fun cancelCosignerSeed() {
+        val waiting = _uiState.value.stage as? Stage.ScanningCosignerSeed ?: return
+        work?.cancel()
+        setStage(waiting.review)
+    }
+
+    /**
+     * Signs with the saved keys and [seed]. A seed that is no cosigner on its own is asked for
+     * its passphrase; one that still isn't, or that gives another key than the setup lists, goes
+     * back to the camera with the reason. Nothing is signed in either case.
+     */
+    private fun signWithSeed(waiting: Stage.ScanningCosignerSeed, seed: ScannedPayload.Seed, passphrase: String) {
+        val base = waiting.copy(isSigning = false, error = "", seedAwaitingPassphrase = null)
+        setStage(base.copy(isSigning = true))
+        work?.cancel()
+        work = viewModelScope.launch {
+            val signing = inBackground("Signing") {
+                wallet.signPsbt(waiting.review.psbt, waiting.trustWitnessUtxo, CosignerSeed(seed.words, passphrase))
+            }
+            val seedError = (signing as? Wallet.PsbtSigningResult.Failure)?.takeIf {
+                it.error == SigningError.SEED_NOT_A_COSIGNER || it.error == SigningError.SEED_KEY_MISMATCH
+            }
+            val next = when {
+                seedError == null -> outcome(waiting.review, signing)
+                seedError.error == SigningError.SEED_NOT_A_COSIGNER && passphrase.isEmpty() ->
+                    base.copy(seedAwaitingPassphrase = seed)
+                else -> base.copy(error = seedError.message)
             }
             setStage(next)
         }

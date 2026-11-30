@@ -2,6 +2,7 @@ package com.gorunjinian.metrovault.domain.service.bitcoin
 
 import com.gorunjinian.metrovault.core.logging.AppLog
 import com.gorunjinian.metrovault.core.storage.SecureStorage
+import com.gorunjinian.metrovault.data.model.CosignerInfo
 import com.gorunjinian.metrovault.data.model.DerivationPaths
 import com.gorunjinian.metrovault.data.model.MultisigConfig
 import com.gorunjinian.vaultovich.ScriptType
@@ -10,6 +11,9 @@ import com.gorunjinian.metrovault.data.model.SpSpendingError
 import com.gorunjinian.metrovault.data.model.WalletKeys
 import com.gorunjinian.metrovault.data.model.WalletMetadata
 import com.gorunjinian.metrovault.data.model.WalletState
+import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeed
+import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeedMatch
+import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeedMatcher
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtUtils
 import com.gorunjinian.metrovault.domain.service.silentpayments.SilentPaymentReceiveSigner
 import com.gorunjinian.metrovault.domain.service.silentpayments.SilentPaymentSender
@@ -102,7 +106,14 @@ class WalletSigningService(
         /** Multisig wallet has not been verified/registered yet — signing is blocked until it is */
         WALLET_NOT_VERIFIED,
         /** A PSBT output claims to be our change but does not derive from the registered descriptor */
-        CHANGE_OUTPUT_MISMATCH
+        CHANGE_OUTPUT_MISMATCH,
+        /**
+         * The scanned cosigner seed's fingerprint is none of the external cosigners'. With an
+         * empty passphrase, the seed may still need one.
+         */
+        SEED_NOT_A_COSIGNER,
+        /** The scanned seed has an external cosigner's fingerprint but not the key the setup lists */
+        SEED_KEY_MISMATCH
     }
 
     /**
@@ -267,7 +278,7 @@ class WalletSigningService(
 
     /**
      * Signs a PSBT for a multi-sig wallet.
-     * Iterates through all local keys and signs with each.
+     * Iterates through all local keys and signs with each, then with [cosignerSeed] if given.
      *
      * @param psbtString The PSBT to sign
      * @param metadata The wallet metadata
@@ -276,6 +287,8 @@ class WalletSigningService(
      * @param getSessionKeySeed Function to get session seed for a key (for passphrase wallets)
      * @param trustWitnessUtxo The user's explicit override for a multi-input segwit v0 PSBT that
      *   omits its previous transactions; see [com.gorunjinian.metrovault.domain.service.psbt.PsbtSigner]
+     * @param cosignerSeed The seed of one of the wallet's external cosigners, scanned for this
+     *   signing. Nothing is signed unless it proves to be one ([CosignerSeedMatcher]).
      */
     fun signMultiSig(
         psbtString: String,
@@ -284,17 +297,10 @@ class WalletSigningService(
         walletStates: Map<String, WalletState>,
         getSessionKeySeed: (String) -> String?,
         trustWitnessUtxo: Boolean = false,
+        cosignerSeed: CosignerSeed? = null,
     ): SigningResult {
         val keyIds = metadata.keyIds
-        AppLog.d(TAG) { "Multisig signing: ${keyIds.size} local key(s)" }
-
-        if (keyIds.isEmpty()) {
-            AppLog.e(TAG) { "No keyIds found for multisig wallet" }
-            return SigningResult.Failure(
-                SigningError.NO_LOCAL_KEYS,
-                "This multisig wallet has no local signing keys. Import a key that matches one of the cosigner fingerprints."
-            )
-        }
+        AppLog.d(TAG) { "Multisig signing: ${keyIds.size} local key(s), external seed: ${cosignerSeed != null}" }
 
         val config = metadata.multisigConfig
         if (config == null) {
@@ -302,6 +308,32 @@ class WalletSigningService(
             return SigningResult.Failure(
                 SigningError.INVALID_MULTISIG_CONFIG,
                 "Multisig configuration is missing. Re-import the wallet descriptor."
+            )
+        }
+
+        // Checked before any saved key signs, so a wrong seed never yields a partial signature
+        val externalKey = cosignerSeed?.let { seed ->
+            when (val match = CosignerSeedMatcher.match(seed.words, seed.passphrase, config.externalCosigners)) {
+                is CosignerSeedMatch.Found -> match.key
+                is CosignerSeedMatch.WrongKey -> return SigningResult.Failure(
+                    SigningError.SEED_KEY_MISMATCH,
+                    "That seed is key ${match.cosigner.fingerprint.uppercase()}, but it doesn't give the " +
+                        "public key this wallet's setup lists for it at m/${match.cosigner.derivationPath.removePrefix("m/")}. " +
+                        "Check the setup with your coordinator."
+                )
+                is CosignerSeedMatch.NotACosigner -> return SigningResult.Failure(
+                    SigningError.SEED_NOT_A_COSIGNER,
+                    "That seed's fingerprint is ${match.fingerprint.uppercase()}. " +
+                        expectedCosigners(config.externalCosigners)
+                )
+            }
+        }
+
+        if (keyIds.isEmpty() && externalKey == null) {
+            AppLog.e(TAG) { "No keyIds found for multisig wallet" }
+            return SigningResult.Failure(
+                SigningError.NO_LOCAL_KEYS,
+                "This multisig wallet has no local signing keys. Import a key that matches one of the cosigner fingerprints."
             )
         }
 
@@ -315,27 +347,12 @@ class WalletSigningService(
         // wallet refuses would otherwise be reported once per key.
         val allRefusals = LinkedHashMap<String, InputSigningRefusal>()
 
-        for (keyId in keyIds) {
-            AppLog.d(TAG) { "Processing local key" }
-            val key = secureStorage.loadWalletKey(keyId, isDecoyMode)
-            if (key == null) {
-                AppLog.e(TAG) { "Failed to load WalletKey" }
-                failedKeys.add(keyId)
-                continue
-            }
+        fun record(refusal: InputSigningRefusal) {
+            allRefusals["${refusal.inputIndex}:${refusal::class.simpleName}"] = refusal
+        }
 
-            // Try loaded wallet state first
-            val matchingState = findMatchingWalletState(keyId, walletStates, isDecoyMode)
-
-            val result = if (matchingState != null) {
-                signWithLoadedState(signedPsbt, matchingState, trustWitnessUtxo)
-            } else {
-                signWithDirectDerivation(signedPsbt, key, config, getSessionKeySeed(keyId), trustWitnessUtxo)
-            }
-
-            fun record(refusal: InputSigningRefusal) {
-                allRefusals["${refusal.inputIndex}:${refusal::class.simpleName}"] = refusal
-            }
+        /** Takes one key's signatures into the PSBT the next key signs. */
+        fun take(result: Either<List<InputSigningRefusal>, PerKeySignResult>) {
             when (result) {
                 is Either.Right -> {
                     val signed = result.value
@@ -355,8 +372,35 @@ class WalletSigningService(
             }
         }
 
+        for (keyId in keyIds) {
+            AppLog.d(TAG) { "Processing local key" }
+            val key = secureStorage.loadWalletKey(keyId, isDecoyMode)
+            if (key == null) {
+                AppLog.e(TAG) { "Failed to load WalletKey" }
+                failedKeys.add(keyId)
+                continue
+            }
+
+            // Try loaded wallet state first
+            val matchingState = findMatchingWalletState(keyId, walletStates, isDecoyMode)
+
+            take(
+                if (matchingState != null) {
+                    signWithLoadedState(signedPsbt, matchingState, trustWitnessUtxo)
+                } else {
+                    signWithDirectDerivation(signedPsbt, key, config, getSessionKeySeed(keyId), trustWitnessUtxo)
+                }
+            )
+        }
+
+        if (externalKey != null) {
+            AppLog.d(TAG) { "Processing external cosigner key" }
+            take(externalKey.sign(bitcoinService, signedPsbt, trustWitnessUtxo).map { it.toPerKeyResult() })
+        }
+
+        val signerCount = keyIds.size + (if (externalKey != null) 1 else 0)
         return if (signedCount > 0) {
-            AppLog.d(TAG) { "Multisig signing complete: $signedCount/${keyIds.size} keys signed" }
+            AppLog.d(TAG) { "Multisig signing complete: $signedCount/$signerCount keys signed" }
             SigningResult.Success(
                 signedPsbt = signedPsbt,
                 alternativePathsUsed = allAlternativePathsUsed,
@@ -373,6 +417,16 @@ class WalletSigningService(
                 else -> "No inputs could be signed. The PSBT may not contain inputs for your keys."
             }
             SigningResult.Failure(SigningError.SIGNING_FAILED, errorMsg, refusals = refusals)
+        }
+    }
+
+    /** Which fingerprints a cosigner seed should have, for a seed that has none of them. */
+    private fun expectedCosigners(cosigners: List<CosignerInfo>): String {
+        val fingerprints = cosigners.map { it.fingerprint.uppercase() }
+        return when (fingerprints.size) {
+            0 -> "This wallet signs with no key scanned at signing time."
+            1 -> "This wallet expects ${fingerprints.first()}."
+            else -> "This wallet expects one of ${fingerprints.joinToString(", ")}."
         }
     }
 
