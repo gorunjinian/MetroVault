@@ -30,6 +30,7 @@ import com.gorunjinian.metrovault.domain.service.scan.ScanWallet
 import com.gorunjinian.metrovault.feature.home.LoadingDialog
 import com.gorunjinian.metrovault.feature.scan.components.ScannerView
 import com.gorunjinian.metrovault.feature.scan.components.SeedImportSheet
+import com.gorunjinian.metrovault.feature.scan.components.TransactionNetworkSheet
 import com.gorunjinian.metrovault.feature.scan.components.WalletPickerSheet
 import kotlinx.coroutines.launch
 
@@ -50,8 +51,8 @@ private class SeedChoice(val scan: CompletedScan, val existingWalletIds: List<St
  *
  * - **In a wallet**, every action runs against the open wallet.
  * - **On Home**, a wallet action opens the wallet the scan names, or the one the user picks, once
- *   its passphrase is in ([HomeScanStep]). A seed asks whether to import it or open it stateless.
- *   Backing out of any of these returns to Home.
+ *   its passphrase is in ([HomeScanStep]). A seed asks whether to import it or open it stateless,
+ *   and a raw transaction which network it's on. Backing out of any of these returns to Home.
  *
  * Whatever no screen takes is explained under the camera, which keeps scanning.
  *
@@ -59,6 +60,7 @@ private class SeedChoice(val scan: CompletedScan, val existingWalletIds: List<St
  * @param onOpen Opens the screen that takes the action, handing it the scan: in the wallet open
  *   now, or with no wallet for an action that needs none. False when no screen takes it.
  * @param onImportSeed Opens the import wizard, or the stateless one, with the scanned seed
+ * @param onShowTransaction Opens the scanned transaction, with no wallet, on the network picked
  * @param onOpenWallet Opens Wallet Details for the wallet open now
  */
 @Composable
@@ -68,6 +70,7 @@ fun ScanScreen(
     onBack: () -> Unit,
     onOpen: (ScanAction, CompletedScan) -> Boolean,
     onImportSeed: (stateless: Boolean, scan: CompletedScan) -> Unit,
+    onShowTransaction: (testnet: Boolean, scan: CompletedScan) -> Unit,
     onOpenWallet: () -> Unit
 ) {
     val wallets by wallet.wallets.collectAsState()
@@ -95,11 +98,14 @@ fun ScanScreen(
     var cameraKey by remember { mutableIntStateOf(0) }
     var picker by remember { mutableStateOf<WalletPicker?>(null) }
     var seedChoice by remember { mutableStateOf<SeedChoice?>(null) }
+    // A raw transaction waiting for the user to say which network it's on
+    var networkChoice by remember { mutableStateOf<CompletedScan?>(null) }
 
     /** Back to scanning, saying why the last scan went nowhere. */
     fun resumeScanning(message: String) {
         picker = null
         seedChoice = null
+        networkChoice = null
         errorMessage = message
         cameraKey++
     }
@@ -141,6 +147,7 @@ fun ScanScreen(
                 onPick = { walletId -> openWallet(walletId, openScreen) }
             )
             is HomeScanStep.ChooseSeedImport -> seedChoice = SeedChoice(scan, step.existingWalletIds)
+            HomeScanStep.ChooseNetwork -> networkChoice = scan
         }
         errorMessage = ""
         return true
@@ -204,6 +211,16 @@ fun ScanScreen(
                         )
                     }
                 }
+            },
+            onDismiss = onBack
+        )
+    }
+
+    networkChoice?.let { scan ->
+        TransactionNetworkSheet(
+            onPick = { testnet ->
+                networkChoice = null
+                onShowTransaction(testnet, scan)
             },
             onDismiss = onBack
         )

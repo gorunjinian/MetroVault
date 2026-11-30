@@ -50,6 +50,7 @@ fun ScanAction.unopenedMessage(payload: ScannedPayload, inWallet: Boolean): Stri
  * @param reason Why the router couldn't pick one itself
  */
 fun pickerMessage(action: ScanAction, reason: ChooseReason): String {
+    if (action is ScanAction.CheckExtendedKeys) return keyPickerMessage(action.keys.keys.size > 1, reason)
     val (subject, task) = when (action) {
         is ScanAction.SignPsbt -> "this transaction" to "sign it"
         is ScanAction.SignMessagePsbt, is ScanAction.SignTextRequest -> "this message-signing request" to "sign it"
@@ -61,6 +62,21 @@ fun pickerMessage(action: ScanAction, reason: ChooseReason): String {
         ChooseReason.NO_MATCH -> "None of your wallets' keys appear in $subject. You can still pick one to try."
         ChooseReason.NOT_DETERMINABLE ->
             "${subject.replaceFirstChar { it.uppercase() }} doesn't say which wallet it's for. Which one should $task?"
+    }
+}
+
+/** [pickerMessage] for extended keys, which are matched by the fingerprint their origin names. */
+private fun keyPickerMessage(several: Boolean, reason: ChooseReason): String {
+    val names = if (several) "these keys name" else "this key names"
+    val them = if (several) "them" else "it"
+    return when (reason) {
+        ChooseReason.SEVERAL_MATCH -> "Several of your wallets have the fingerprint $names. Which one should check $them?"
+        ChooseReason.NO_MATCH -> "None of your wallets have the fingerprint $names. You can still pick one to check $them."
+        ChooseReason.NOT_DETERMINABLE -> if (several) {
+            "These keys don't say which wallet they're for. Which one should check them?"
+        } else {
+            "This key doesn't say which wallet it's for. Which one should check it?"
+        }
     }
 }
 

@@ -801,7 +801,7 @@ private fun ClaimMismatchNote() {
 
 /** A small rounded badge (e.g. CHANGE / RECEIVE) shown beside an output address. */
 @Composable
-private fun OutputBadge(text: String, textColor: Color, background: Color) {
+internal fun OutputBadge(text: String, textColor: Color, background: Color) {
     Spacer(modifier = Modifier.width(8.dp))
     Text(
         text = text,

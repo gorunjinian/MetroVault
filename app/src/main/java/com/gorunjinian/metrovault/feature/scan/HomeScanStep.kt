@@ -24,6 +24,12 @@ sealed interface HomeScanStep {
      * @property existingWalletIds Stored wallets already made from this seed without a passphrase
      */
     data class ChooseSeedImport(val existingWalletIds: List<String>) : HomeScanStep
+
+    /**
+     * A raw transaction doesn't say which network it's on: the user picks one, and it opens with
+     * no wallet, its outputs unmarked.
+     */
+    data object ChooseNetwork : HomeScanStep
 }
 
 /** What opening [this] from Home takes, or null when nothing on Home opens it yet. */
@@ -32,14 +38,14 @@ fun ScanAction.homeStep(): HomeScanStep? = when (this) {
     is ScanAction.SignMessagePsbt -> target.homeStep()
     is ScanAction.SignTextRequest -> target.homeStep()
     is ScanAction.CheckAddress -> target.homeStep()
+    is ScanAction.CheckExtendedKeys -> target.homeStep()
     is ScanAction.VerifySignedMessage,
     is ScanAction.VerifySignature,
     is ScanAction.ImportMultisig -> HomeScanStep.OpenNow
     is ScanAction.ImportSeed -> HomeScanStep.ChooseSeedImport(existingWalletIds)
+    is ScanAction.ShowTransaction -> HomeScanStep.ChooseNetwork
     // No view for these yet
-    is ScanAction.CheckExtendedKeys,
     is ScanAction.SilentPaymentAddressOwnership,
-    is ScanAction.ShowTransaction,
     is ScanAction.ShowText -> null
     // Explained under the camera instead
     is ScanAction.Unsupported,

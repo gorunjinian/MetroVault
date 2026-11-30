@@ -33,8 +33,8 @@ import com.gorunjinian.metrovault.core.ui.components.rememberQrPlayback
 import com.gorunjinian.metrovault.data.model.InputSigningRefusal
 
 /**
- * Display component for signed PSBT QR codes.
- * 
+ * Display component for signed PSBT QR codes, also used to show a scanned raw transaction again.
+ *
  * Supports:
  * - Single-frame QR codes
  * - Animated multi-frame QR codes with playback controls
@@ -45,6 +45,7 @@ import com.gorunjinian.metrovault.data.model.InputSigningRefusal
  * [QrDensityButton] in the screen's top bar.
  *
  * @param errorMessage Shown under the title when not empty, such as a finalization that failed
+ * @param qrDescription What the QR holds, for screen readers
  */
 @Composable
 fun SignedPSBTDisplay(
@@ -53,6 +54,7 @@ fun SignedPSBTDisplay(
     isLoading: Boolean = false,
     errorMessage: String = "",
     title: String = "Transaction Signed",
+    qrDescription: String = "Signed PSBT QR Code",
     scanAnotherLabel: String = "Sign Another Transaction",
     alternativePathsUsed: List<String> = emptyList(),
     addressLookupFallbackUsed: Boolean = false,
@@ -359,7 +361,7 @@ fun SignedPSBTDisplay(
                     if (displayBitmap != null) {
                         Image(
                             bitmap = displayBitmap.asImageBitmap(),
-                            contentDescription = "Signed PSBT QR Code",
+                            contentDescription = qrDescription,
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.FillBounds
                         )

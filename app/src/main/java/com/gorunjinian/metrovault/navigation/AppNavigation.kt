@@ -35,10 +35,14 @@ import com.gorunjinian.metrovault.data.repository.UserPreferencesRepository
 import com.gorunjinian.metrovault.feature.auth.SetupPasswordScreen
 import com.gorunjinian.metrovault.feature.auth.UnlockScreen
 import com.gorunjinian.metrovault.feature.home.HomeScreen
+import com.gorunjinian.metrovault.feature.scan.KeyCheckScreen
 import com.gorunjinian.metrovault.feature.scan.ScanScreen
 import com.gorunjinian.metrovault.feature.settings.AboutScreen
 import com.gorunjinian.metrovault.feature.transaction.CheckAddressScreen
 import com.gorunjinian.metrovault.feature.transaction.ScanPSBTScreen
+import com.gorunjinian.metrovault.feature.transaction.TransactionQrScreen
+import com.gorunjinian.metrovault.feature.transaction.TransactionViewModel
+import com.gorunjinian.metrovault.feature.transaction.TransactionViewScreen
 import com.gorunjinian.metrovault.feature.wallet.create.CompleteMnemonicScreen
 import com.gorunjinian.metrovault.feature.wallet.create.CreateWalletScreen
 import com.gorunjinian.metrovault.feature.wallet.create.ImportWalletScreen
@@ -140,6 +144,26 @@ sealed class Screen(val route: String) {
         }
     }
     object CheckAddress : Screen("check_address")
+    /** A scanned extended public key, checked against the open single-sig wallet. */
+    object KeyCheck : Screen("key_check")
+    /** A scanned raw transaction, decoded for reading. */
+    object ViewTransaction : Screen("view_transaction?network={network}") {
+        /** @param testnet The network the user picked on Home; null to use the open wallet's */
+        fun createRoute(testnet: Boolean? = null): String = when (testnet) {
+            null -> "view_transaction"
+            true -> "view_transaction?network=testnet"
+            false -> "view_transaction?network=mainnet"
+        }
+
+        /** The network [createRoute] was given, read back from its argument. */
+        fun testnetOf(network: String?): Boolean? = when (network) {
+            "testnet" -> true
+            "mainnet" -> false
+            else -> null
+        }
+    }
+    /** [ViewTransaction]'s transaction as a QR, opened on top of it. */
+    object TransactionQR : Screen("transaction_qr")
     object CompleteMnemonic : Screen("complete_mnemonic")
     object About : Screen("about")
     object SettingsAppearance : Screen("settings_appearance")
@@ -506,8 +530,61 @@ fun AppNavigation(
                     val route = if (stateless) Screen.ImportStateless.route else Screen.ImportWallet.route
                     navController.navigateWithScan(route, scan, wallet.scanHandoff, replaceScanner)
                 },
+                onShowTransaction = { testnet, scan ->
+                    navController.navigateWithScan(
+                        Screen.ViewTransaction.createRoute(testnet), scan, wallet.scanHandoff, replaceScanner
+                    )
+                },
                 onOpenWallet = { navController.navigate(Screen.WalletDetails.route, replaceScanner) }
             )
+        }
+
+        composable(Screen.KeyCheck.route) { backStackEntry ->
+            KeyCheckScreen(
+                wallet = wallet,
+                takeScan = backStackEntry.rememberScanTaker(wallet.scanHandoff),
+                onBack = { navController.navigateBackOr(Screen.Home) }
+            )
+        }
+
+        composable(
+            route = Screen.ViewTransaction.route,
+            arguments = listOf(
+                navArgument("network") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                }
+            )
+        ) { backStackEntry ->
+            TransactionViewScreen(
+                testnet = Screen.ViewTransaction.testnetOf(backStackEntry.arguments?.getString("network")),
+                takeScan = backStackEntry.rememberScanTaker(wallet.scanHandoff),
+                onBack = { navController.navigateBackOr(Screen.Home) },
+                onShowQr = { navController.navigate(Screen.TransactionQR.route) }
+            )
+        }
+
+        composable(Screen.TransactionQR.route) { backStackEntry ->
+            // The decoded transaction, and its QR once drawn, live in the details screen's
+            // ViewModel, so the transaction never travels in a navigation argument
+            val detailsEntry = remember(backStackEntry) {
+                runCatching { navController.getBackStackEntry(Screen.ViewTransaction.route) }.getOrNull()
+            }
+            if (detailsEntry == null) {
+                LaunchedEffect(Unit) { navController.navigateBackOr(Screen.Home) }
+            } else {
+                TransactionQrScreen(
+                    viewModel = viewModel<TransactionViewModel>(detailsEntry),
+                    onBack = { navController.popBackStack() },
+                    onDone = {
+                        // Both screens go, back to where Scan was pressed
+                        if (!navController.popBackStack(Screen.ViewTransaction.route, inclusive = true)) {
+                            navController.navigate(Screen.Home.route)
+                        }
+                    }
+                )
+            }
         }
 
         composable(Screen.ExportOptions.route) {

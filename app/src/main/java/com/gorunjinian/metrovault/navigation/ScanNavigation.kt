@@ -6,6 +6,7 @@ import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import androidx.navigation.NavOptionsBuilder
 import com.gorunjinian.metrovault.data.model.WalletFeature
+import com.gorunjinian.metrovault.data.model.WalletKind
 import com.gorunjinian.metrovault.data.model.WalletProfile
 import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
 import com.gorunjinian.metrovault.domain.service.scan.ScanAction
@@ -53,11 +54,13 @@ internal fun ScanAction.screenIn(profile: WalletProfile): String? = when (this) 
     is ScanAction.VerifySignature -> WalletFeature.SIGN_MESSAGE.routeFor(profile)
     is ScanAction.CheckAddress -> WalletFeature.CHECK_ADDRESS.routeFor(profile)
     is ScanAction.ImportMultisig -> Screen.ImportMultisig.route
+    // Derived from the seed, so only a single-sig wallet can check a key (the router agrees)
+    is ScanAction.CheckExtendedKeys -> Screen.KeyCheck.route.takeIf { profile.kind == WalletKind.SINGLE_SIG }
+    // Read with the open wallet's network, marking the outputs that pay it
+    is ScanAction.ShowTransaction -> Screen.ViewTransaction.createRoute()
     // No screen for these yet
     is ScanAction.SilentPaymentAddressOwnership,
-    is ScanAction.CheckExtendedKeys,
     is ScanAction.ImportSeed,
-    is ScanAction.ShowTransaction,
     is ScanAction.ShowText -> null
     // Explained under the camera instead
     is ScanAction.Unsupported,
@@ -80,7 +83,7 @@ internal fun ScanAction.screenWithoutWallet(): String? = when (this) {
     is ScanAction.CheckAddress,
     is ScanAction.CheckExtendedKeys,
     is ScanAction.SilentPaymentAddressOwnership -> null
-    // Not opened by a screen, or no screen yet
+    // Asked first on Home (how to import a seed, which network a transaction is on), or no screen yet
     is ScanAction.ImportSeed,
     is ScanAction.ShowTransaction,
     is ScanAction.ShowText,

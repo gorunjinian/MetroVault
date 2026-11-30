@@ -88,6 +88,28 @@ fun SeedImportSheet(
     }
 }
 
+/** Asks which network a scanned transaction is on, since a transaction doesn't say. */
+@Composable
+fun TransactionNetworkSheet(
+    onPick: (testnet: Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    ScanChoiceSheet(title = "Choose a Network", onDismiss = onDismiss) {
+        Text(
+            text = "A raw transaction doesn't say which network it's on. Pick the one it's for, so its " +
+                "addresses are written correctly.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Button(onClick = { onPick(false) }, modifier = Modifier.fillMaxWidth()) {
+            Text("Mainnet")
+        }
+        OutlinedButton(onClick = { onPick(true) }, modifier = Modifier.fillMaxWidth()) {
+            Text("Testnet")
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ScanChoiceSheet(

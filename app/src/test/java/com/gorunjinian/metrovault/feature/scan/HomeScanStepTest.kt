@@ -8,6 +8,7 @@ import com.gorunjinian.metrovault.domain.service.scan.InvalidKind
 import com.gorunjinian.metrovault.domain.service.scan.KeyMatch
 import com.gorunjinian.metrovault.domain.service.scan.ScanAction
 import com.gorunjinian.metrovault.domain.service.scan.ScanNetwork
+import com.gorunjinian.metrovault.domain.service.scan.ScannedExtendedKey
 import com.gorunjinian.metrovault.domain.service.scan.ScannedPayload
 import com.gorunjinian.metrovault.domain.service.scan.SeedFormat
 import com.gorunjinian.metrovault.domain.service.scan.SignatureEncoding
@@ -23,6 +24,7 @@ class HomeScanStepTest {
     private val address = ScannedPayload.Address("bc1qexample", ScanNetwork.MAINNET)
     private val request = ScannedPayload.SignRequest(SignMessageRequest.parse("signmessage m/84h/0h/0h/0/5 ascii:hi")!!)
     private val seed = ScannedPayload.Seed(List(12) { "word$it" }, SeedFormat.WORDS)
+    private val key = ScannedExtendedKey("xpub6example", "73c5da0a", "84'/0'/0'", ScanNetwork.MAINNET)
 
     private val resolved = WalletTarget.Resolved("w1")
     private val several = WalletTarget.Choose(listOf("w1", "w2"), ChooseReason.SEVERAL_MATCH)
@@ -65,15 +67,32 @@ class HomeScanStepTest {
     }
 
     @Test
+    fun `a key check opens the wallet its origin names, or the one picked`() {
+        val keys = ScannedPayload.ExtendedKeys(listOf(key))
+        assertEquals(HomeScanStep.OpenWallet("w1"), ScanAction.CheckExtendedKeys(keys, resolved, KeyMatch.MATCHED).homeStep())
+        val none = WalletTarget.Choose(listOf("w1", "w2"), ChooseReason.NO_MATCH)
+        assertEquals(
+            HomeScanStep.PickWallet(listOf("w1", "w2"), ChooseReason.NO_MATCH),
+            ScanAction.CheckExtendedKeys(keys, none, KeyMatch.NOT_MATCHED).homeStep()
+        )
+    }
+
+    @Test
+    fun `a raw transaction asks which network it's on`() {
+        assertEquals(
+            HomeScanStep.ChooseNetwork,
+            ScanAction.ShowTransaction(ScannedPayload.RawTransaction("00", "txid")).homeStep()
+        )
+    }
+
+    @Test
     fun `actions with no view yet, refusals and the open wallet target open nothing`() {
         val nothing = listOf(
-            ScanAction.CheckExtendedKeys(ScannedPayload.ExtendedKeys(emptyList()), resolved, KeyMatch.MATCHED),
             ScanAction.SilentPaymentAddressOwnership(
                 ScannedPayload.SilentPaymentAddress("sp1example", ScanNetwork.MAINNET, "02aa", "03bb"),
                 activeWalletOwns = null,
                 ownerWalletIds = listOf("w1")
             ),
-            ScanAction.ShowTransaction(ScannedPayload.RawTransaction("00", "txid")),
             ScanAction.ShowText(ScannedPayload.Text("hello")),
             ScanAction.Unsupported(ScannedPayload.Text("hello"), "Not here."),
             ScanAction.Rejected(ScannedPayload.Invalid(InvalidKind.PSBT, "Damaged.")),
@@ -103,6 +122,32 @@ class HomeScanStepTest {
         assertEquals(
             "This message-signing request doesn't say which wallet it's for. Which one should sign it?",
             pickerMessage(signRequest, ChooseReason.NOT_DETERMINABLE)
+        )
+    }
+
+    @Test
+    fun `the picker for a key speaks of its fingerprint, and of several keys in the plural`() {
+        val one = ScanAction.CheckExtendedKeys(ScannedPayload.ExtendedKeys(listOf(key)), several, KeyMatch.MATCHED)
+        assertEquals(
+            "Several of your wallets have the fingerprint this key names. Which one should check it?",
+            pickerMessage(one, ChooseReason.SEVERAL_MATCH)
+        )
+        assertEquals(
+            "None of your wallets have the fingerprint this key names. You can still pick one to check it.",
+            pickerMessage(one, ChooseReason.NO_MATCH)
+        )
+        assertEquals(
+            "This key doesn't say which wallet it's for. Which one should check it?",
+            pickerMessage(one, ChooseReason.NOT_DETERMINABLE)
+        )
+        val two = one.copy(keys = ScannedPayload.ExtendedKeys(listOf(key, key)))
+        assertEquals(
+            "None of your wallets have the fingerprint these keys name. You can still pick one to check them.",
+            pickerMessage(two, ChooseReason.NO_MATCH)
+        )
+        assertEquals(
+            "These keys don't say which wallet they're for. Which one should check them?",
+            pickerMessage(two, ChooseReason.NOT_DETERMINABLE)
         )
     }
 

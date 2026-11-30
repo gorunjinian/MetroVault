@@ -50,6 +50,8 @@ class ScanDestinationsTest {
     private val checkAddress = ScanAction.CheckAddress(ScannedPayload.Address("bc1qexample", ScanNetwork.MAINNET), here)
     private val importMultisig =
         ScanAction.ImportMultisig(ScannedPayload.MultisigSetup("wsh(...)", MultisigSetupFormat.DESCRIPTOR))
+    private val checkKeys = ScanAction.CheckExtendedKeys(ScannedPayload.ExtendedKeys(emptyList()), here, KeyMatch.NO_KEY_INFO)
+    private val showTransaction = ScanAction.ShowTransaction(ScannedPayload.RawTransaction("00", "txid"))
 
     private val noScreenYet = listOf(
         ScanAction.SilentPaymentAddressOwnership(
@@ -57,9 +59,7 @@ class ScanDestinationsTest {
             activeWalletOwns = true,
             ownerWalletIds = emptyList()
         ),
-        ScanAction.CheckExtendedKeys(ScannedPayload.ExtendedKeys(emptyList()), here, KeyMatch.NO_KEY_INFO),
         ScanAction.ImportSeed(ScannedPayload.Seed(List(12) { "word$it" }, SeedFormat.WORDS), emptyList()),
-        ScanAction.ShowTransaction(ScannedPayload.RawTransaction("00", "txid")),
         ScanAction.ShowText(ScannedPayload.Text("hello")),
         ScanAction.Unsupported(ScannedPayload.Text("hello"), "Not here."),
         ScanAction.Rejected(ScannedPayload.Invalid(InvalidKind.PSBT, "Damaged."))
@@ -94,6 +94,31 @@ class ScanDestinationsTest {
     }
 
     @Test
+    fun `only a single-sig wallet checks a key, since the check derives from its seed`() {
+        assertEquals(Screen.KeyCheck.route, checkKeys.screenIn(singleSig))
+        assertEquals(Screen.KeyCheck.route, checkKeys.screenIn(statelessSingleSig))
+        assertNull(checkKeys.screenIn(multisig))
+        assertNull(checkKeys.screenIn(silentPayment))
+    }
+
+    @Test
+    fun `a transaction opens in any wallet, on that wallet's network`() {
+        for (profile in profiles) {
+            assertEquals("$profile", Screen.ViewTransaction.createRoute(), showTransaction.screenIn(profile))
+        }
+    }
+
+    @Test
+    fun `transaction routes carry the network only when one was picked`() {
+        assertEquals("view_transaction", Screen.ViewTransaction.createRoute())
+        assertEquals("view_transaction?network=testnet", Screen.ViewTransaction.createRoute(testnet = true))
+        assertEquals("view_transaction?network=mainnet", Screen.ViewTransaction.createRoute(testnet = false))
+        assertEquals(true, Screen.ViewTransaction.testnetOf("testnet"))
+        assertEquals(false, Screen.ViewTransaction.testnetOf("mainnet"))
+        assertNull(Screen.ViewTransaction.testnetOf(null))
+    }
+
+    @Test
     fun `actions without a screen yet open nothing`() {
         for (profile in profiles) {
             for (action in noScreenYet) assertNull("$action on $profile", action.screenIn(profile))
@@ -107,7 +132,9 @@ class ScanDestinationsTest {
         assertEquals(Screen.SignMessage.createRoute(verifyOnly = true), verifySignedMessage.screenWithoutWallet())
         assertEquals(Screen.SignMessage.createRoute(verifyOnly = true), verifySignature.screenWithoutWallet())
         assertEquals(Screen.ImportMultisig.route, importMultisig.screenWithoutWallet())
-        for (action in listOf(signPsbt, signMessagePsbt, signTextRequest, checkAddress) + noScreenYet) {
+        // A key check needs a wallet; a transaction asks for its network first
+        val needSomethingFirst = listOf(signPsbt, signMessagePsbt, signTextRequest, checkAddress, checkKeys, showTransaction)
+        for (action in needSomethingFirst + noScreenYet) {
             assertNull("$action", action.screenWithoutWallet())
         }
     }
@@ -120,9 +147,11 @@ class ScanDestinationsTest {
             signMessagePsbt.copy(target = home),
             signTextRequest.copy(target = home),
             checkAddress.copy(target = home),
+            checkKeys.copy(target = home),
             verifySignedMessage,
             verifySignature,
-            importMultisig
+            importMultisig,
+            showTransaction
         ) + noScreenYet
         for (action in actions) {
             assertEquals("$action", action.screenWithoutWallet() != null, action.homeStep() == HomeScanStep.OpenNow)
