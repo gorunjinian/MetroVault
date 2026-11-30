@@ -120,7 +120,7 @@ fun ScanScreen(
     fun handleScan(scan: CompletedScan): Boolean {
         val context = ScanContext(wallets.map { ScanWallet.of(it) }, activeWallet)
         val action = router.route(scan.payload, context)
-        val unopened = action.unopenedMessage(scan.payload)
+        val unopened = action.unopenedMessage(scan.payload, inWallet)
         // In a wallet, nothing is left to choose: the action's screen opens in it straight away
         val step = if (inWallet) HomeScanStep.OpenNow else action.homeStep()
         if (step == null) {

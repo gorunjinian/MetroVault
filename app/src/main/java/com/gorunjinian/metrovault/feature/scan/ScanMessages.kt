@@ -31,11 +31,16 @@ fun ScannedPayload.mismatchMessage(expected: String): String =
 
 /**
  * Shown under the scan screen's camera when no screen took [action], made from the scanned
- * [payload]: why the router refused it, or what the QR code holds.
+ * [payload]: why the router refused it, where to scan it instead, or what the QR code holds.
+ *
+ * @param inWallet The scan screen was opened inside a wallet
  */
-fun ScanAction.unopenedMessage(payload: ScannedPayload): String = when (this) {
-    is ScanAction.Unsupported -> reason
-    is ScanAction.Rejected -> invalid.reason
+fun ScanAction.unopenedMessage(payload: ScannedPayload, inWallet: Boolean): String = when {
+    this is ScanAction.Unsupported -> reason
+    this is ScanAction.Rejected -> invalid.reason
+    // Seeds are taken on Home only, by design, so this is no "yet"
+    this is ScanAction.ImportSeed && inWallet ->
+        "This QR code holds a wallet seed. Scan it from Home to import it or open it stateless."
     else -> "This QR code holds ${payload.label}, which the scanner can't open here yet."
 }
 

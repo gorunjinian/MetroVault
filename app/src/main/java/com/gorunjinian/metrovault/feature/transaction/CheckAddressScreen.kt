@@ -190,7 +190,7 @@ fun CheckAddressScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            painter = painterResource(R.drawable.ic_error),
+                            painter = painterResource(R.drawable.ic_cancel),
                             contentDescription = null,
                             modifier = Modifier.size(32.dp),
                             tint = MaterialTheme.colorScheme.onErrorContainer

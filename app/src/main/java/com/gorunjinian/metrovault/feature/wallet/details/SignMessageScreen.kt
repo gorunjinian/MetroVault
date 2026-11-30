@@ -300,31 +300,11 @@ fun SignMessageScreen(
                     }
 
                     if (uiState.errorMessage.isNotEmpty()) {
-                        Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.errorContainer
-                            )
-                        ) {
-                            Text(
-                                text = uiState.errorMessage,
-                                modifier = Modifier.padding(16.dp),
-                                color = MaterialTheme.colorScheme.onErrorContainer
-                            )
-                        }
+                        ResultCard(message = uiState.errorMessage, isSuccess = false)
                     }
 
                     if (uiState.successMessage.isNotEmpty()) {
-                        Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer
-                            )
-                        ) {
-                            Text(
-                                text = uiState.successMessage,
-                                modifier = Modifier.padding(16.dp),
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        }
+                        ResultCard(message = uiState.successMessage, isSuccess = true)
                     }
 
                     Spacer(modifier = Modifier.weight(1f))
@@ -383,6 +363,38 @@ private fun IconTextButton(
         )
         Spacer(modifier = Modifier.width(8.dp))
         Text(text)
+    }
+}
+
+/**
+ * How signing or verifying went, styled like Check Address's result: a check mark for a
+ * signature made or found valid, a cross for anything that failed.
+ */
+@Composable
+private fun ResultCard(message: String, isSuccess: Boolean) {
+    val containerColor = if (isSuccess) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.errorContainer
+    val contentColor = if (isSuccess) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = containerColor)
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                painter = painterResource(if (isSuccess) R.drawable.ic_check_circle else R.drawable.ic_cancel),
+                contentDescription = null,
+                modifier = Modifier.size(32.dp),
+                tint = contentColor
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.titleMedium,
+                color = contentColor
+            )
+        }
     }
 }
 

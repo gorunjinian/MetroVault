@@ -142,13 +142,24 @@ class ScanDestinationsTest {
 
     @Test
     fun `an unopened scan says why, or what it holds`() {
-        assertEquals("Not here.", ScanAction.Unsupported(ScannedPayload.Text("x"), "Not here.").unopenedMessage(ScannedPayload.Text("x")))
-        val damaged = ScannedPayload.Invalid(InvalidKind.PSBT, "Damaged.")
-        assertEquals("Damaged.", ScanAction.Rejected(damaged).unopenedMessage(damaged))
-        val text = ScannedPayload.Text("hello")
+        for (inWallet in listOf(true, false)) {
+            val text = ScannedPayload.Text("x")
+            assertEquals("Not here.", ScanAction.Unsupported(text, "Not here.").unopenedMessage(text, inWallet))
+            val damaged = ScannedPayload.Invalid(InvalidKind.PSBT, "Damaged.")
+            assertEquals("Damaged.", ScanAction.Rejected(damaged).unopenedMessage(damaged, inWallet))
+            assertEquals(
+                "This QR code holds plain text, which the scanner can't open here yet.",
+                ScanAction.ShowText(text).unopenedMessage(text, inWallet)
+            )
+        }
+    }
+
+    @Test
+    fun `a seed scanned in a wallet is sent to Home, not promised for later`() {
+        val seed = ScannedPayload.Seed(List(12) { "word$it" }, SeedFormat.WORDS)
         assertEquals(
-            "This QR code holds plain text, which the scanner can't open here yet.",
-            ScanAction.ShowText(text).unopenedMessage(text)
+            "This QR code holds a wallet seed. Scan it from Home to import it or open it stateless.",
+            ScanAction.ImportSeed(seed, emptyList()).unopenedMessage(seed, inWallet = true)
         )
     }
 }

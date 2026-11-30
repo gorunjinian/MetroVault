@@ -348,7 +348,7 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
                                 _uiState.update {
                                     it.copy(
                                         signatureInput = signed.signature,
-                                        successMessage = "Message signed successfully ✓",
+                                        successMessage = "Message signed successfully",
                                         signedMessagePsbt = signed.signedPsbtBase64,
                                         signedQRResult = qr,
                                         showSignedPsbtDisplay = qr != null,
@@ -378,7 +378,7 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
                                 _uiState.update {
                                     it.copy(
                                         signatureInput = signature,
-                                        successMessage = "Message signed successfully ✓",
+                                        successMessage = "Message signed successfully",
                                         signatureQRBitmap = bitmap,
                                         showSignatureQR = bitmap != null
                                     )
@@ -398,7 +398,7 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
                         result.fold(
                             onSuccess = { signature ->
                                 _uiState.update {
-                                    it.copy(signatureInput = signature, successMessage = "Message signed successfully ✓")
+                                    it.copy(signatureInput = signature, successMessage = "Message signed successfully")
                                 }
                             },
                             onFailure = { error ->
@@ -416,12 +416,12 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
                         val formatName = outcome.detectedFormat?.displayName ?: "Unknown"
                         _uiState.update {
                             it.copy(
-                                successMessage = "Signature is valid ✓ (Format: $formatName)",
+                                successMessage = "Signature is valid (Format: $formatName)",
                                 signatureFormat = outcome.detectedFormat ?: it.signatureFormat
                             )
                         }
                     } else {
-                        _uiState.update { it.copy(errorMessage = "Signature is invalid ✗") }
+                        _uiState.update { it.copy(errorMessage = "Signature is invalid") }
                     }
                 }
             } catch (e: Exception) {
