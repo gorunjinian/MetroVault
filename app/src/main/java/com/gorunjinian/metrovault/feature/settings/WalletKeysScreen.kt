@@ -159,7 +159,7 @@ fun WalletKeysScreen(
             ) {
                 item {
                     Text(
-                        text = "All seed phrases saved in this vault. Each key can be used by multiple wallets.",
+                        text = "Your saved seed phrases. Each key can be used by multiple wallets.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

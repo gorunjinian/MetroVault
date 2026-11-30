@@ -30,8 +30,8 @@ import kotlinx.coroutines.withContext
 private const val TAG = "ScanPSBTViewModel"
 
 /**
- * Appended to a refusal the user may waive with "Sign Anyway": what the override gives up, and the
- * one habit that turns the missing data into an exploitable attack.
+ * Appended to a refusal the user may waive with "Sign Anyway": when the override is safe. Signing
+ * the same inputs twice is the one habit that turns the missing data into an exploitable attack.
  */
 private const val SIGN_ANYWAY_NOTE =
     "Sign anyway only if you have not signed this transaction before."
@@ -42,7 +42,7 @@ private const val QR_FAILED = "Couldn't draw that QR code. The previous one is s
 internal val Wallet.PsbtSigningResult.Failure.canSignAnyway: Boolean
     get() = refusals.any { it is InputSigningRefusal.MissingPreviousTransaction }
 
-/** What the review shows for this refusal; one the user may waive says what waiving gives up. */
+/** What the review shows for this refusal; one the user may waive says when waiving is safe. */
 internal val Wallet.PsbtSigningResult.Failure.reviewMessage: String
     get() = if (canSignAnyway) "$message\n\n$SIGN_ANYWAY_NOTE" else message
 

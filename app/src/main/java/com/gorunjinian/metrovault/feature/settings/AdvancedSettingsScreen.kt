@@ -276,7 +276,7 @@ fun AdvancedSettingsScreen(
             SettingsItem(
                 icon = R.drawable.ic_key,
                 title = "View All Saved Keys",
-                description = "Manage the keys stored in the vault",
+                description = "Manage your saved keys",
                 onClick = {
                     showKeysPasswordDialog = true
                 }
@@ -286,7 +286,7 @@ fun AdvancedSettingsScreen(
             SettingsItem(
                 icon = R.drawable.ic_delete,
                 title = "Delete All Wallets",
-                description = "Remove all wallets from the vault",
+                description = "Remove every wallet in your wallet list",
                 onClick = { showDeleteAllWalletsDialog = true },
                 iconTint = MaterialTheme.colorScheme.error
             )
@@ -339,7 +339,8 @@ fun AdvancedSettingsScreen(
             isLoading = isDeleting,
             errorMessage = passwordError
         ) {
-            Text("This permanently removes every wallet in this vault from this device, along with their keys.")
+            // Only this session's wallets: the other password's wallets aren't touched, and saying so would reveal them
+            Text("This permanently removes every wallet in your wallet list from this device, along with their keys.")
             Text("You'll need your backups to access them again: each wallet's seed phrase (plus its passphrase, if it has one), and the descriptor of each multisig wallet.")
         }
     }
