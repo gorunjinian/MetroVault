@@ -197,11 +197,38 @@ class MessageScanInputTest {
     }
 
     @Test
-    fun theScreensOwnScannerTreatsSignaturesAsBefore() {
-        // Its field was chosen by the user, so a message that happens to be a signature stays one
+    fun theScreensOwnScannerTakesABareSignatureAsTheFieldItWasFor() {
+        // Its field was chosen by the user, so a message that happens to look like a signature stays one
         assertEquals(MessageScanInput.Message(ecdsaSignature), input(ecdsaSignature, MESSAGE))
-        assertEquals(MessageScanInput.Message(armored(ecdsaSignature)), input(armored(ecdsaSignature), MESSAGE))
         assertTrue(input(ecdsaSignature, ADDRESS) is MessageScanInput.Unusable)
+    }
+
+    @Test
+    fun theScreensOwnScannerFillsTheWholeFormFromASignedMessage() {
+        // The armor names every part, so the field the scan was started for doesn't matter
+        for (target in MessageScanTarget.entries) {
+            assertEquals(
+                MessageScanInput.Signature(ecdsaSignature, SignatureEncoding.RECOVERABLE_ECDSA, address, signedText),
+                input(armored(ecdsaSignature), target)
+            )
+            assertEquals(
+                MessageScanInput.Signature(bip322Signature, SignatureEncoding.BIP322_SIMPLE, address, signedText),
+                input(armored(bip322Signature), target)
+            )
+        }
+    }
+
+    @Test
+    fun anIncompleteSignedMessageIsReportedInsteadOfBecomingTheMessage() {
+        val noSignature = "-----BEGIN BITCOIN SIGNED MESSAGE-----\n$signedText\n-----END BITCOIN SIGNED MESSAGE-----"
+        for (target in MessageScanTarget.entries) {
+            assertEquals(
+                MessageScanInput.Unusable(
+                    "This signed message is incomplete. It needs the message, the address and the signature."
+                ),
+                input(noSignature, target)
+            )
+        }
     }
 
     // ==================== Wording ====================
