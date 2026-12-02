@@ -9,7 +9,7 @@ import com.gorunjinian.metrovault.domain.service.scan.WalletTarget
  * against the open wallet, so none of this applies there.
  */
 sealed interface HomeScanStep {
-    /** Its screen needs no wallet: Import Multisig, or verifying a signature. */
+    /** Its screen needs no wallet: Import Multisig, verifying a signature, a key's details or text. */
     data object OpenNow : HomeScanStep
 
     /** Open this stored wallet, asking for its passphrase, then the action's screen in it. */
@@ -41,12 +41,13 @@ fun ScanAction.homeStep(): HomeScanStep? = when (this) {
     is ScanAction.CheckExtendedKeys -> target.homeStep()
     is ScanAction.VerifySignedMessage,
     is ScanAction.VerifySignature,
-    is ScanAction.ImportMultisig -> HomeScanStep.OpenNow
+    is ScanAction.ImportMultisig,
+    is ScanAction.ShowKeyDetails,
+    is ScanAction.ShowText -> HomeScanStep.OpenNow
     is ScanAction.ImportSeed -> HomeScanStep.ChooseSeedImport(existingWalletIds)
     is ScanAction.ShowTransaction -> HomeScanStep.ChooseNetwork
-    // No view for these yet
-    is ScanAction.SilentPaymentAddressOwnership,
-    is ScanAction.ShowText -> null
+    // No view for this yet
+    is ScanAction.SilentPaymentAddressOwnership -> null
     // Explained under the camera instead
     is ScanAction.Unsupported,
     is ScanAction.Rejected -> null

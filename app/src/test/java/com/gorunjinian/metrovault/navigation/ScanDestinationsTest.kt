@@ -6,6 +6,7 @@ import com.gorunjinian.metrovault.data.model.WalletProfile
 import com.gorunjinian.metrovault.domain.service.bitcoin.SignMessageRequest
 import com.gorunjinian.metrovault.domain.service.multisig.MultisigSetupFormat
 import com.gorunjinian.metrovault.domain.service.scan.InvalidKind
+import com.gorunjinian.metrovault.domain.service.scan.KeyDetailsReason
 import com.gorunjinian.metrovault.domain.service.scan.KeyMatch
 import com.gorunjinian.metrovault.domain.service.scan.ScanAction
 import com.gorunjinian.metrovault.domain.service.scan.ScanNetwork
@@ -52,15 +53,14 @@ class ScanDestinationsTest {
         ScanAction.ImportMultisig(ScannedPayload.MultisigSetup("wsh(...)", MultisigSetupFormat.DESCRIPTOR))
     private val checkKeys = ScanAction.CheckExtendedKeys(ScannedPayload.ExtendedKeys(emptyList()), here, KeyMatch.NO_KEY_INFO)
     private val showTransaction = ScanAction.ShowTransaction(ScannedPayload.RawTransaction("00", "txid"))
+    private val showKeyDetails =
+        ScanAction.ShowKeyDetails(ScannedPayload.ExtendedKeys(emptyList()), KeyDetailsReason.NO_WALLET_HAS_FINGERPRINT)
+    private val showText = ScanAction.ShowText(ScannedPayload.Text("hello"))
+    private val silentPaymentAddress = ScannedPayload.SilentPaymentAddress("sp1example", ScanNetwork.MAINNET, "02aa", "03bb")
 
     private val noScreenYet = listOf(
-        ScanAction.SilentPaymentAddressOwnership(
-            ScannedPayload.SilentPaymentAddress("sp1example", ScanNetwork.MAINNET, "02aa", "03bb"),
-            activeWalletOwns = true,
-            ownerWalletIds = emptyList()
-        ),
+        ScanAction.SilentPaymentAddressOwnership(silentPaymentAddress, activeWalletOwns = true, ownerWalletIds = emptyList()),
         ScanAction.ImportSeed(ScannedPayload.Seed(List(12) { "word$it" }, SeedFormat.WORDS), emptyList()),
-        ScanAction.ShowText(ScannedPayload.Text("hello")),
         ScanAction.Unsupported(ScannedPayload.Text("hello"), "Not here."),
         ScanAction.Rejected(ScannedPayload.Invalid(InvalidKind.PSBT, "Damaged."))
     )
@@ -95,10 +95,33 @@ class ScanDestinationsTest {
 
     @Test
     fun `only a single-sig wallet checks a key, since the check derives from its seed`() {
-        assertEquals(Screen.KeyCheck.route, checkKeys.screenIn(singleSig))
-        assertEquals(Screen.KeyCheck.route, checkKeys.screenIn(statelessSingleSig))
+        assertEquals(Screen.KeyCheck.createRoute(), checkKeys.screenIn(singleSig))
+        assertEquals(Screen.KeyCheck.createRoute(), checkKeys.screenIn(statelessSingleSig))
         assertNull(checkKeys.screenIn(multisig))
         assertNull(checkKeys.screenIn(silentPayment))
+    }
+
+    @Test
+    fun `key details and text need no wallet, so they open in any`() {
+        for (profile in profiles) {
+            assertEquals("$profile", Screen.KeyCheck.createRoute(showKeyDetails.reason), showKeyDetails.screenIn(profile))
+            assertEquals("$profile", Screen.ScannedText.route, showText.screenIn(profile))
+        }
+    }
+
+    @Test
+    fun `key check routes carry why the keys go unchecked, and read it back`() {
+        assertEquals("key_check", Screen.KeyCheck.createRoute())
+        assertEquals(
+            "key_check?details=no_wallet_has_fingerprint",
+            Screen.KeyCheck.createRoute(KeyDetailsReason.NO_WALLET_HAS_FINGERPRINT)
+        )
+        for (reason in KeyDetailsReason.entries) {
+            val argument = Screen.KeyCheck.createRoute(reason).substringAfter("details=")
+            assertEquals(reason, Screen.KeyCheck.detailsOf(argument))
+        }
+        assertNull(Screen.KeyCheck.detailsOf(null))
+        assertNull(Screen.KeyCheck.detailsOf("true"))
     }
 
     @Test
@@ -128,10 +151,12 @@ class ScanDestinationsTest {
     // ==================== From Home ====================
 
     @Test
-    fun `verifying and importing a multisig open with no wallet`() {
+    fun `verifying, importing a multisig, key details and text open with no wallet`() {
         assertEquals(Screen.SignMessage.createRoute(verifyOnly = true), verifySignedMessage.screenWithoutWallet())
         assertEquals(Screen.SignMessage.createRoute(verifyOnly = true), verifySignature.screenWithoutWallet())
         assertEquals(Screen.ImportMultisig.route, importMultisig.screenWithoutWallet())
+        assertEquals(Screen.KeyCheck.createRoute(showKeyDetails.reason), showKeyDetails.screenWithoutWallet())
+        assertEquals(Screen.ScannedText.route, showText.screenWithoutWallet())
         // A key check needs a wallet; a transaction asks for its network first
         val needSomethingFirst = listOf(signPsbt, signMessagePsbt, signTextRequest, checkAddress, checkKeys, showTransaction)
         for (action in needSomethingFirst + noScreenYet) {
@@ -151,7 +176,9 @@ class ScanDestinationsTest {
             verifySignedMessage,
             verifySignature,
             importMultisig,
-            showTransaction
+            showTransaction,
+            showKeyDetails,
+            showText
         ) + noScreenYet
         for (action in actions) {
             assertEquals("$action", action.screenWithoutWallet() != null, action.homeStep() == HomeScanStep.OpenNow)
@@ -177,8 +204,8 @@ class ScanDestinationsTest {
             val damaged = ScannedPayload.Invalid(InvalidKind.PSBT, "Damaged.")
             assertEquals("Damaged.", ScanAction.Rejected(damaged).unopenedMessage(damaged, inWallet))
             assertEquals(
-                "This QR code holds plain text, which the scanner can't open here yet.",
-                ScanAction.ShowText(text).unopenedMessage(text, inWallet)
+                "This QR code holds a silent payment address, which the scanner can't open here yet.",
+                noScreenYet.first().unopenedMessage(silentPaymentAddress, inWallet)
             )
         }
     }

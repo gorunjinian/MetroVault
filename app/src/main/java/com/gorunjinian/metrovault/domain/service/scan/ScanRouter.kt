@@ -85,6 +85,18 @@ enum class ChooseReason {
     NOT_DETERMINABLE
 }
 
+/** Why scanned keys are shown with no wallet instead of being checked against one. */
+enum class KeyDetailsReason {
+    /** No stored single-sig wallet on their network, which having no wallet at all is a case of. */
+    NO_WALLET_CAN_CHECK,
+
+    /**
+     * Some can check them, but none has the fingerprint their origin names. Picking one anyway
+     * would almost always say "not from this wallet"; checking it stays possible from inside a wallet.
+     */
+    NO_WALLET_HAS_FINGERPRINT
+}
+
 /** Whether the target wallet holds a key the payload names by fingerprint. */
 enum class KeyMatch { MATCHED, NOT_MATCHED, NO_KEY_INFO }
 
@@ -125,6 +137,12 @@ sealed interface ScanAction {
         val keyMatch: KeyMatch
     ) : ScanAction
 
+    /**
+     * Show the keys' own details and first addresses, unchecked: scanned on Home, where no stored
+     * wallet can check them, or none has the fingerprint they name.
+     */
+    data class ShowKeyDetails(val keys: ScannedPayload.ExtendedKeys, val reason: KeyDetailsReason) : ScanAction
+
     data class VerifySignedMessage(val message: ScannedPayload.SignedMessage) : ScanAction
 
     /** Open Verify with the signature filled in; the address and message come from the user. */
@@ -161,6 +179,9 @@ sealed interface ScanAction {
  * - **From Home**: PSBTs and keys go to the wallet whose stored fingerprint they name; the user
  *   picks when several match, none match, or the payload names no key at all (addresses and text
  *   requests). Candidates are narrowed to wallets that support the action on the right network.
+ *   With no candidate the action is refused, saying whether a wallet is missing altogether, except
+ *   for keys, whose own details are shown instead, as they are when no candidate has the
+ *   fingerprint they name.
  *
  * Pure apart from [seedFingerprint], which the caller supplies.
  *
@@ -186,7 +207,9 @@ class ScanRouter(private val seedFingerprint: (List<String>) -> String?) {
             payload,
             context,
             payload.keys.mapNotNullTo(mutableSetOf()) { it.fingerprint },
-            keyCheck(payload.keys.map { it.network }.toSet())
+            keyCheck(payload.keys.map { it.network }.toSet()),
+            noWalletAction = { ScanAction.ShowKeyDetails(payload, KeyDetailsReason.NO_WALLET_CAN_CHECK) },
+            noMatchAction = { ScanAction.ShowKeyDetails(payload, KeyDetailsReason.NO_WALLET_HAS_FINGERPRINT) }
         ) { target, match ->
             ScanAction.CheckExtendedKeys(payload, target, match)
         }
@@ -202,19 +225,27 @@ class ScanRouter(private val seedFingerprint: (List<String>) -> String?) {
 
     /**
      * Which wallets can take an action: [refusal] is null for a wallet that can, or the reason it
-     * can't (shown when it is the open wallet). [noWalletReason] is shown when, from Home, no
-     * stored wallet can.
+     * can't (shown when it is the open wallet). From Home, [emptyReason] is shown when there is no
+     * stored wallet at all, and [noWalletReason] when there are some but none can.
      */
     private class Eligibility(
-        val noWalletReason: String,
+        val emptyReason: String,
+        val noWalletReason: String = emptyReason,
         val refusal: (ScanWallet) -> String?
     )
 
+    /**
+     * @param noWalletAction What to do instead when, from Home, no stored wallet can take it
+     * @param noMatchAction What to do instead of offering every wallet when, from Home, the payload
+     *   names fingerprints and none of the wallets that can take it has one
+     */
     private fun routeWalletAction(
         payload: ScannedPayload,
         context: ScanContext,
         fingerprints: Set<String>,
         eligibility: Eligibility,
+        noWalletAction: (() -> ScanAction)? = null,
+        noMatchAction: (() -> ScanAction)? = null,
         action: (WalletTarget, KeyMatch) -> ScanAction
     ): ScanAction {
         val active = context.activeWallet
@@ -228,14 +259,20 @@ class ScanRouter(private val seedFingerprint: (List<String>) -> String?) {
             return action(WalletTarget.ActiveWallet, match)
         }
 
-        val eligible = context.wallets.filter { it.id != null && eligibility.refusal(it) == null }
-        if (eligible.isEmpty()) return ScanAction.Unsupported(payload, eligibility.noWalletReason)
+        val stored = context.wallets.filter { it.id != null }
+        val eligible = stored.filter { eligibility.refusal(it) == null }
+        if (eligible.isEmpty()) {
+            noWalletAction?.let { return it() }
+            val reason = if (stored.isEmpty()) eligibility.emptyReason else eligibility.noWalletReason
+            return ScanAction.Unsupported(payload, reason)
+        }
         if (fingerprints.isEmpty()) {
             return action(WalletTarget.Choose(eligible.ids(), ChooseReason.NOT_DETERMINABLE), KeyMatch.NO_KEY_INFO)
         }
         val matched = eligible.filter { wallet -> wallet.fingerprints.any { it in fingerprints } }
         return when (matched.size) {
-            0 -> action(WalletTarget.Choose(eligible.ids(), ChooseReason.NO_MATCH), KeyMatch.NOT_MATCHED)
+            0 -> noMatchAction?.invoke()
+                ?: action(WalletTarget.Choose(eligible.ids(), ChooseReason.NO_MATCH), KeyMatch.NOT_MATCHED)
             1 -> action(WalletTarget.Resolved(matched.single().id!!), KeyMatch.MATCHED)
             else -> action(WalletTarget.Choose(matched.ids(), ChooseReason.SEVERAL_MATCH), KeyMatch.MATCHED)
         }
@@ -273,12 +310,17 @@ class ScanRouter(private val seedFingerprint: (List<String>) -> String?) {
     private fun List<ScanWallet>.ids(): List<String> = mapNotNull { it.id }
 
     private companion object {
+        // Every wallet signs PSBTs, so only having none refuses one
         val PSBT_SIGNING = Eligibility(
-            noWalletReason = "There's no wallet to sign it with.",
+            emptyReason = "This QR code holds a transaction to sign. Add a wallet first to sign it.",
             refusal = { null }
         )
 
+        const val NO_WALLET_TO_SIGN_MESSAGES =
+            "This QR code holds a message-signing request. Add a wallet first to sign it."
+
         val MESSAGE_PSBT_SIGNING = Eligibility(
+            emptyReason = NO_WALLET_TO_SIGN_MESSAGES,
             noWalletReason = "None of your wallets can sign messages."
         ) { wallet ->
             if (wallet.profile.supports(WalletFeature.SIGN_MESSAGE)) null else "Multisig wallets can't sign messages."
@@ -291,7 +333,10 @@ class ScanRouter(private val seedFingerprint: (List<String>) -> String?) {
                 DeterministicWallet.hardened(1) -> ScanNetwork.TESTNET
                 else -> null
             }
-            return Eligibility(noWalletReason = "None of your wallets can sign this request.") { wallet ->
+            return Eligibility(
+                emptyReason = NO_WALLET_TO_SIGN_MESSAGES,
+                noWalletReason = "None of your wallets can sign this request."
+            ) { wallet ->
                 when {
                     !wallet.profile.supports(WalletFeature.SIGN_MESSAGE) -> "Multisig wallets can't sign messages."
                     wallet.profile.kind == WalletKind.SILENT_PAYMENT ->
@@ -303,6 +348,7 @@ class ScanRouter(private val seedFingerprint: (List<String>) -> String?) {
         }
 
         fun addressCheck(network: ScanNetwork) = Eligibility(
+            emptyReason = "This QR code holds a Bitcoin address. Add a wallet first to check whether it's yours.",
             noWalletReason = "None of your wallets can check a ${network.label} address."
         ) { wallet ->
             when {
@@ -313,8 +359,10 @@ class ScanRouter(private val seedFingerprint: (List<String>) -> String?) {
             }
         }
 
+        // Never shown from Home, where the keys' own details open instead; inside a wallet only
+        // the refusal is
         fun keyCheck(networks: Set<ScanNetwork>) = Eligibility(
-            noWalletReason = "You have no single-signature wallet on this key's network."
+            emptyReason = "You have no single-signature wallet on this key's network."
         ) { wallet ->
             when {
                 wallet.profile.kind != WalletKind.SINGLE_SIG -> "Only single-signature wallets can check extended public keys."

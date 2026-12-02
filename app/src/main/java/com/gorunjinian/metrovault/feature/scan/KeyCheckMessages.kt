@@ -1,6 +1,8 @@
 package com.gorunjinian.metrovault.feature.scan
 
+import com.gorunjinian.metrovault.domain.service.scan.KeyAddresses
 import com.gorunjinian.metrovault.domain.service.scan.KeyCheck
+import com.gorunjinian.metrovault.domain.service.scan.KeyDetailsReason
 import com.gorunjinian.metrovault.domain.service.scan.KeyIssue
 import com.gorunjinian.metrovault.domain.service.scan.KeyOwnership
 import com.gorunjinian.metrovault.domain.service.scan.ScanNetwork
@@ -175,6 +177,46 @@ fun moreKeysLabel(more: List<KeyCheck>): String {
         else -> count
     }
 }
+
+/** Said once above the details of keys no wallet checked, saying why and how to check them. */
+fun keyDetailsNote(reason: KeyDetailsReason, several: Boolean): String = when (reason) {
+    KeyDetailsReason.NO_WALLET_CAN_CHECK -> if (several) {
+        "Add a single-signature wallet on their network to see if they're yours."
+    } else {
+        "Add a single-signature wallet on its network to see if it's yours."
+    }
+    KeyDetailsReason.NO_WALLET_HAS_FINGERPRINT -> if (several) {
+        "None of your wallets have the fingerprints these keys name. To check them anyway, open a wallet " +
+            "and scan them with that wallet's Scan button."
+    } else {
+        "None of your wallets have the fingerprint this key names. To check it anyway, open a wallet and " +
+            "scan it with that wallet's Scan button."
+    }
+}
+
+/** Why a key's own first addresses can't be shown, or null when they can. */
+fun KeyAddresses.unshownReason(): String? = when (this) {
+    is KeyAddresses.Derived -> null
+    KeyAddresses.UnknownType -> "This key doesn't say which address type it's for, so its addresses can't be shown."
+    KeyAddresses.Multisig ->
+        "This is a multisig cosigner key. Its addresses depend on the other cosigners' keys too, so they " +
+            "can't be shown from it alone."
+    is KeyAddresses.OtherBranch ->
+        "It derives addresses at /$childPath, outside the receive (0) and change (1) branches, so they aren't shown."
+    KeyAddresses.Unreadable -> "This key couldn't be read, so its addresses can't be shown."
+}
+
+/**
+ * Where the key's address at [branch]/[index] sits: under the origin path it names, else relative
+ * to the key itself.
+ */
+fun ScannedExtendedKey.addressPath(branch: Int, index: Int = 0): String {
+    val origin = derivationPath?.let { runCatching { KeyPath(it.replace('H', 'h')) }.getOrNull() }
+    return if (origin == null || origin.path.isEmpty()) "…/$branch/$index" else "$origin/$branch/$index"
+}
+
+/** "1 more key", "3 more keys": the line that unfolds keys shown without a wallet. */
+fun moreKeysLabel(count: Int): String = if (count == 1) "1 more key" else "$count more keys"
 
 /**
  * The address type the key is labeled for: by its descriptor, else by its SLIP-132 version

@@ -110,9 +110,12 @@ fun WalletsListContent(
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                 )
                 Text(
-                    "Tap the + button to add one",
+                    "Tap Add to create or import one, or Scan to read a QR code",
+                    // Wraps on narrow screens, which would leave the second line flush left
+                    modifier = Modifier.padding(horizontal = 32.dp),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                    textAlign = TextAlign.Center
                 )
             }
         }

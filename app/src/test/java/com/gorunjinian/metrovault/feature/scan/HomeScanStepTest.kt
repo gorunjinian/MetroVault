@@ -5,9 +5,12 @@ import com.gorunjinian.metrovault.domain.service.bitcoin.SignMessageRequest
 import com.gorunjinian.metrovault.domain.service.multisig.MultisigSetupFormat
 import com.gorunjinian.metrovault.domain.service.scan.ChooseReason
 import com.gorunjinian.metrovault.domain.service.scan.InvalidKind
+import com.gorunjinian.metrovault.domain.service.scan.KeyDetailsReason
 import com.gorunjinian.metrovault.domain.service.scan.KeyMatch
 import com.gorunjinian.metrovault.domain.service.scan.ScanAction
+import com.gorunjinian.metrovault.domain.service.scan.ScanContext
 import com.gorunjinian.metrovault.domain.service.scan.ScanNetwork
+import com.gorunjinian.metrovault.domain.service.scan.ScanRouter
 import com.gorunjinian.metrovault.domain.service.scan.ScannedExtendedKey
 import com.gorunjinian.metrovault.domain.service.scan.ScannedPayload
 import com.gorunjinian.metrovault.domain.service.scan.SeedFormat
@@ -15,6 +18,7 @@ import com.gorunjinian.metrovault.domain.service.scan.SignatureEncoding
 import com.gorunjinian.metrovault.domain.service.scan.WalletTarget
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** What a scan read on Home needs before a screen takes it, and what the choices say. */
@@ -78,6 +82,43 @@ class HomeScanStepTest {
     }
 
     @Test
+    fun `key details and text open at once`() {
+        assertEquals(HomeScanStep.OpenNow, ScanAction.ShowKeyDetails(ScannedPayload.ExtendedKeys(listOf(key)), KeyDetailsReason.NO_WALLET_HAS_FINGERPRINT).homeStep())
+        assertEquals(HomeScanStep.OpenNow, ScanAction.ShowText(ScannedPayload.Text("hello")).homeStep())
+    }
+
+    @Test
+    fun `with no wallet yet, no scan asks for one, and each says what it holds`() {
+        val router = ScanRouter { null }
+        val empty = ScanContext(emptyList())
+        val expected: List<Pair<ScannedPayload, HomeScanStep?>> = listOf(
+            // Read without a wallet
+            ScannedPayload.ExtendedKeys(listOf(key)) to HomeScanStep.OpenNow,
+            ScannedPayload.Text("hello") to HomeScanStep.OpenNow,
+            ScannedPayload.SignedMessage("m", "a", "s") to HomeScanStep.OpenNow,
+            ScannedPayload.Signature("sig", SignatureEncoding.BIP322_SIMPLE) to HomeScanStep.OpenNow,
+            ScannedPayload.MultisigSetup("wsh(...)", MultisigSetupFormat.DESCRIPTOR) to HomeScanStep.OpenNow,
+            ScannedPayload.RawTransaction("00", "txid") to HomeScanStep.ChooseNetwork,
+            seed to HomeScanStep.ChooseSeedImport(emptyList()),
+            // Need a wallet: explained under the camera
+            psbt to null,
+            ScannedPayload.MessagePsbt("cHNidP8=", OutputFormat.UR_LEGACY, setOf("73c5da0a")) to null,
+            request to null,
+            address to null,
+            ScannedPayload.SilentPaymentAddress("sp1example", ScanNetwork.MAINNET, "02aa", "03bb") to null,
+            ScannedPayload.Invalid(InvalidKind.PSBT, "Damaged.") to null
+        )
+        for ((payload, step) in expected) {
+            val action = router.route(payload, empty)
+            assertEquals("$payload", step, action.homeStep())
+            if (step == null) {
+                val message = action.unopenedMessage(payload, inWallet = false)
+                assertTrue("$payload: $message", message.isNotBlank() && "None of your" !in message)
+            }
+        }
+    }
+
+    @Test
     fun `a raw transaction asks which network it's on`() {
         assertEquals(
             HomeScanStep.ChooseNetwork,
@@ -93,7 +134,6 @@ class HomeScanStepTest {
                 activeWalletOwns = null,
                 ownerWalletIds = listOf("w1")
             ),
-            ScanAction.ShowText(ScannedPayload.Text("hello")),
             ScanAction.Unsupported(ScannedPayload.Text("hello"), "Not here."),
             ScanAction.Rejected(ScannedPayload.Invalid(InvalidKind.PSBT, "Damaged.")),
             // Never produced on Home

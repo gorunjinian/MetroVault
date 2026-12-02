@@ -35,12 +35,13 @@ fun ScannedPayload.mismatchMessage(expected: String): String =
  *
  * @param inWallet The scan screen was opened inside a wallet
  */
-fun ScanAction.unopenedMessage(payload: ScannedPayload, inWallet: Boolean): String = when {
-    this is ScanAction.Unsupported -> reason
-    this is ScanAction.Rejected -> invalid.reason
-    // Seeds are taken on Home only, by design, so this is no "yet"
-    this is ScanAction.ImportSeed && inWallet ->
+fun ScanAction.unopenedMessage(payload: ScannedPayload, inWallet: Boolean): String = when (this) {
+    is ScanAction.Unsupported -> reason
+    is ScanAction.Rejected -> invalid.reason
+// Seeds are taken on Home only, by design, so this is no "yet"
+    is ScanAction.ImportSeed if inWallet ->
         "This QR code holds a wallet seed. Scan it from Home to import it or open it stateless."
+
     else -> "This QR code holds ${payload.label}, which the scanner can't open here yet."
 }
 
@@ -71,6 +72,7 @@ private fun keyPickerMessage(several: Boolean, reason: ChooseReason): String {
     val them = if (several) "them" else "it"
     return when (reason) {
         ChooseReason.SEVERAL_MATCH -> "Several of your wallets have the fingerprint $names. Which one should check $them?"
+        // The router shows such keys' own details instead of offering wallets to try
         ChooseReason.NO_MATCH -> "None of your wallets have the fingerprint $names. You can still pick one to check $them."
         ChooseReason.NOT_DETERMINABLE -> if (several) {
             "These keys don't say which wallet they're for. Which one should check them?"

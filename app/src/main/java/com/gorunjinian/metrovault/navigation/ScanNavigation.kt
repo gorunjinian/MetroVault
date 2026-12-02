@@ -55,13 +55,16 @@ internal fun ScanAction.screenIn(profile: WalletProfile): String? = when (this) 
     is ScanAction.CheckAddress -> WalletFeature.CHECK_ADDRESS.routeFor(profile)
     is ScanAction.ImportMultisig -> Screen.ImportMultisig.route
     // Derived from the seed, so only a single-sig wallet can check a key (the router agrees)
-    is ScanAction.CheckExtendedKeys -> Screen.KeyCheck.route.takeIf { profile.kind == WalletKind.SINGLE_SIG }
+    is ScanAction.CheckExtendedKeys -> Screen.KeyCheck.createRoute().takeIf { profile.kind == WalletKind.SINGLE_SIG }
     // Read with the open wallet's network, marking the outputs that pay it
     is ScanAction.ShowTransaction -> Screen.ViewTransaction.createRoute()
-    // No screen for these yet
-    is ScanAction.SilentPaymentAddressOwnership,
-    is ScanAction.ImportSeed,
-    is ScanAction.ShowText -> null
+    // Need no wallet. The router shows key details only on Home, but they'd read the same here.
+    is ScanAction.ShowKeyDetails -> Screen.KeyCheck.createRoute(details = reason)
+    is ScanAction.ShowText -> Screen.ScannedText.route
+    // No screen for this yet
+    is ScanAction.SilentPaymentAddressOwnership -> null
+    // Taken on Home only
+    is ScanAction.ImportSeed -> null
     // Explained under the camera instead
     is ScanAction.Unsupported,
     is ScanAction.Rejected -> null
@@ -76,6 +79,9 @@ internal fun ScanAction.screenWithoutWallet(): String? = when (this) {
     // Verifying needs only the address, the message and the signature
     is ScanAction.VerifySignedMessage,
     is ScanAction.VerifySignature -> Screen.SignMessage.createRoute(verifyOnly = true)
+    // Read from the scan alone
+    is ScanAction.ShowKeyDetails -> Screen.KeyCheck.createRoute(details = reason)
+    is ScanAction.ShowText -> Screen.ScannedText.route
     // These need a wallet
     is ScanAction.SignPsbt,
     is ScanAction.SignMessagePsbt,
@@ -83,10 +89,9 @@ internal fun ScanAction.screenWithoutWallet(): String? = when (this) {
     is ScanAction.CheckAddress,
     is ScanAction.CheckExtendedKeys,
     is ScanAction.SilentPaymentAddressOwnership -> null
-    // Asked first on Home (how to import a seed, which network a transaction is on), or no screen yet
+    // Asked first on Home (how to import a seed, which network a transaction is on)
     is ScanAction.ImportSeed,
     is ScanAction.ShowTransaction,
-    is ScanAction.ShowText,
     is ScanAction.Unsupported,
     is ScanAction.Rejected -> null
 }

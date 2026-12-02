@@ -44,7 +44,11 @@ import com.gorunjinian.metrovault.core.ui.components.MetroTopBar
 import com.gorunjinian.metrovault.data.model.BitcoinAddress
 import com.gorunjinian.metrovault.domain.Wallet
 import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
+import com.gorunjinian.metrovault.domain.service.scan.KeyAddresses
 import com.gorunjinian.metrovault.domain.service.scan.KeyCheck
+import com.gorunjinian.metrovault.domain.service.scan.KeyDetailsReason
+import com.gorunjinian.metrovault.domain.service.scan.ScannedExtendedKey
+import com.gorunjinian.metrovault.domain.service.scan.ScannedKeyAddresses
 import com.gorunjinian.metrovault.domain.service.scan.ScannedPayload
 import com.gorunjinian.vaultovich.KeyPath
 import kotlinx.coroutines.CancellationException
@@ -60,8 +64,13 @@ private sealed interface KeyCheckResult {
         val firstAddresses: FirstAddresses?
     ) : KeyCheckResult
 
+    /** Keys shown with no wallet to check them against, each with its own first addresses. */
+    class Details(val keys: List<KeyDetails>, val reason: KeyDetailsReason) : KeyCheckResult
+
     class Failed(val message: String) : KeyCheckResult
 }
+
+private class KeyDetails(val key: ScannedExtendedKey, val addresses: KeyAddresses)
 
 /** The open wallet's receive and change addresses at index 0. */
 private class FirstAddresses(val receive: BitcoinAddress, val change: BitcoinAddress)
@@ -71,12 +80,18 @@ private class FirstAddresses(val receive: BitcoinAddress, val change: BitcoinAdd
  * each, whether a watch-only wallet built from it would agree with this one. Opened by the scan
  * screen, which hands it the keys; Back returns to where Scan was pressed.
  *
+ * With [details] (scanned on Home, where no wallet can check the keys or none has their
+ * fingerprint), no wallet is consulted: each key shows what it says about itself and the first
+ * addresses it gives.
+ *
+ * @param details Why the keys are shown unchecked; null to check them against the open wallet
  * @param takeScan Returns, once, the scan the scan screen opened this one with
  */
 @Composable
 fun KeyCheckScreen(
     wallet: Wallet,
     onBack: () -> Unit,
+    details: KeyDetailsReason? = null,
     takeScan: (() -> CompletedScan?)? = null
 ) {
     var result by remember { mutableStateOf<KeyCheckResult?>(null) }
@@ -84,8 +99,10 @@ fun KeyCheckScreen(
 
     LaunchedEffect(Unit) {
         val scan = takeScan?.invoke()
-        // Deriving the paths to compare against takes a moment
-        result = withContext(Dispatchers.Default) { checkKeys(wallet, scan) }
+        // Deriving the paths to compare against, or the keys' addresses, takes a moment
+        result = withContext(Dispatchers.Default) {
+            if (details != null) keyDetails(scan, details) else checkKeys(wallet, scan)
+        }
     }
 
     Scaffold(
@@ -121,21 +138,21 @@ fun KeyCheckScreen(
                         shown.drop(1).forEach { KeyCheckCard(it, current.wallet) }
                         val more = current.layout.more
                         if (more.isNotEmpty()) {
-                            TextButton(
-                                onClick = { showMore = !showMore },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(if (showMore) "Hide ${moreKeysLabel(more)}" else "Show ${moreKeysLabel(more)}")
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Icon(
-                                    painter = painterResource(
-                                        if (showMore) R.drawable.ic_keyboard_arrow_up else R.drawable.ic_arrow_down
-                                    ),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                            MoreKeysButton(label = moreKeysLabel(more), expanded = showMore) {
+                                showMore = !showMore
                             }
                             if (showMore) more.forEach { KeyCheckCard(it, current.wallet) }
+                        }
+                    }
+                    is KeyCheckResult.Details -> {
+                        val note = keyDetailsNote(current.reason, several = current.keys.size > 1)
+                        current.keys.firstOrNull()?.let { KeyDetailsCards(it, note) }
+                        val more = current.keys.drop(1)
+                        if (more.isNotEmpty()) {
+                            MoreKeysButton(label = moreKeysLabel(more.size), expanded = showMore) {
+                                showMore = !showMore
+                            }
+                            if (showMore) more.forEach { KeyDetailsCards(it, note = null) }
                         }
                     }
                 }
@@ -177,6 +194,16 @@ private fun checkKeys(wallet: Wallet, scan: CompletedScan?): KeyCheckResult {
     }
 }
 
+/** The handed-over keys with the first addresses each gives, or why there are none. Call off the main thread. */
+private fun keyDetails(scan: CompletedScan?, reason: KeyDetailsReason): KeyCheckResult {
+    val payload = scan?.payload
+        ?: return KeyCheckResult.Failed("There's no key to show. Scan one from the Scan button.")
+    val keys = payload as? ScannedPayload.ExtendedKeys
+        ?: return KeyCheckResult.Failed(payload.mismatchMessage("an extended public key"))
+    if (keys.keys.isEmpty()) return KeyCheckResult.Failed("This QR code holds no key to show.")
+    return KeyCheckResult.Details(keys.keys.map { KeyDetails(it, ScannedKeyAddresses.of(it)) }, reason)
+}
+
 /** Null when the wallet has no address list, which no wallet that can check a key lacks. */
 private fun firstAddresses(wallet: Wallet): FirstAddresses? {
     val receive = wallet.generateAddresses(count = 1, offset = 0, isChange = false)?.firstOrNull() ?: return null
@@ -205,14 +232,87 @@ private fun FirstAddressesCard(addresses: FirstAddresses) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-            AddressRow(label = "Receive", address = addresses.receive)
-            AddressRow(label = "Change", address = addresses.change)
+            AddressRow(label = "Receive", path = addresses.receive.derivationPath, address = addresses.receive.address)
+            AddressRow(label = "Change", path = addresses.change.derivationPath, address = addresses.change.address)
         }
     }
 }
 
+/**
+ * One key shown with no wallet: what it says about itself, then the first addresses it gives.
+ *
+ * @param note Said above the facts; null for the keys after the first
+ */
 @Composable
-private fun AddressRow(label: String, address: BitcoinAddress) {
+private fun KeyDetailsCards(details: KeyDetails, note: String?) {
+    // Colored like the wallet info card at the top of Wallet Details
+    val keyContent = MaterialTheme.colorScheme.onPrimaryContainer
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = keyContent
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(text = "Key Details", style = MaterialTheme.typography.titleMedium)
+            note?.let { Text(text = it, style = MaterialTheme.typography.bodyMedium) }
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = keyContent.copy(alpha = 0.2f))
+            details.key.facts().forEach { fact -> FactRow(fact, keyContent) }
+        }
+    }
+
+    val content = MaterialTheme.colorScheme.onSurfaceVariant
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(text = "First Addresses", style = MaterialTheme.typography.titleMedium)
+            when (val addresses = details.addresses) {
+                is KeyAddresses.Derived -> {
+                    Text(
+                        text = "A watch-only wallet built from this key should show the same ones.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = content
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    AddressRow(label = "Receive", path = details.key.addressPath(branch = 0), address = addresses.receive)
+                    AddressRow(label = "Change", path = details.key.addressPath(branch = 1), address = addresses.change)
+                }
+                else -> Text(
+                    text = addresses.unshownReason().orEmpty(),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = content
+                )
+            }
+        }
+    }
+}
+
+/** Folds keys away, or shows them again. */
+@Composable
+private fun MoreKeysButton(label: String, expanded: Boolean, onClick: () -> Unit) {
+    TextButton(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+        Text(if (expanded) "Hide $label" else "Show $label")
+        Spacer(modifier = Modifier.width(8.dp))
+        Icon(
+            painter = painterResource(if (expanded) R.drawable.ic_keyboard_arrow_up else R.drawable.ic_arrow_down),
+            contentDescription = null,
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
+@Composable
+private fun AddressRow(label: String, path: String, address: String) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -225,13 +325,13 @@ private fun AddressRow(label: String, address: BitcoinAddress) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
-                text = address.derivationPath,
+                text = path,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
         Text(
-            text = address.address,
+            text = address,
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Medium,
             fontFamily = FontFamily.Monospace

@@ -9,6 +9,7 @@ import com.gorunjinian.metrovault.data.model.WalletProfile
 import com.gorunjinian.metrovault.domain.service.bitcoin.SignMessageRequest
 import com.gorunjinian.metrovault.domain.service.scan.ChooseReason
 import com.gorunjinian.metrovault.domain.service.scan.InvalidKind
+import com.gorunjinian.metrovault.domain.service.scan.KeyDetailsReason
 import com.gorunjinian.metrovault.domain.service.scan.KeyMatch
 import com.gorunjinian.metrovault.domain.service.multisig.MultisigSetupFormat
 import com.gorunjinian.metrovault.domain.service.scan.ScanAction
@@ -151,7 +152,38 @@ class ScanRouterTest {
 
     @Test
     fun psbtInAnEmptyVaultIsUnsupported() {
-        router.route(psbt("73c5da0a"), home(emptyList())).expect<ScanAction.Unsupported>()
+        val action = router.route(psbt("73c5da0a"), home(emptyList())).expect<ScanAction.Unsupported>()
+        assertEquals("This QR code holds a transaction to sign. Add a wallet first to sign it.", action.reason)
+    }
+
+    @Test
+    fun walletActionsInAnEmptyVaultSayAWalletIsMissing() {
+        val empty = home(emptyList())
+        val message = ScannedPayload.MessagePsbt("cHNidP8=", OutputFormat.UR_LEGACY, setOf("73c5da0a"))
+        val request = ScannedPayload.SignRequest(SignMessageRequest.parse("signmessage m/84h/0h/0h/0/5 ascii:hi")!!)
+        val signMessages = "This QR code holds a message-signing request. Add a wallet first to sign it."
+        assertEquals(signMessages, router.route(message, empty).expect<ScanAction.Unsupported>().reason)
+        assertEquals(signMessages, router.route(request, empty).expect<ScanAction.Unsupported>().reason)
+        assertEquals(
+            "This QR code holds a Bitcoin address. Add a wallet first to check whether it's yours.",
+            router.route(address(ScanNetwork.MAINNET), empty).expect<ScanAction.Unsupported>().reason
+        )
+    }
+
+    @Test
+    fun walletActionsNoStoredWalletCanTakeSayWhy() {
+        // Wallets exist, but none can: having no wallet at all would be the wrong thing to say
+        val multisigOnly = home(listOf(ScanWallet.of(multisig)))
+        val message = ScannedPayload.MessagePsbt("cHNidP8=", OutputFormat.UR_LEGACY, setOf("73c5da0a"))
+        assertEquals(
+            "None of your wallets can sign messages.",
+            router.route(message, multisigOnly).expect<ScanAction.Unsupported>().reason
+        )
+        val mainnetOnly = home(listOf(ScanWallet.of(single)))
+        assertEquals(
+            "None of your wallets can check a testnet address.",
+            router.route(address(ScanNetwork.TESTNET), mainnetOnly).expect<ScanAction.Unsupported>().reason
+        )
     }
 
     @Test
@@ -280,6 +312,48 @@ class ScanRouterTest {
         router.route(keys, inWallet(multisig)).expect<ScanAction.Unsupported>()
     }
 
+    @Test
+    fun extendedKeyNoStoredWalletCanCheckShowsItsDetails() {
+        val keys = ScannedPayload.ExtendedKeys(
+            listOf(ScannedExtendedKey("zpub...", "73c5da0a", "84'/0'/0'", ScanNetwork.MAINNET))
+        )
+        val noCheckers = listOf(
+            emptyList(),
+            // Neither can check a key: a multisig and a silent payment wallet
+            listOf(ScanWallet.of(multisig), ScanWallet.of(silentPayment)),
+            // A single-sig wallet, but on the other network
+            listOf(ScanWallet.of(singleTestnet))
+        )
+        for (wallets in noCheckers) {
+            assertEquals("$wallets", ScanAction.ShowKeyDetails(keys, KeyDetailsReason.NO_WALLET_CAN_CHECK), router.route(keys, home(wallets)))
+        }
+        // Inside a wallet that can't check it, the wallet says why instead
+        router.route(keys, inWallet(silentPayment)).expect<ScanAction.Unsupported>()
+    }
+
+    @Test
+    fun extendedKeyNamingAFingerprintNoWalletHasShowsItsDetailsInsteadOfOfferingWallets() {
+        val keys = ScannedPayload.ExtendedKeys(
+            listOf(ScannedExtendedKey("zpub...", "deadbeef", "84'/0'/0'", ScanNetwork.MAINNET))
+        )
+        assertEquals(
+            ScanAction.ShowKeyDetails(keys, KeyDetailsReason.NO_WALLET_HAS_FINGERPRINT),
+            router.route(keys, home())
+        )
+        // Opened from a wallet's own Scan button, it's still checked against that wallet
+        val inSingle = router.route(keys, inWallet(single)).expect<ScanAction.CheckExtendedKeys>()
+        assertEquals(WalletTarget.ActiveWallet, inSingle.target)
+        assertEquals(KeyMatch.NOT_MATCHED, inSingle.keyMatch)
+    }
+
+    @Test
+    fun extendedKeyNamingNoFingerprintStillAsksWhichWalletShouldCheckIt() {
+        // No origin rules any wallet out, so any of them could be the one
+        val keys = ScannedPayload.ExtendedKeys(listOf(ScannedExtendedKey("zpub...", null, null, ScanNetwork.MAINNET)))
+        val action = router.route(keys, home()).expect<ScanAction.CheckExtendedKeys>()
+        assertEquals(WalletTarget.Choose(listOf("single", "other"), ChooseReason.NOT_DETERMINABLE), action.target)
+    }
+
     // ==================== Wallet-free actions ====================
 
     @Test
@@ -292,6 +366,8 @@ class ScanRouterTest {
 
         val unknown = ScannedPayload.Seed(List(12) { "other$it" }, SeedFormat.WORDS)
         assertEquals(emptyList<String>(), router.route(unknown, inWallet(single)).expect<ScanAction.ImportSeed>().existingWalletIds)
+        // With no wallet yet, there is nothing it can already be
+        assertEquals(emptyList<String>(), router.route(seed, home(emptyList())).expect<ScanAction.ImportSeed>().existingWalletIds)
     }
 
     @Test
@@ -305,7 +381,7 @@ class ScanRouterTest {
             ScannedPayload.Invalid(InvalidKind.PSBT, "bad") to ScanAction.Rejected::class
         )
         for ((payload, expected) in payloads) {
-            for (context in listOf(home(), inWallet(multisig))) {
+            for (context in listOf(home(), home(emptyList()), inWallet(multisig))) {
                 val action = router.route(payload, context)
                 assertTrue("$payload in $context routed to $action", expected.isInstance(action))
             }

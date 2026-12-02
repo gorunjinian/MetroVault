@@ -31,12 +31,14 @@ import androidx.navigation.navArgument
 import com.gorunjinian.metrovault.core.logging.AppLog
 import com.gorunjinian.metrovault.core.storage.SecureStorage
 import com.gorunjinian.metrovault.domain.Wallet
+import com.gorunjinian.metrovault.domain.service.scan.KeyDetailsReason
 import com.gorunjinian.metrovault.data.repository.UserPreferencesRepository
 import com.gorunjinian.metrovault.feature.auth.SetupPasswordScreen
 import com.gorunjinian.metrovault.feature.auth.UnlockScreen
 import com.gorunjinian.metrovault.feature.home.HomeScreen
 import com.gorunjinian.metrovault.feature.scan.KeyCheckScreen
 import com.gorunjinian.metrovault.feature.scan.ScanScreen
+import com.gorunjinian.metrovault.feature.scan.ScannedTextScreen
 import com.gorunjinian.metrovault.feature.settings.AboutScreen
 import com.gorunjinian.metrovault.feature.transaction.CheckAddressScreen
 import com.gorunjinian.metrovault.feature.transaction.ScanPSBTScreen
@@ -145,7 +147,17 @@ sealed class Screen(val route: String) {
     }
     object CheckAddress : Screen("check_address")
     /** A scanned extended public key, checked against the open single-sig wallet. */
-    object KeyCheck : Screen("key_check")
+    object KeyCheck : Screen("key_check?details={details}") {
+        /** @param details Why to show the keys' own details, with no wallet; null to check them against the open one */
+        fun createRoute(details: KeyDetailsReason? = null): String =
+            if (details == null) "key_check" else "key_check?details=${details.name.lowercase()}"
+
+        /** The reason [createRoute] was given, read back from its argument. */
+        fun detailsOf(argument: String?): KeyDetailsReason? =
+            KeyDetailsReason.entries.firstOrNull { it.name.lowercase() == argument }
+    }
+    /** A scanned QR code that holds plain text, shown as it was read. */
+    object ScannedText : Screen("scanned_text")
     /** A scanned raw transaction, decoded for reading. */
     object ViewTransaction : Screen("view_transaction?network={network}") {
         /** @param testnet The network the user picked on Home; null to use the open wallet's */
@@ -539,9 +551,26 @@ fun AppNavigation(
             )
         }
 
-        composable(Screen.KeyCheck.route) { backStackEntry ->
+        composable(
+            route = Screen.KeyCheck.route,
+            arguments = listOf(
+                navArgument("details") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                }
+            )
+        ) { backStackEntry ->
             KeyCheckScreen(
                 wallet = wallet,
+                details = Screen.KeyCheck.detailsOf(backStackEntry.arguments?.getString("details")),
+                takeScan = backStackEntry.rememberScanTaker(wallet.scanHandoff),
+                onBack = { navController.navigateBackOr(Screen.Home) }
+            )
+        }
+
+        composable(Screen.ScannedText.route) { backStackEntry ->
+            ScannedTextScreen(
                 takeScan = backStackEntry.rememberScanTaker(wallet.scanHandoff),
                 onBack = { navController.navigateBackOr(Screen.Home) }
             )

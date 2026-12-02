@@ -1,6 +1,8 @@
 package com.gorunjinian.metrovault.feature.scan
 
+import com.gorunjinian.metrovault.domain.service.scan.KeyAddresses
 import com.gorunjinian.metrovault.domain.service.scan.KeyCheck
+import com.gorunjinian.metrovault.domain.service.scan.KeyDetailsReason
 import com.gorunjinian.metrovault.domain.service.scan.KeyIssue
 import com.gorunjinian.metrovault.domain.service.scan.KeyOwnership
 import com.gorunjinian.metrovault.domain.service.scan.ScanNetwork
@@ -187,6 +189,63 @@ class KeyCheckMessagesTest {
         val mixed = listOf(foreign2, check(KeyOwnership.SameSeed(KeyPath("m/44'/0'/0'"), emptySet())))
         assertEquals("2 more keys", moreKeysLabel(mixed))
         assertTrue(arrangeKeyChecks(emptyList()).shown.isEmpty())
+    }
+
+    // ==================== Key details, with no wallet ====================
+
+    @Test
+    fun `key details say they weren't checked, and how to check them`() {
+        assertEquals(
+            "Add a single-signature wallet on its network to see if it's yours.",
+            keyDetailsNote(KeyDetailsReason.NO_WALLET_CAN_CHECK, several = false)
+        )
+        assertEquals(
+            "Add a single-signature wallet on their network to see if they're yours.",
+            keyDetailsNote(KeyDetailsReason.NO_WALLET_CAN_CHECK, several = true)
+        )
+        // Wallets could check it, but none has its fingerprint: say how to check it anyway
+        assertEquals(
+            "None of your wallets have the fingerprint this key names. To check it anyway, open a wallet and " +
+                "scan it with that wallet's Scan button.",
+            keyDetailsNote(KeyDetailsReason.NO_WALLET_HAS_FINGERPRINT, several = false)
+        )
+        assertEquals(
+            "None of your wallets have the fingerprints these keys name. To check them anyway, open a wallet " +
+                "and scan them with that wallet's Scan button.",
+            keyDetailsNote(KeyDetailsReason.NO_WALLET_HAS_FINGERPRINT, several = true)
+        )
+    }
+
+    @Test
+    fun `missing addresses say why`() {
+        assertNull(KeyAddresses.Derived("bc1qa", "bc1qb", ScriptType.P2WPKH).unshownReason())
+        assertEquals(
+            "This key doesn't say which address type it's for, so its addresses can't be shown.",
+            KeyAddresses.UnknownType.unshownReason()
+        )
+        assertEquals(
+            "It derives addresses at /2/*, outside the receive (0) and change (1) branches, so they aren't shown.",
+            KeyAddresses.OtherBranch("2/*").unshownReason()
+        )
+        for (reason in listOf(KeyAddresses.Multisig, KeyAddresses.Unreadable)) {
+            assertTrue("$reason", !reason.unshownReason().isNullOrBlank())
+        }
+    }
+
+    @Test
+    fun `an address path starts at the key's origin, when it names one`() {
+        assertEquals("m/84'/0'/0'/0/0", accountKey.addressPath(branch = 0))
+        assertEquals("m/84'/0'/0'/1/0", accountKey.addressPath(branch = 1))
+        assertEquals("m/84'/0'/0'/0/0", accountKey.copy(derivationPath = "84h/0h/0h").addressPath(branch = 0))
+        // No origin, or the master key's: relative to the key itself
+        assertEquals("…/0/0", accountKey.copy(fingerprint = null, derivationPath = null).addressPath(branch = 0))
+        assertEquals("…/1/0", accountKey.copy(derivationPath = null).addressPath(branch = 1))
+    }
+
+    @Test
+    fun `folded keys are counted`() {
+        assertEquals("1 more key", moreKeysLabel(1))
+        assertEquals("3 more keys", moreKeysLabel(3))
     }
 
     @Test
