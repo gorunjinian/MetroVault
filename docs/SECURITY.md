@@ -34,7 +34,7 @@ When you set up MetroVault, you create a master password. This password:
 #### Password Record Storage
 
 ```
-Format: salt:verifier:iterations:version (Base64 encoded)
+Format: salt:verifier:iterations:version (salt and verifier Base64 encoded)
 
 Components:
 - Salt:       256-bit random value (cryptographically secure)
@@ -68,26 +68,32 @@ which re-derives everything at the current count.
                               │
                               ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│              Rate Limit Check (LoginAttemptManager)             │
-│   • Check if currently locked out                               │
-│   • If locked: return error with remaining time                 │
-└─────────────────────────────────────────────────────────────────┘
-                              │ (not locked)
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
 │              PBKDF2 Key Derivation (intentionally slow)         │
 │   • Algorithm: PBKDF2-HMAC-SHA256                               │
-│   • Iterations: from the stored record (600,000 for new)        │
-│   • Output: 256-bit master key                                  │
-│   • Runs ONCE per candidate vault (main, then decoy)            │
+│   • Iterations: from each stored record (600,000 for new)       │
+│   • Output: one 256-bit master key per record                   │
+│   • Runs against all three records (main, decoy, duress) in     │
+│     parallel on every attempt, locked out or not. A missing     │
+│     record costs a derivation against a random salt, and a      │
+│     record with fewer iterations a throwaway top-up             │
 └─────────────────────────────────────────────────────────────────┘
                               │
                               ▼
 ┌─────────────────────────────────────────────────────────────────┐
 │           Verifier Derivation + Constant-Time Comparison        │
-│   • Candidate verifier = HKDF(masterKey, "password-verification")│
+│   • Verifier = HKDF(masterKey, "password-verification")         │
 │   • Compared with stored verifier via MessageDigest.isEqual()   │
 │     to prevent timing attacks                                   │
+└─────────────────────────────────────────────────────────────────┘
+                              │
+                              ▼
+┌─────────────────────────────────────────────────────────────────┐
+│          Lockout Check (LoginAttemptManager) + Precedence       │
+│   • Locked out: only the duress password is acted on; any       │
+│     other password gets the remaining lockout time              │
+│   • Otherwise: main, then decoy, then duress                    │
+│   • A typed duress password wipes all data and opens a duress   │
+│     session (see Duress Password below)                         │
 └─────────────────────────────────────────────────────────────────┘
                               │
               ┌───────────────┴───────────────┐
@@ -188,7 +194,11 @@ All wallet secrets are encrypted using **AES-256-GCM**:
 
 ### Layer 2: Android EncryptedSharedPreferences (Platform Level)
 
-All app data is stored in `EncryptedSharedPreferences`, providing:
+Both vaults (wallets, keys, password records) and the settings are stored in
+`EncryptedSharedPreferences`. Two small files are plain SharedPreferences: the
+biometric slot, whose contents are already a Keystore-encrypted ciphertext (see
+[What the Stored Slot Reveals](#what-the-stored-slot-reveals)), and the rate
+limiter's attempt count and lockout deadlines.
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
@@ -196,12 +206,17 @@ All app data is stored in `EncryptedSharedPreferences`, providing:
 ├─────────────────────────────────────────────────────────────────┤
 │  Key Encryption:    AES-256-SIV (Synthetic IV mode)             │
 │  Value Encryption:  AES-256-GCM                                 │
-│  Key Storage:       Android Keystore (hardware-backed if avail) │
+│  Key Storage:       Tink keysets kept in the same file,         │
+│                     encrypted by an Android Keystore master key │
+│                     (hardware-backed where the device has it)   │
 │                                                                 │
 │  Benefits:                                                      │
-│  • Keys stored in secure hardware (TEE/StrongBox)               │
-│  • Keys never exposed to app layer                              │
-│  • Resistant to device rooting (hardware-backed)                │
+│  • The master key never leaves the Keystore; with hardware      │
+│    backing it can't be extracted, so a copy of the files        │
+│    taken off the device can't be decrypted                      │
+│  • On the device, code running as the app (or as root) can      │
+│    still use the key, which is why wallet secrets also carry    │
+│    Layer 1                                                      │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
@@ -226,7 +241,7 @@ All app data is stored in `EncryptedSharedPreferences`, providing:
 ┌─────────────────────────────────────────────────────────────────┐
 │         Layer 2: EncryptedSharedPreferences                     │
 │                                                                 │
-│  ciphertext ──► AES-256-GCM (Keystore Key) ──► stored blob      │
+│  ciphertext ──► AES-256-GCM (Keystore-wrapped key) ──► blob     │
 │                                                                 │
 │  Protection: Hardware-backed, survives app restart              │
 └─────────────────────────────────────────────────────────────────┘
@@ -261,6 +276,7 @@ Wallet data is split into two categories with different security levels:
 │  • Master Fingerprint                                           │
 │  • Has Passphrase flag                                          │
 │  • Creation Timestamp                                           │
+│  • Accounts, multisig setup, key IDs, Silent Payments pubkeys   │
 │                                                                 │
 │  Storage: Plain JSON within EncryptedSharedPreferences          │
 │  Encryption: Single layer (platform only)                       │
@@ -291,7 +307,7 @@ Wallet data is split into two categories with different security levels:
 │  using PBKDF2 (mnemonic + passphrase). This seed cannot be      │
 │  reversed to recover the original passphrase.                   │
 │                                                                 │
-│  Storage: Session-key encrypted within EncryptedSharedPreferences│
+│  Storage: Session-key encrypted, in EncryptedSharedPreferences  │
 │  Encryption: Dual layer (session key + platform)                │
 └─────────────────────────────────────────────────────────────────┘
 ```
@@ -530,15 +546,17 @@ Changing a vault's password re-encrypts that vault's key material atomically:
    the decoy password from a main-vault session (or vice versa) always uses
    the correct key
 2. Every encrypted blob in the vault is decrypted with the old key and
-   re-encrypted with the new key in memory
+   re-encrypted with the new key in memory. A blob that was already
+   unreadable is kept as it is, and the change is refused if none can be read
 3. The new password record (current iteration count, verifier format) and all
    re-encrypted blobs are written in a single atomic commit — a crash before
    the commit leaves the vault fully intact under the old password
 4. The active session is switched to the new key only if it belongs to the
    vault being changed
-5. A new password is rejected if it matches the other vault's password (with a
-   deliberately neutral error message that does not reveal the other vault's
-   existence)
+5. A new password is rejected if it matches the other vault's password or the
+   duress password, with a deliberately neutral error message that reveals
+   neither. Checking the old and the new password each derives against all
+   three records, so how long the change takes doesn't show what is set up
 
 ---
 
@@ -557,7 +575,7 @@ MetroVault supports fingerprint/face unlock as a convenient alternative to passw
 ┌─────────────────────────────────────────────────────────────────┐
 │              Hardware-Backed Key Generation                     │
 │                                                                 │
-│  • Key stored in Android Keystore (TEE/StrongBox)               │
+│  • Key stored in Android Keystore (TEE where available)         │
 │  • setUserAuthenticationRequired(true)                          │
 │  • Key can ONLY be used after valid biometric                   │
 └─────────────────────────────────────────────────────────────────┘
@@ -567,15 +585,18 @@ MetroVault supports fingerprint/face unlock as a convenient alternative to passw
 │           Encrypted Password Storage                            │
 │                                                                 │
 │  On Setup:                                                      │
-│  1. Generate biometric-gated AES key in Keystore                │
-│  2. Encrypt password with this key                              │
-│  3. Store encrypted password + IV                               │
+│  1. Get or generate the biometric-gated AES key in Keystore     │
+│  2. Authenticate with biometric (unlocks key)                   │
+│  3. Encrypt the target and password (duress: a random token),   │
+│     padded to a size bucket                                     │
+│  4. Store the ciphertext + IV as the single slot                │
 │                                                                 │
 │  On Login:                                                      │
 │  1. Initialize cipher with Keystore key                         │
 │  2. Authenticate with biometric (unlocks key)                   │
-│  3. Decrypt password                                            │
-│  4. Use password to derive session key                          │
+│  3. Decrypt the target and password                             │
+│  4. Refuse if the target disagrees with the settings            │
+│  5. Use password to derive session key (duress: wipe instead)   │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
@@ -588,6 +609,31 @@ MetroVault supports fingerprint/face unlock as a convenient alternative to passw
 | **Authentication** | BIOMETRIC_STRONG (Class 3 biometrics only) |
 | **Key Access** | Requires valid biometric on each use; on API 30+ the key is explicitly pinned to auth-per-use with `AUTH_BIOMETRIC_STRONG` (device credential can never unlock it) |
 | **Invalidation** | Key invalidated if biometrics change (new fingerprint enrolled) |
+
+### What the Stored Slot Reveals
+
+Only one biometric target (main, decoy or duress) is active at a time, so
+there is a single slot. Its entries in the plain `biometric_prefs` file and its
+Keystore alias (`biometric_key`) have neutral names that don't depend on the
+target. The target is sealed inside the ciphertext, together with the
+password, and the plaintext is padded to a size bucket (128 bytes for any
+password up to 124 bytes). So neither the names nor the ciphertext length tell
+a duress or decoy setup from a main one. The settings file stores the target as
+an integer code, whose encrypted entry is the same size for every target.
+
+The unlock screen acts on the target sealed with the password. If it disagrees
+with the target in the settings (an enrollment cut short between its two
+writes), the unlock neither wipes nor opens a vault. It disables biometric
+unlock and asks for the password.
+
+Releases up to v4.0.0 named the slot after its target (`encrypted_pass_decoy`,
+`iv_duress`, Keystore alias `biometric_key_duress`). On the first launch after
+the update, the slot moves to the neutral names in a single commit that also
+removes the old ones, and keys no slot can reach any more are deleted.
+Fingerprint unlock keeps working throughout. A slot can't be re-encrypted
+without a fingerprint, though, so a carried-over slot keeps its old Keystore
+alias and its unpadded length until the user next sets up fingerprint unlock
+or changes the password it stores.
 
 ### Stale Credential Handling
 
@@ -646,20 +692,20 @@ MetroVault implements **exponential backoff** to prevent brute force attacks:
 │                 Brute Force Comparison                          │
 ├─────────────────────────────────────────────────────────────────┤
 │                                                                 │
-│  WITHOUT Rate Limiting:                                         │
-│  • ~1,000 attempts/second possible                              │
-│  • 4-digit PIN: cracked in ~10 seconds                          │
-│  • 6-character password: hours to days                          │
+│  WITHOUT Rate Limiting (PBKDF2 alone):                          │
+│  • Each attempt costs hundreds of ms on-device                  │
+│  • 10,000 guesses (every 4-digit PIN): on the order of an hour  │
 │                                                                 │
 │  WITH Rate Limiting:                                            │
-│  • Maximum ~6 attempts per day                                  │
-│  • 4-digit PIN: ~4.5 years to exhaust                           │
-│  • 6-character password: effectively impossible                 │
+│  • 19 attempts in the first ~13.5 hours, then one per 24 hours  │
+│  • 10,000 guesses: ~27 years                                    │
+│  • Passwords are at least 8 characters, so real candidate       │
+│    lists are far longer                                         │
 │                                                                 │
-│  Combined with PBKDF2 (600,000 iterations for new records):     │
-│  • Each attempt costs hundreds of ms of CPU time on-device,     │
-│    and the same cost applies to offline cracking of the         │
-│    stored verifier                                              │
+│  Offline, against a stored verifier (reading it needs the       │
+│  Keystore key: a rooted device or a Keystore break):            │
+│  • No rate limit, but every guess still costs 600,000 PBKDF2    │
+│    iterations (210,000 for a legacy record not yet changed)     │
 │                                                                 │
 └─────────────────────────────────────────────────────────────────┘
 ```
@@ -703,7 +749,7 @@ successful biometric unlock then wipes instead of opening a vault. Both
 complement the decoy password for coercion scenarios where showing a real
 wallet is unacceptable.
 
-Behaviour:
+Behavior:
 
 - **Looks like a normal unlock**: after the wipe the app opens a *duress
   session*, a fake session in decoy mode holding one freshly generated
@@ -720,12 +766,13 @@ Behaviour:
   with no duress password set, any non-empty password is accepted, since
   there is nothing the user could know. An in-session password change
   replaces the RAM verifier only.
-- **Always available**: the duress password is honoured even while the
+- **Always available**: the duress password is honored even while the
   rate limiter has locked the screen, and independently of the
   "Wipe Data on Failed Login" toggle. A person under coercion must never be
   told to wait.
-- **Unlock screen only**: every other password prompt (seed export, biometric
-  setup, password change) treats the duress password as incorrect. A
+- **Unlock screen only**: outside a duress session, every other password prompt
+  (seed export, biometric setup, password change) treats the duress password as
+  incorrect. A
   biometric-stored main or decoy password is never checked against it; the
   duress fingerprint slot holds a random token, and a successful decrypt of
   that token is the trigger.
@@ -737,9 +784,22 @@ Behaviour:
 - **Storage**: only a verifier is stored (same PBKDF2 → HKDF record format as
   the vault passwords, in the main vault file). Nothing is encrypted under it,
   so changing it needs no old-password step and it is removable from settings.
-- **Cost**: it is checked last, after both vault records fail, so a correct
-  login never pays for the extra derivation. Wrong passwords cost one more
-  PBKDF2 run while a duress password is set.
+- **Cost and timing**: every unlock attempt, locked out or not, derives the
+  typed password against all three records (main, decoy and duress). A record
+  that doesn't exist is replaced by a derivation against a random salt, and a
+  record stored with fewer iterations than new ones get is topped up with a
+  throwaway derivation. So every attempt does the same work, and how long the
+  answer takes shows neither which passwords are set nor which one matched.
+  (Releases up to v4.0.0 ran one derivation per stored record and stopped at
+  the first match, so a wrong password took longer with each password set, and
+  a decoy unlock took twice as long as a main one.) The three derivations run in
+  parallel, so an unlock still takes about as long as one. Precedence is main,
+  then decoy, then duress; while locked out, only the duress password is
+  acted on. Every later password prompt does the same work too (confirming a
+  sensitive action, enabling the fingerprint, changing a password), so its
+  timing doesn't show whether the session is a main, decoy or duress one. A
+  duress session checks its in-memory record the same way, and its password
+  change repeats a real change's derivations.
 - **Safety net**: whenever the app starts, or a session ends, with no main
   password but vault, settings, biometric or lockout data still on disk (a
   duress session's settings writes, or a wipe cut short by a process kill),
@@ -751,7 +811,7 @@ Behaviour:
 ### What a Wipe Destroys
 
 Every wipe trigger (failed logins, duress password, duress fingerprint, the
-startup safety net) calls the same routine, which clears and then deletes:
+safety net) calls the same routine, which clears and then deletes:
 
 - Main vault data (wallets, keys, password record, duress record)
 - Decoy vault data (wallets, keys, password record)
@@ -801,12 +861,65 @@ MetroVault supports a **decoy password** feature for plausible deniability under
 - **Independent Keys**: Each password derives its own session key
 - **No Cross-References**: Decoy mode has no access to main wallet data
 - **Identical UX**: App behavior is indistinguishable between modes
-- **Collision Prevention**: The two passwords can never be set (or changed) to
-  the same value; the rejection message is deliberately neutral so a decoy-mode
-  user never learns that another vault exists
+- **Collision Prevention**: No two of the main, decoy and duress passwords can
+  ever be set (or changed) to the same value; the rejection message is
+  deliberately neutral so a decoy-mode user never learns that another vault or
+  a duress password exists
 - **Isolated Password Changes**: Changing either vault's password derives keys
   from that vault's own stored record and only re-encrypts that vault — the
   operation is independent of which vault the current session belongs to
+
+### What the Files Reveal
+
+EncryptedSharedPreferences hides each entry's name and value, but not their
+lengths, and it writes one XML element per entry. Left alone, an unused decoy
+file would hold only the library's two keyset entries, while a set-up one adds
+the password record and a few entries per wallet. A duress verifier would be
+one more entry in the main file, with a name length no other entry has.
+
+Both vault files are therefore padded to the same shape. For each entry shape
+(the lengths of its encrypted name and value), both files hold the largest
+count found in either file, or in a fixed baseline of three password records
+(main, decoy and duress). A file missing some gets filler entries of exactly
+that shape. So both files have the same number of entries with the same
+lengths, and the same size apart from the library's own two keyset entries,
+whose lengths vary by a few bytes with random key IDs and reveal nothing. The
+number of password-record-shaped entries is the same whether a decoy
+password, a duress password, both or neither are set.
+
+- **Keystore layer only**: fillers carry no session encryption, so either file
+  can be re-padded without the other vault's password
+- **Fillers stay put**: a pass adds or removes only the fillers a change in
+  shape calls for, so two copies of the files differ only in the heartbeat
+  filler (below) and where a vault was written in between, which takes its
+  password. Replacing every filler on
+  every pass would undo the padding, because a launch pads with no password
+  at all: copies taken before and after one would show the unchanged entries
+  to be the real ones
+- **After every write, and at launch**: a write to either vault queues one
+  background pass. A pass also runs at every launch, which is how files written
+  by earlier releases get padded. Each pass gives one heartbeat filler in each
+  file a new value, so both files are rewritten together, their modification
+  times move together, and neither shows which vault was used last
+- **Never touches real data**: a pass only adds and removes entries whose names
+  carry the filler prefix, and the rest of the app never sees them. It holds
+  the same lock as the wipe, is skipped while nothing is set up or a duress
+  session is open, and a failed pass is simply redone by the next one
+- **Settings file**: the two "open the only wallet" settings, one per vault,
+  are the same length once encrypted and no other setting is. They are always
+  written together, so the file holds neither or both, and two of them no
+  longer show that both kinds of session changed the setting
+- **File names**: `metrovault_decoy_prefs.xml` says which file is the decoy
+  vault's, but both files exist from the first launch and are padded alike
+  once a main password is set, so the name doesn't say whether a decoy
+  password is. Renaming the files would hide nothing, since the names are in
+  the public source
+- **Limits**: two copies of the files between which a vault was written show
+  which entries that write changed, and in which file. Someone who knows the
+  app's key names can still infer some structure from the entries' lengths,
+  for example that both vaults hold wallets. Hiding that completely needs
+  fixed-size storage slots, which is planned together with the move off
+  EncryptedSharedPreferences
 
 ### Coercion Scenario
 
@@ -828,7 +941,7 @@ wallet in its place.
 ### Screenshot Protection
 
 ```kotlin
-// Applied to all activities
+// Applied in MainActivity, the app's only activity
 window.setFlags(
     WindowManager.LayoutParams.FLAG_SECURE,
     WindowManager.LayoutParams.FLAG_SECURE
@@ -843,35 +956,48 @@ This prevents:
 
 ### Autofill Prevention
 
-All sensitive input fields use a secure text field that:
+All sensitive input fields use a secure text field (`SecureOutlinedTextField`,
+`SecurePasswordTextField`) that:
 
 ```kotlin
-// Prevents keyboard/system autofill suggestions
-view.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+// Opts the field out of the autofill framework: no fill session is ever
+// started, so no suggestions and no "save password?" prompt
+Modifier.semantics { contentDataType = ContentDataType.None }
 
-// Disables autocorrect (prevents learning from sensitive input)
-keyboardOptions = keyboardOptions.copy(autoCorrectEnabled = false)
+// No autocorrect, no suggestions bar on password fields, and the keyboard's
+// incognito flags (no learning, no suggestions)
+keyboardOptions.copy(
+    autoCorrectEnabled = false,
+    keyboardType = if (isPasswordField) KeyboardType.Password else keyboardType,
+    platformImeOptions = PlatformImeOptions(
+        privateImeOptions = "nm,np,…noLearning,…noSuggestions,…flagNoPersonalizedLearning"
+    )
+)
 ```
 
 This prevents:
-- Password managers from capturing mnemonic phrases
-- Keyboard learning from sensitive input
+- Password managers from filling, or offering to save, passwords, passphrases
+  and mnemonic phrases
+- Keyboard learning from sensitive input, on keyboards that honor the incognito
+  flags (Gboard does)
 - Autofill popups revealing sensitive fields exist
 
 ### Clipboard Security
 
-When copying sensitive data (addresses, XPUBs):
+Every copy goes through `SecurityUtils`. Secrets (private keys, derived
+passwords, seed material) are marked sensitive and cleared after 20 seconds;
+public values (addresses, xpubs, signatures) stay until the user replaces them.
 
 ```kotlin
-// Auto-clear after 20 seconds
-copyToClipboardWithAutoClear(context, label, sensitiveText, delayMs = 20_000)
+// Sensitive copies auto-clear after 20 seconds
+copyToClipboard(context, label, secretText, sensitive = true)
 ```
 
 Behavior:
 - Data copied to clipboard
-- Background timer starts
-- After delay, clipboard is cleared (only if unchanged)
-- Prevents stale sensitive data in clipboard
+- For a sensitive copy, a background timer starts
+- After 20 seconds the clipboard is cleared, only if it still holds the same text
+- Prevents stale secrets in the clipboard
 
 ---
 
@@ -934,7 +1060,7 @@ Behavior:
 | Data Encryption | AES-256-GCM | NIST SP 800-38D |
 | Biometric Key | AES-256-GCM (Keystore) | Android Keystore API |
 | Key Encryption (ESP) | AES-256-SIV | RFC 5297 |
-| Random Generation | SecureRandom | FIPS 140-2 |
+| Random Generation | SecureRandom | Android platform CSPRNG |
 
 ### Bitcoin Cryptography (secp256k1)
 
@@ -957,7 +1083,7 @@ nonces per RFC 6979 / BIP-340) and signing remains constant-time in every config
 | Don't store password-equivalent material | One-way HKDF verifier stored; master key never persisted | ✓ |
 | Use authenticated encryption | AES-GCM with 128-bit tag | ✓ |
 | Rate limit login attempts | Exponential backoff + 24h lockout, dual-clock enforcement | ✓ |
-| Secure key storage | Android Keystore (hardware-backed) | ✓ |
+| Secure key storage | Android Keystore (hardware-backed where available) | ✓ |
 
 ---
 
@@ -979,14 +1105,14 @@ MetroVault implements multiple layers of security to protect your Bitcoin:
 | Layer | Protection |
 |-------|------------|
 | **Air-Gap** | No network = no remote attack surface |
-| **Password** | PBKDF2 (600k iterations for new records) prevents offline brute force |
+| **Password** | PBKDF2 (600k iterations for new records) slows offline brute force |
 | **Verifier Storage** | Only a one-way verifier is stored — it cannot yield the encryption key |
-| **Encryption** | Dual-layer AES-256-GCM protects data at rest |
+| **Encryption** | Dual-layer AES-256-GCM protects wallet secrets at rest |
 | **Biometrics** | Hardware-backed keys with crypto binding; stale credentials auto-disabled |
 | **Rate Limiting** | Exponential backoff on both wall and monotonic clocks |
 | **Optional Wipe** | Opt-in destruction of all data after 4 consecutive failed logins |
 | **Duress Unlock** | Optional password or fingerprint that wipes all data at unlock and opens a throwaway wallet in its place |
-| **Plausible Deniability** | Decoy password protects against coercion |
+| **Plausible Deniability** | Decoy password protects against coercion; padded vault files and same-cost password checks don't show whether a decoy or duress password is set |
 | **UI Hardening** | Screenshot/autofill/clipboard protection |
 
 The combination of these measures means that even if an attacker has physical access to your device, they cannot access your Bitcoin without your password (and defeating rate limiting, PBKDF2 costs, and hardware-backed encryption).
