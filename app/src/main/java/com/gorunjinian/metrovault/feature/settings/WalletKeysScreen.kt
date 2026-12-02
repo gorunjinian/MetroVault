@@ -159,7 +159,7 @@ fun WalletKeysScreen(
             ) {
                 item {
                     Text(
-                        text = "All seed phrases saved in this vault. Each key can be used by multiple wallets.",
+                        text = "Your saved seed phrases. Each key can be used by multiple wallets.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -493,37 +493,44 @@ fun WalletKeysScreen(
                     // First, delete all wallets that reference this key
                     val walletsList = secureStorage.loadAllWalletMetadata(isDecoy)
                     for (w in walletsList) {
-                        // Delete single-sig wallets that use this key
-                        if (!w.isMultisig && w.keyIds.contains(key.keyId)) {
+                        if (!w.keyIds.contains(key.keyId)) continue
+                        if (!w.signsWithout(key.keyId)) {
+                            // A single-sig wallet, or a multisig with nothing else to sign with
                             wallet.deleteWallet(w.id)
+                            continue
                         }
-                        // Delete multisig wallets that ONLY have this key as local signer
-                        if (w.isMultisig && w.keyIds.size == 1 && w.keyIds.contains(key.keyId)) {
-                            wallet.deleteWallet(w.id)
-                        }
-                        // For multisig with multiple local keys, remove this key reference
-                        if (w.isMultisig && w.keyIds.size > 1 && w.keyIds.contains(key.keyId)) {
-                            val updatedKeyIds = w.keyIds.filter { it != key.keyId }
-                            // Update cosigner isLocal flags
-                            val updatedCosigners = w.multisigConfig?.cosigners?.map { cosigner ->
-                                if (cosigner.keyId == key.keyId) {
-                                    cosigner.copy(isLocal = false, keyId = null)
-                                } else {
-                                    cosigner
-                                }
+                        // A multisig that keeps other local keys or an external cosigner just
+                        // loses this key reference
+                        val updatedKeyIds = w.keyIds.filter { it != key.keyId }
+                        // Update cosigner isLocal flags
+                        val updatedCosigners = w.multisigConfig?.cosigners?.map { cosigner ->
+                            if (cosigner.keyId == key.keyId) {
+                                cosigner.copy(isLocal = false, keyId = null)
+                            } else {
+                                cosigner
                             }
-                            val updatedConfig = w.multisigConfig?.copy(
-                                cosigners = updatedCosigners ?: emptyList(),
-                                localKeyFingerprints = w.multisigConfig.localKeyFingerprints.filter {
-                                    !it.equals(key.fingerprint, ignoreCase = true)
-                                }
-                            )
-                            val updatedMetadata = w.copy(
-                                keyIds = updatedKeyIds,
-                                multisigConfig = updatedConfig
-                            )
-                            secureStorage.updateWalletMetadata(updatedMetadata, isDecoy)
                         }
+                        val updatedConfig = w.multisigConfig?.copy(
+                            cosigners = updatedCosigners ?: emptyList(),
+                            localKeyFingerprints = w.multisigConfig.localKeyFingerprints.filter {
+                                !it.equals(key.fingerprint, ignoreCase = true)
+                            }
+                        )
+                        // The wallet's fingerprint was this key's: take the next signer's
+                        val nextSigner = updatedConfig?.cosigners?.let { cosigners ->
+                            cosigners.firstOrNull { it.isLocal } ?: cosigners.firstOrNull { it.isExternal }
+                        }
+                        val masterFingerprint = if (w.masterFingerprint.equals(key.fingerprint, ignoreCase = true)) {
+                            nextSigner?.fingerprint ?: w.masterFingerprint
+                        } else {
+                            w.masterFingerprint
+                        }
+                        val updatedMetadata = w.copy(
+                            keyIds = updatedKeyIds,
+                            multisigConfig = updatedConfig,
+                            masterFingerprint = masterFingerprint
+                        )
+                        secureStorage.updateWalletMetadata(updatedMetadata, isDecoy)
                     }
 
                     // Now delete the key (should be unreferenced or force delete)
@@ -560,9 +567,16 @@ fun WalletKeysScreen(
 }
 
 /**
+ * Whether this wallet can still sign once [keyId] is deleted: a multisig with another local key,
+ * or with a cosigner whose seed the user scans to sign (even one this key also holds).
+ */
+private fun WalletMetadata.signsWithout(keyId: String): Boolean =
+    isMultisig && (keyIds.any { it != keyId } || multisigConfig?.cosigners?.any { it.isExternal } == true)
+
+/**
  * What deleting a key does to the vault's wallets, for the delete warning. Mirrors the
- * deletion in the warning's `onConfirm`: a wallet goes with the key when the key is
- * its only local signer, and a multisig wallet with other local signers just loses this one.
+ * deletion in the warning's `onConfirm`: a wallet goes with the key when the key is its only
+ * signer, and a multisig wallet with other signers ([signsWithout]) just loses this one.
  */
 private class KeyDeletionImpact(
     val deletedWallets: List<String> = emptyList(),
@@ -572,7 +586,7 @@ private class KeyDeletionImpact(
 private fun keyDeletionImpact(keyId: String, wallets: List<WalletMetadata>): KeyDeletionImpact {
     val (losingKey, deleted) = wallets
         .filter { keyId in it.keyIds }
-        .partition { it.isMultisig && it.keyIds.size > 1 }
+        .partition { it.signsWithout(keyId) }
     return KeyDeletionImpact(
         deletedWallets = deleted.map { it.name },
         multisigsLosingKey = losingKey.map { it.name }

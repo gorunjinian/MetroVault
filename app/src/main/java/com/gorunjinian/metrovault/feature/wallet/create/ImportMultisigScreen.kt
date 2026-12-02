@@ -1,8 +1,6 @@
 package com.gorunjinian.metrovault.feature.wallet.create
 
-import android.Manifest
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -15,16 +13,17 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.gorunjinian.metrovault.R
-import com.gorunjinian.metrovault.core.qr.configureForQRScanning
 import com.gorunjinian.metrovault.core.ui.components.InfoCard
 import com.gorunjinian.metrovault.core.ui.components.InfoTone
 import com.gorunjinian.metrovault.core.ui.components.MetroTopBar
-import com.journeyapps.barcodescanner.CompoundBarcodeView
+import com.gorunjinian.metrovault.core.ui.dialogs.PassphraseEntryDialog
+import com.gorunjinian.metrovault.data.model.CosignerInfo
+import com.gorunjinian.metrovault.data.model.MultisigConfig
+import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
+import com.gorunjinian.metrovault.feature.scan.components.InlineScanner
+import com.gorunjinian.metrovault.feature.scan.components.ScannerView
 
 /**
  * Screen for importing a multisig wallet by scanning its output descriptor.
@@ -32,74 +31,37 @@ import com.journeyapps.barcodescanner.CompoundBarcodeView
  * Flow:
  * 1. Scan QR code containing multisig descriptor
  * 2. Parse descriptor and match against local wallets
- * 3. Show confirmation with cosigner details
+ * 3. Show confirmation with cosigner details; a cosigner whose seed the user keeps off the phone
+ *    can be proven by scanning that seed, which is not saved
  * 4. Import as multisig wallet
+ *
+ * @param takeScan Returns, once, the scan another screen opened this one with, which starts the
+ *   flow at step 2; null when there is none
  */
-@OptIn(ExperimentalMaterial3Api::class)
+
 @Composable
 fun ImportMultisigScreen(
     viewModel: ImportMultisigViewModel = viewModel(),
     onBack: () -> Unit,
-    onWalletImported: (walletId: String) -> Unit
+    onWalletImported: (walletId: String) -> Unit,
+    takeScan: (() -> CompletedScan?)? = null
 ) {
     val uiState by viewModel.uiState.collectAsState()
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    
-    // Scanner state
-    var barcodeView: CompoundBarcodeView? by remember { mutableStateOf(null) }
-    
-    // Camera permission launcher
-    val permissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { isGranted ->
-        if (isGranted) {
-            viewModel.startScanning()
-        }
+
+    LaunchedEffect(Unit) {
+        takeScan?.invoke()?.let { viewModel.onScan(it) }
     }
-    
+
     // Handle events
     LaunchedEffect(Unit) {
         viewModel.events.collect { event ->
             when (event) {
                 is ImportMultisigViewModel.ImportEvent.WalletImported -> onWalletImported(event.walletId)
                 is ImportMultisigViewModel.ImportEvent.NavigateBack -> onBack()
-                is ImportMultisigViewModel.ImportEvent.ScanComplete -> { /* Handled internally */ }
             }
         }
     }
-    
-    // Resume camera when scanning starts and view is ready
-    // This is needed because the lifecycle observer only responds to transitions,
-    // not the current state (we're already ON_RESUME when scanning starts)
-    LaunchedEffect(barcodeView, uiState.isScanning) {
-        if (uiState.isScanning && barcodeView != null) {
-            try { barcodeView?.resume() } catch (_: Exception) { }
-        }
-    }
-    
-    // Lifecycle observer for scanner
-    DisposableEffect(lifecycleOwner, uiState.isScanning) {
-        val observer = LifecycleEventObserver { _, event ->
-            val scanner = barcodeView
-            if (uiState.isScanning && scanner != null) {
-                when (event) {
-                    Lifecycle.Event.ON_RESUME -> {
-                        try { scanner.resume() } catch (_: Exception) { }
-                    }
-                    Lifecycle.Event.ON_PAUSE -> {
-                        try { scanner.pause() } catch (_: Exception) { }
-                    }
-                    else -> {}
-                }
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            try { barcodeView?.pause() } catch (_: Exception) { }
-        }
-    }
-    
+
     Scaffold(
         topBar = {
             MetroTopBar(
@@ -118,34 +80,13 @@ fun ImportMultisigScreen(
             when (uiState.screenState) {
                 ImportMultisigViewModel.ScreenState.INITIAL,
                 ImportMultisigViewModel.ScreenState.SCANNING -> {
-                    // Track last scanned frame to avoid duplicates
-                    var lastScannedFrame by remember { mutableStateOf("") }
-
                     InitialScreen(
                         isScanning = uiState.isScanning,
-                        scanProgress = uiState.scanProgress,
-                        isAnimatedScan = uiState.isAnimatedScan,
-                        scanProgressString = uiState.scanProgressString,
-                        onStartScanning = {
-                            permissionLauncher.launch(Manifest.permission.CAMERA)
-                        },
-                        onBarcodeViewCreated = { view ->
-                            barcodeView = view
-                            view.decodeContinuous { result ->
-                                result.text?.let { scannedText ->
-                                    // Skip duplicate frames
-                                    if (scannedText == lastScannedFrame) return@let
-                                    lastScannedFrame = scannedText
-
-                                    // Process frame through ViewModel's scanner
-                                    viewModel.processScannedFrame(scannedText)
-
-                                    // Pause scanner if scan is complete
-                                    if (viewModel.descriptorScanner.isComplete()) {
-                                        view.pause()
-                                    }
-                                }
-                            }
+                        onStartScanning = { viewModel.startScanning() },
+                        onScan = { scan ->
+                            // A payload that isn't a multisig setup ends on the error screen.
+                            viewModel.onScan(scan)
+                            true
                         },
                         onCancelScanning = { viewModel.cancelScanning() }
                     )
@@ -160,8 +101,30 @@ fun ImportMultisigScreen(
                         addressVerified = uiState.addressVerified,
                         onWalletNameChange = { viewModel.setWalletName(it) },
                         onConfirmImport = { viewModel.importMultisigWallet() },
-                        onCancel = { viewModel.resetToInitial() }
+                        onCancel = { viewModel.resetToInitial() },
+                        cosignerSeed = CosignerSeedScan(
+                            canAdd = uiState.cosignersToProve.isNotEmpty(),
+                            isScanning = uiState.isScanningCosignerSeed,
+                            showsCamera = uiState.showsCosignerSeedScanner,
+                            isChecking = uiState.isCheckingCosignerSeed,
+                            error = uiState.cosignerSeedError,
+                            onStart = viewModel::startCosignerSeedScan,
+                            onScan = viewModel::onCosignerSeedScan,
+                            onCancel = viewModel::cancelCosignerSeedScan
+                        )
                     )
+                    if (uiState.seedAwaitingPassphrase != null) {
+                        PassphraseEntryDialog(
+                            label = "",
+                            originalFingerprint = "",
+                            onDismiss = viewModel::cancelCosignerPassphrase,
+                            onConfirm = { passphrase, _ -> viewModel.enterCosignerPassphrase(passphrase) },
+                            calculateFingerprint = viewModel::cosignerSeedFingerprint,
+                            prompt = "That seed isn't one of this wallet's keys on its own. " +
+                                "If it has a BIP39 passphrase, enter it.",
+                            note = cosignersExpected(uiState.cosignersToProve)
+                        )
+                    }
                 }
                 
                 ImportMultisigViewModel.ScreenState.ERROR -> {
@@ -175,15 +138,11 @@ fun ImportMultisigScreen(
     }
 }
 
-@Suppress("COMPOSE_APPLIER_CALL_MISMATCH")
 @Composable
 private fun InitialScreen(
     isScanning: Boolean,
-    scanProgress: Int,
-    isAnimatedScan: Boolean,
-    scanProgressString: String,
     onStartScanning: () -> Unit,
-    onBarcodeViewCreated: (CompoundBarcodeView) -> Unit,
+    onScan: (CompletedScan) -> Boolean,
     onCancelScanning: () -> Unit
 ) {
     Column(
@@ -244,64 +203,17 @@ private fun InitialScreen(
 
         // Inline QR Scanner (shown when scanning)
         if (isScanning) {
-            Box(
+            Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
+                    .weight(1f),
+                shape = RoundedCornerShape(12.dp)
             ) {
-                Card(
+                ScannerView(
+                    onScan = onScan,
                     modifier = Modifier.fillMaxSize(),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    AndroidView(
-                        factory = { ctx ->
-                            CompoundBarcodeView(ctx).apply {
-                                onBarcodeViewCreated(this)
-                                configureForQRScanning()
-                                setStatusText("")
-                                // Note: Don't call resume() here - the lifecycle observer handles this
-                                // to avoid double initialization (which causes camera freeze)
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-
-                // Progress overlay for animated QR scans
-                if (isAnimatedScan && scanProgress > 0 && scanProgress < 100) {
-                    Card(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 16.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)
-                        ),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = "Scanning Animated QR",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            LinearProgressIndicator(
-                                progress = { scanProgress / 100f },
-                                modifier = Modifier
-                                    .width(200.dp)
-                                    .height(8.dp),
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = scanProgressString,
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                    }
-                }
+                    showViewfinder = false
+                )
             }
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -337,16 +249,45 @@ private fun InitialScreen(
     }
 }
 
+/**
+ * Proving a cosigner whose seed the user keeps off the phone, on the parsed setup.
+ *
+ * @property canAdd Some cosigner can't sign on this phone yet
+ * @property isScanning The user asked to scan a seed and hasn't finished or cancelled
+ * @property showsCamera The camera is up: scanning, and no seed is being checked or awaiting a passphrase
+ */
+private class CosignerSeedScan(
+    val canAdd: Boolean,
+    val isScanning: Boolean,
+    val showsCamera: Boolean,
+    val isChecking: Boolean,
+    val error: String,
+    val onStart: () -> Unit,
+    val onScan: (CompletedScan) -> Boolean,
+    val onCancel: () -> Unit
+)
+
+/** Which fingerprints a scanned cosigner seed should have. */
+private fun cosignersExpected(cosigners: List<CosignerInfo>): String {
+    val fingerprints = cosigners.map { it.fingerprint.uppercase() }
+    return if (fingerprints.size == 1) {
+        "It should give fingerprint ${fingerprints.first()}."
+    } else {
+        "It should give one of ${fingerprints.joinToString(", ")}."
+    }
+}
+
 @Composable
 private fun ParsedDescriptorScreen(
-    parsedConfig: com.gorunjinian.metrovault.data.model.MultisigConfig,
+    parsedConfig: MultisigConfig,
     walletName: String,
     isImporting: Boolean,
     isBsmsFormat: Boolean = false,
     addressVerified: Boolean? = null,
     onWalletNameChange: (String) -> Unit,
     onConfirmImport: () -> Unit,
-    onCancel: () -> Unit
+    onCancel: () -> Unit,
+    cosignerSeed: CosignerSeedScan
 ) {
     Column(
         modifier = Modifier
@@ -466,9 +407,9 @@ private fun ParsedDescriptorScreen(
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(
-                    containerColor = if (cosigner.isLocal) 
-                        MaterialTheme.colorScheme.secondaryContainer 
-                    else 
+                    containerColor = if (cosigner.isLocal || cosigner.isExternal)
+                        MaterialTheme.colorScheme.secondaryContainer
+                    else
                         MaterialTheme.colorScheme.surfaceVariant
                 )
             ) {
@@ -479,7 +420,10 @@ private fun ParsedDescriptorScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Text(
                             text = "Key ${index + 1}",
                             style = MaterialTheme.typography.titleSmall,
@@ -490,21 +434,30 @@ private fun ParsedDescriptorScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Normal
                         )
+                        // The whole key on one line, scrolled sideways when it doesn't fit
                         Text(
-                            text = cosigner.xpub.take(20) + "...",
+                            text = cosigner.xpub,
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                     
-                    if (cosigner.isLocal) {
+                    val badge = when {
+                        cosigner.isLocal -> "Local"
+                        cosigner.isExternal -> "External"
+                        else -> null
+                    }
+                    if (badge != null) {
                         Surface(
                             color = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary,
                             shape = RoundedCornerShape(4.dp)
                         ) {
                             Text(
-                                text = "Local",
+                                text = badge,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Medium
@@ -513,16 +466,17 @@ private fun ParsedDescriptorScreen(
                     }
                 }
             }
-            
+
             if (index < parsedConfig.cosigners.size - 1) {
                 Spacer(modifier = Modifier.height(8.dp))
             }
         }
-        
+
         Spacer(modifier = Modifier.height(24.dp))
-        
-        // Local keys count info
+
+        // How many keys can sign here: saved ones, and ones scanned each time
         val localCount = parsedConfig.localKeyFingerprints.size
+        val externalCount = parsedConfig.externalCosigners.size
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(
@@ -534,21 +488,33 @@ private fun ParsedDescriptorScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "$localCount of ${parsedConfig.n} keys available locally for signing",
+                    text = when {
+                        localCount + externalCount == 0 ->
+                            "None of these keys are saved on this phone. To sign with one you keep " +
+                                "elsewhere, scan its seed below."
+                        externalCount == 0 -> "$localCount of ${parsedConfig.n} keys available locally for signing"
+                        else -> "${localCount + externalCount} of ${parsedConfig.n} keys can sign on this phone " +
+                            "($externalCount scanned each time you sign)"
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onTertiaryContainer
                 )
             }
         }
-        
+
+        if (cosignerSeed.canAdd || cosignerSeed.isScanning) {
+            Spacer(modifier = Modifier.height(16.dp))
+            CosignerSeedSection(cosignerSeed)
+        }
+
         Spacer(modifier = Modifier.weight(1f))
         Spacer(modifier = Modifier.height(16.dp))
-        
+
         // Import button
         Button(
             onClick = onConfirmImport,
             modifier = Modifier.fillMaxWidth(),
-            enabled = !isImporting && walletName.isNotBlank()
+            enabled = !isImporting && walletName.isNotBlank() && parsedConfig.canSignHere && !cosignerSeed.isScanning
         ) {
             if (isImporting) {
                 CircularProgressIndicator(
@@ -572,6 +538,44 @@ private fun ParsedDescriptorScreen(
         }
         
         Spacer(modifier = Modifier.height(24.dp))
+    }
+}
+
+/**
+ * Adds a cosigner whose seed the user keeps off the phone: the scanned seed proves which cosigner
+ * it is, and nothing of it is saved.
+ */
+@Composable
+private fun CosignerSeedSection(scan: CosignerSeedScan) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        when {
+            scan.showsCamera -> InlineScanner(onScan = scan.onScan, onCancel = scan.onCancel)
+            scan.isChecking -> Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                Spacer(modifier = Modifier.width(12.dp))
+                Text("Checking the seed...", style = MaterialTheme.typography.bodyMedium)
+            }
+            // Waiting for a passphrase: the dialog is up
+            scan.isScanning -> {}
+            else -> OutlinedButton(onClick = scan.onStart, modifier = Modifier.fillMaxWidth()) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_qr_code_scanner),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Scan a Cosigner's Seed")
+            }
+        }
+        if (scan.error.isNotEmpty()) {
+            InfoCard(text = scan.error, tone = InfoTone.Danger)
+        }
     }
 }
 

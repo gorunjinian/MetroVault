@@ -19,6 +19,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -47,19 +49,7 @@ fun AnimatedQrDisplay(
     contentDescription: String,
     modifier: Modifier = Modifier
 ) {
-    var currentFrame by remember(qrResult) { mutableIntStateOf(0) }
-    var isPaused by remember { mutableStateOf(false) }
-
-    // Auto-advance frames for animated QR
-    LaunchedEffect(qrResult, isPaused) {
-        val result = qrResult ?: return@LaunchedEffect
-        if (!result.isAnimated || isPaused) return@LaunchedEffect
-
-        while (true) {
-            delay(result.recommendedFrameDelayMs.milliseconds)
-            currentFrame = (currentFrame + 1) % result.frames.size
-        }
-    }
+    val playback = rememberQrPlayback(qrResult)
 
     Box(
         contentAlignment = Alignment.Center,
@@ -67,14 +57,14 @@ fun AnimatedQrDisplay(
             .fillMaxWidth()
             .aspectRatio(1f)
     ) {
-        if (qrResult != null && qrResult.frames.isNotEmpty()) {
-            val safeFrame = currentFrame.coerceIn(0, qrResult.frames.lastIndex)
+        val frame = qrResult?.frames?.getOrNull(playback.frame)
+        if (frame != null) {
             Card(
                 modifier = Modifier.fillMaxSize(),
                 colors = CardDefaults.cardColors(containerColor = Color.White)
             ) {
                 Image(
-                    bitmap = qrResult.frames[safeFrame].asImageBitmap(),
+                    bitmap = frame.asImageBitmap(),
                     contentDescription = contentDescription,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -88,75 +78,118 @@ fun AnimatedQrDisplay(
     }
 
     if (qrResult?.isAnimated == true) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Previous frame button
-            IconButton(
-                onClick = {
-                    val total = qrResult.frames.size
-                    currentFrame = (currentFrame - 1 + total) % total
-                },
-                enabled = isPaused
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_chevron_left),
-                    contentDescription = "Previous Frame",
-                    modifier = Modifier.size(32.dp),
-                    tint = if (isPaused) MaterialTheme.colorScheme.primary
-                           else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                )
-            }
-
-            // Pause/Play button
-            FilledIconButton(
-                onClick = { isPaused = !isPaused },
-                modifier = Modifier.size(56.dp),
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = if (isPaused) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.secondaryContainer
-                )
-            ) {
-                Icon(
-                    painter = painterResource(if (isPaused) R.drawable.ic_play_arrow else R.drawable.ic_pause),
-                    contentDescription = if (isPaused) "Play" else "Pause",
-                    modifier = Modifier.size(32.dp),
-                    tint = if (isPaused) MaterialTheme.colorScheme.onPrimary
-                           else MaterialTheme.colorScheme.onSecondaryContainer
-                )
-            }
-
-            // Next frame button
-            IconButton(
-                onClick = { currentFrame = (currentFrame + 1) % qrResult.frames.size },
-                enabled = isPaused
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_chevron_right),
-                    contentDescription = "Next Frame",
-                    modifier = Modifier.size(32.dp),
-                    tint = if (isPaused) MaterialTheme.colorScheme.primary
-                           else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                )
-            }
-        }
-
-        // Frame counter
+        QrPlaybackControls(playback)
         Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer
-                )
-            ) {
-                Text(
-                    text = "Frame ${currentFrame + 1}/${qrResult.totalParts}",
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold
-                )
-            }
+            QrFrameCounter(playback, qrResult.totalParts)
         }
+    }
+}
+
+/**
+ * Which frame of an animated QR is showing, and whether it's playing. A new QR starts at its first
+ * frame; pausing carries over to it. Made by [rememberQrPlayback].
+ */
+@Stable
+class QrPlayback internal constructor(
+    private val frameCount: Int,
+    private val paused: MutableState<Boolean>
+) {
+    var frame by mutableIntStateOf(0)
+        private set
+
+    var isPaused: Boolean
+        get() = paused.value
+        set(value) {
+            paused.value = value
+        }
+
+    fun next() {
+        if (frameCount > 0) frame = (frame + 1) % frameCount
+    }
+
+    fun previous() {
+        if (frameCount > 0) frame = (frame - 1 + frameCount) % frameCount
+    }
+}
+
+/** Plays [qrResult]'s frames at its own pace while not paused. */
+@Composable
+fun rememberQrPlayback(qrResult: AnimatedQRResult?): QrPlayback {
+    val paused = remember { mutableStateOf(false) }
+    val playback = remember(qrResult) { QrPlayback(qrResult?.frames?.size ?: 0, paused) }
+    LaunchedEffect(playback, paused.value) {
+        val result = qrResult ?: return@LaunchedEffect
+        if (!result.isAnimated || result.frames.size < 2 || paused.value) return@LaunchedEffect
+        while (true) {
+            delay(result.recommendedFrameDelayMs.milliseconds)
+            playback.next()
+        }
+    }
+    return playback
+}
+
+/** Previous, play/pause and next for an animated QR. Stepping works only while paused. */
+@Composable
+fun QrPlaybackControls(playback: QrPlayback, modifier: Modifier = Modifier) {
+    val isPaused = playback.isPaused
+    val stepTint = if (isPaused) MaterialTheme.colorScheme.primary
+                   else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(onClick = playback::previous, enabled = isPaused) {
+            Icon(
+                painter = painterResource(R.drawable.ic_chevron_left),
+                contentDescription = "Previous Frame",
+                modifier = Modifier.size(32.dp),
+                tint = stepTint
+            )
+        }
+
+        FilledIconButton(
+            onClick = { playback.isPaused = !isPaused },
+            modifier = Modifier.size(56.dp),
+            colors = IconButtonDefaults.filledIconButtonColors(
+                containerColor = if (isPaused) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.secondaryContainer
+            )
+        ) {
+            Icon(
+                painter = painterResource(if (isPaused) R.drawable.ic_play_arrow else R.drawable.ic_pause),
+                contentDescription = if (isPaused) "Play" else "Pause",
+                modifier = Modifier.size(32.dp),
+                tint = if (isPaused) MaterialTheme.colorScheme.onPrimary
+                       else MaterialTheme.colorScheme.onSecondaryContainer
+            )
+        }
+
+        IconButton(onClick = playback::next, enabled = isPaused) {
+            Icon(
+                painter = painterResource(R.drawable.ic_chevron_right),
+                contentDescription = "Next Frame",
+                modifier = Modifier.size(32.dp),
+                tint = stepTint
+            )
+        }
+    }
+}
+
+/** "Frame 3/12" under an animated QR of [totalParts] parts. */
+@Composable
+fun QrFrameCounter(playback: QrPlayback, totalParts: Int, modifier: Modifier = Modifier) {
+    Card(
+        modifier = modifier,
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer
+        )
+    ) {
+        Text(
+            text = "Frame ${playback.frame + 1}/$totalParts",
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold
+        )
     }
 }

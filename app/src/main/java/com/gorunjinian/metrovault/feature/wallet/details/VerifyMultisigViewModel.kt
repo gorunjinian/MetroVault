@@ -20,7 +20,8 @@ import kotlinx.coroutines.withContext
 
 /**
  * Drives the "Verify & Register Multisig" ceremony: loads the wallet's descriptor, derives the
- * first receive address and descriptor checksum for cross-checking against the coordinator, and
+ * first receive and change addresses and the descriptor checksum for cross-checking against the
+ * coordinator, and
  * persists the verified/registered state on confirmation.
  */
 class VerifyMultisigViewModel(application: Application) : AndroidViewModel(application) {
@@ -41,6 +42,7 @@ class VerifyMultisigViewModel(application: Application) : AndroidViewModel(appli
         val walletName: String = "",
         val config: MultisigConfig? = null,
         val firstReceiveAddress: String = "",
+        val firstChangeAddress: String = "",
         val descriptorChecksum: String = "",
         val alreadyRegistered: Boolean = false,
         val isProcessing: Boolean = false,
@@ -64,14 +66,18 @@ class VerifyMultisigViewModel(application: Application) : AndroidViewModel(appli
                 return@launch
             }
             val alreadyRegistered = wallet.isMultisigRegistered(metadata)
-            val (address, checksum) = withContext(Dispatchers.Default) {
-                val addr = when (val r = addressService.generateMultisigAddress(
-                    config = config, index = 0, isChange = false, isTestnet = config.isTestnet()
+            // The first address of each branch: the change branch is what the signing gate
+            // checks change outputs against, so it is worth matching too
+            fun firstAddress(isChange: Boolean): String =
+                when (val r = addressService.generateMultisigAddress(
+                    config = config, index = 0, isChange = isChange, isTestnet = config.isTestnet()
                 )) {
                     is Result.Success -> r.value.address
                     is Result.Error -> ""
                 }
-                addr to BSMS.descriptorChecksum(config.rawDescriptor)
+            val (addresses, checksum) = withContext(Dispatchers.Default) {
+                (firstAddress(isChange = false) to firstAddress(isChange = true)) to
+                    BSMS.descriptorChecksum(config.rawDescriptor)
             }
             _uiState.update {
                 it.copy(
@@ -79,7 +85,8 @@ class VerifyMultisigViewModel(application: Application) : AndroidViewModel(appli
                     stage = if (alreadyRegistered) Stage.RECEIPT else Stage.REVIEW,
                     walletName = metadata.name,
                     config = config,
-                    firstReceiveAddress = address,
+                    firstReceiveAddress = addresses.first,
+                    firstChangeAddress = addresses.second,
                     descriptorChecksum = checksum,
                     alreadyRegistered = alreadyRegistered
                 )

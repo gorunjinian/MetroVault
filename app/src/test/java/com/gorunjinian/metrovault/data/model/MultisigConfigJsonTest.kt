@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -152,6 +153,33 @@ class MultisigConfigJsonTest {
         // optBoolean-backed: the safe default is "we do not hold this key".
         val json = localCosigner.toJson().apply { remove("isLocal") }
         assertEquals(false, CosignerInfo.fromJson(json).isLocal)
+    }
+
+    @Test
+    fun `an external cosigner survives a round-trip, and only it writes the flag`() {
+        val external = remoteCosigner.copy(isExternal = true)
+        assertEquals(external, CosignerInfo.fromJson(external.toJson()))
+        assertTrue(external.toJson().getBoolean("isExternal"))
+
+        // Records written before the flag existed read as not external
+        assertFalse(remoteCosigner.toJson().has("isExternal"))
+        assertFalse(CosignerInfo.fromJson(remoteCosigner.toJson()).isExternal)
+    }
+
+    @Test
+    fun `external cosigners are the ones no saved key holds`() {
+        val config = fullyPopulated.copy(
+            cosigners = listOf(
+                localCosigner.copy(isExternal = true),
+                remoteCosigner.copy(isExternal = true),
+                remoteCosigner.copy(fingerprint = "eeeeeeee")
+            )
+        )
+        assertEquals(listOf("aabbccdd"), config.externalCosigners.map { it.fingerprint })
+        assertTrue(config.canSignHere)
+
+        assertTrue(fullyPopulated.copy(cosigners = listOf(remoteCosigner.copy(isExternal = true))).canSignHere)
+        assertFalse(fullyPopulated.copy(cosigners = listOf(remoteCosigner)).canSignHere)
     }
 
     @Test

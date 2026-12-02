@@ -35,6 +35,17 @@ data class MultisigConfig(
         get() = !UNSORTED_MULTI.containsMatchIn(rawDescriptor.lowercase())
 
     /**
+     * The cosigners whose seed the user scans each time this wallet signs, because no saved key
+     * holds them (see [CosignerInfo.isExternal]).
+     */
+    val externalCosigners: List<CosignerInfo>
+        get() = cosigners.filter { it.isExternal && !it.isLocal }
+
+    /** Whether anything on this phone can sign: a saved key, or a cosigner seed scanned to sign. */
+    val canSignHere: Boolean
+        get() = cosigners.any { it.isLocal || it.isExternal }
+
+    /**
      * Determines if this is a testnet multisig wallet.
      * Delegates to NetworkUtils for consistent testnet detection across the codebase.
      */
@@ -94,13 +105,18 @@ data class MultisigConfig(
  * @property fingerprint Master fingerprint (8 hex characters)
  * @property derivationPath BIP48 derivation path (e.g., "48h/1h/0h/2h")
  * @property isLocal True if we have this key's mnemonic locally
+ * @property isExternal The user holds this key's seed off the phone (a SeedQR card, say) and
+ *   scans it each time the wallet signs; nothing of it is saved. Set once a scanned seed proved
+ *   to give [xpub] at [derivationPath]. A saved key for the same cosigner ([isLocal]) takes
+ *   precedence, and the flag stays so the wallet can still sign if that key is deleted.
  */
 data class CosignerInfo(
     val xpub: String,
     val fingerprint: String,
     val derivationPath: String,
     val isLocal: Boolean,
-    val keyId: String? = null    // Direct reference to WalletKey (if we have this key locally)
+    val keyId: String? = null,    // Direct reference to WalletKey (if we have this key locally)
+    val isExternal: Boolean = false
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("xpub", xpub)
@@ -110,6 +126,9 @@ data class CosignerInfo(
         if (keyId != null) {
             put("keyId", keyId)
         }
+        if (isExternal) {
+            put("isExternal", true)
+        }
     }
 
     companion object {
@@ -118,7 +137,8 @@ data class CosignerInfo(
             fingerprint = json.getString("fingerprint").lowercase(),  // Normalize to lowercase
             derivationPath = json.getString("derivationPath"),
             isLocal = json.optBoolean("isLocal", false),
-            keyId = json.optString("keyId", "").takeIf { it.isNotEmpty() }
+            keyId = json.optString("keyId", "").takeIf { it.isNotEmpty() },
+            isExternal = json.optBoolean("isExternal", false)
         )
     }
 }

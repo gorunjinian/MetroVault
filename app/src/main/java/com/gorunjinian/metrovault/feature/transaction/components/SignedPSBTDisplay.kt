@@ -9,6 +9,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -20,29 +24,37 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.gorunjinian.metrovault.R
-import com.gorunjinian.metrovault.data.model.InputSigningRefusal
 import com.gorunjinian.metrovault.core.qr.AnimatedQRResult
 import com.gorunjinian.metrovault.core.qr.OutputFormat
+import com.gorunjinian.metrovault.core.qr.QRDensity
+import com.gorunjinian.metrovault.core.ui.components.QrFrameCounter
+import com.gorunjinian.metrovault.core.ui.components.QrPlaybackControls
+import com.gorunjinian.metrovault.core.ui.components.rememberQrPlayback
+import com.gorunjinian.metrovault.data.model.InputSigningRefusal
 
 /**
- * Display component for signed PSBT QR codes.
- * 
+ * Display component for signed PSBT QR codes, also used to show a scanned raw transaction again.
+ *
  * Supports:
  * - Single-frame QR codes
  * - Animated multi-frame QR codes with playback controls
  * - Multiple output formats (BC-URv1, BBQr, BC-URv2)
  * - Finalization for single-sig transactions
- * 
- * Note: QR density is controlled via the TopAppBar in ScanPSBTScreen.
+ *
+ * Playback runs here; the screen owns which QR is drawn. QR density is picked with
+ * [QrDensityButton] in the screen's top bar.
+ *
+ * @param errorMessage Shown under the title when not empty, such as a finalization that failed
+ * @param qrDescription What the QR holds, for screen readers
  */
 @Composable
 fun SignedPSBTDisplay(
     signedQRResult: AnimatedQRResult,
-    currentFrame: Int,
     selectedFormat: OutputFormat,
-    isPaused: Boolean,
     isLoading: Boolean = false,
+    errorMessage: String = "",
     title: String = "Transaction Signed",
+    qrDescription: String = "Signed PSBT QR Code",
     scanAnotherLabel: String = "Sign Another Transaction",
     alternativePathsUsed: List<String> = emptyList(),
     addressLookupFallbackUsed: Boolean = false,
@@ -52,13 +64,12 @@ fun SignedPSBTDisplay(
     isFinalized: Boolean = false,
     onFinalize: () -> Unit = {},
     onToggleView: () -> Unit = {},
-    onPauseToggle: (Boolean) -> Unit,
-    onPreviousFrame: () -> Unit,
-    onNextFrame: () -> Unit,
     onFormatChange: (OutputFormat) -> Unit,
     onScanAnother: () -> Unit,
     onDone: () -> Unit
 ) {
+    val playback = rememberQrPlayback(signedQRResult)
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -134,6 +145,23 @@ fun SignedPSBTDisplay(
             }
         }
         
+        if (errorMessage.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer
+                )
+            ) {
+                Text(
+                    text = errorMessage,
+                    modifier = Modifier.padding(12.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onErrorContainer
+                )
+            }
+        }
+
         // Alternative path warning card (Stage 2 fallback)
         if (alternativePathsUsed.isNotEmpty()) {
             Spacer(modifier = Modifier.height(12.dp))
@@ -329,13 +357,11 @@ fun SignedPSBTDisplay(
                         color = MaterialTheme.colorScheme.surfaceContainer
                     )
                 } else {
-                    // Clamp frame index to valid bounds (handles race condition when switching formats)
-                    val safeFrameIndex = currentFrame.coerceIn(0, signedQRResult.frames.lastIndex.coerceAtLeast(0))
-                    val displayBitmap = signedQRResult.frames.getOrNull(safeFrameIndex)
+                    val displayBitmap = signedQRResult.frames.getOrNull(playback.frame)
                     if (displayBitmap != null) {
                         Image(
                             bitmap = displayBitmap.asImageBitmap(),
-                            contentDescription = "Signed PSBT QR Code",
+                            contentDescription = qrDescription,
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.FillBounds
                         )
@@ -353,75 +379,9 @@ fun SignedPSBTDisplay(
         // Frame counter and playback controls for animated QR
         if (signedQRResult.isAnimated) {
             Spacer(modifier = Modifier.height(8.dp))
-            
-            // Playback controls row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Previous frame button
-                IconButton(
-                    onClick = onPreviousFrame,
-                    enabled = isPaused
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_chevron_left),
-                        contentDescription = "Previous Frame",
-                        modifier = Modifier.size(32.dp),
-                        tint = if (isPaused) MaterialTheme.colorScheme.primary 
-                               else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                    )
-                }
-                
-                // Pause/Play button
-                FilledIconButton(
-                    onClick = { onPauseToggle(!isPaused) },
-                    modifier = Modifier.size(56.dp),
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = if (isPaused) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.secondaryContainer
-                    )
-                ) {
-                    Icon(
-                        painter = painterResource(if (isPaused) R.drawable.ic_play_arrow else R.drawable.ic_pause),
-                        contentDescription = if (isPaused) "Play" else "Pause",
-                        modifier = Modifier.size(32.dp),
-                        tint = if (isPaused) MaterialTheme.colorScheme.onPrimary
-                               else MaterialTheme.colorScheme.onSecondaryContainer
-                    )
-                }
-                
-                // Next frame button
-                IconButton(
-                    onClick = onNextFrame,
-                    enabled = isPaused
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_chevron_right),
-                        contentDescription = "Next Frame",
-                        modifier = Modifier.size(32.dp),
-                        tint = if (isPaused) MaterialTheme.colorScheme.primary 
-                               else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                    )
-                }
-            }
-            
+            QrPlaybackControls(playback)
             Spacer(modifier = Modifier.height(8.dp))
-            
-            // Frame counter
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer
-                )
-            ) {
-                Text(
-                    text = "Frame ${currentFrame + 1}/${signedQRResult.totalParts}",
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold
-                )
-            }
+            QrFrameCounter(playback, signedQRResult.totalParts)
         }
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -440,6 +400,37 @@ fun SignedPSBTDisplay(
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("Done")
+        }
+    }
+}
+
+/** The top-bar button for picking how dense the signed QR is drawn, with [selected] checked. */
+@Composable
+fun QrDensityButton(selected: QRDensity, onSelect: (QRDensity) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { expanded = true }) {
+            Icon(
+                painter = painterResource(R.drawable.ic_density),
+                contentDescription = "QR Density"
+            )
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            QRDensity.entries.forEach { density ->
+                DropdownMenuItem(
+                    text = { Text(density.displayName) },
+                    onClick = {
+                        expanded = false
+                        if (density != selected) onSelect(density)
+                    },
+                    leadingIcon = if (density == selected) {
+                        { Icon(painter = painterResource(R.drawable.ic_check), contentDescription = null) }
+                    } else null
+                )
+            }
         }
     }
 }

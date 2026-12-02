@@ -17,6 +17,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
+import androidx.navigation.NavOptionsBuilder
 import androidx.navigation.NavType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -34,9 +35,14 @@ import com.gorunjinian.metrovault.data.repository.UserPreferencesRepository
 import com.gorunjinian.metrovault.feature.auth.SetupPasswordScreen
 import com.gorunjinian.metrovault.feature.auth.UnlockScreen
 import com.gorunjinian.metrovault.feature.home.HomeScreen
+import com.gorunjinian.metrovault.feature.scan.KeyCheckScreen
+import com.gorunjinian.metrovault.feature.scan.ScanScreen
 import com.gorunjinian.metrovault.feature.settings.AboutScreen
 import com.gorunjinian.metrovault.feature.transaction.CheckAddressScreen
 import com.gorunjinian.metrovault.feature.transaction.ScanPSBTScreen
+import com.gorunjinian.metrovault.feature.transaction.TransactionQrScreen
+import com.gorunjinian.metrovault.feature.transaction.TransactionViewModel
+import com.gorunjinian.metrovault.feature.transaction.TransactionViewScreen
 import com.gorunjinian.metrovault.feature.wallet.create.CompleteMnemonicScreen
 import com.gorunjinian.metrovault.feature.wallet.create.CreateWalletScreen
 import com.gorunjinian.metrovault.feature.wallet.create.ImportWalletScreen
@@ -113,6 +119,10 @@ sealed class Screen(val route: String) {
         }
     }
     object ScanPSBT : Screen("scan_psbt")
+    /** The scanner behind the Scan buttons, opened from Home or from inside a wallet. */
+    object Scan : Screen("scan?inWallet={inWallet}") {
+        fun createRoute(inWallet: Boolean): String = "scan?inWallet=$inWallet"
+    }
     object ExportOptions : Screen("export_options")
     object CoordinatorExport : Screen("coordinator_export")
     object ExportMultiSig : Screen("export_multisig")
@@ -123,16 +133,37 @@ sealed class Screen(val route: String) {
     object SilentPaymentExport : Screen("silent_payment_export")
     object SPAddress : Screen("sp_address")
     object BIP85Derive : Screen("bip85_derive")
-    object SignMessage : Screen("sign_message?address={address}") {
-        fun createRoute(address: String? = null): String {
-            return if (address != null) {
-                "sign_message?address=${encodeNavArg(address)}"
-            } else {
-                "sign_message"
-            }
+    object SignMessage : Screen("sign_message?address={address}&verifyOnly={verifyOnly}") {
+        /** @param verifyOnly Open with no wallet, to verify signatures only */
+        fun createRoute(address: String? = null, verifyOnly: Boolean = false): String {
+            val args = listOfNotNull(
+                address?.let { "address=${encodeNavArg(it)}" },
+                "verifyOnly=true".takeIf { verifyOnly }
+            )
+            return if (args.isEmpty()) "sign_message" else "sign_message?" + args.joinToString("&")
         }
     }
     object CheckAddress : Screen("check_address")
+    /** A scanned extended public key, checked against the open single-sig wallet. */
+    object KeyCheck : Screen("key_check")
+    /** A scanned raw transaction, decoded for reading. */
+    object ViewTransaction : Screen("view_transaction?network={network}") {
+        /** @param testnet The network the user picked on Home; null to use the open wallet's */
+        fun createRoute(testnet: Boolean? = null): String = when (testnet) {
+            null -> "view_transaction"
+            true -> "view_transaction?network=testnet"
+            false -> "view_transaction?network=mainnet"
+        }
+
+        /** The network [createRoute] was given, read back from its argument. */
+        fun testnetOf(network: String?): Boolean? = when (network) {
+            "testnet" -> true
+            "mainnet" -> false
+            else -> null
+        }
+    }
+    /** [ViewTransaction]'s transaction as a QR, opened on top of it. */
+    object TransactionQR : Screen("transaction_qr")
     object CompleteMnemonic : Screen("complete_mnemonic")
     object About : Screen("about")
     object SettingsAppearance : Screen("settings_appearance")
@@ -326,8 +357,9 @@ fun AppNavigation(
             )
         }
 
-        composable(Screen.ImportWallet.route) {
+        composable(Screen.ImportWallet.route) { backStackEntry ->
             ImportWalletScreen(
+                takeScan = backStackEntry.rememberScanTaker(wallet.scanHandoff),
                 onBack = { navController.navigateUp() },
                 onWalletImported = {
                     scope.launch {
@@ -340,8 +372,9 @@ fun AppNavigation(
             )
         }
 
-        composable(Screen.ImportMultisig.route) {
+        composable(Screen.ImportMultisig.route) { backStackEntry ->
             ImportMultisigScreen(
+                takeScan = backStackEntry.rememberScanTaker(wallet.scanHandoff),
                 onBack = { navController.navigateUp() },
                 onWalletImported = { walletId ->
                     // Wallet is created unverified — go straight into the verify/register ceremony.
@@ -381,6 +414,7 @@ fun AppNavigation(
                 userPreferencesRepository = userPreferencesRepository,
                 onOpenFeature = { feature -> navController.openWalletFeature(wallet, feature) },
                 onVerifyMultisig = { walletId -> navController.navigate(Screen.VerifyMultisig.createRoute(walletId)) },
+                onScan = { navController.navigate(Screen.Scan.createRoute(inWallet = true)) },
                 onLock = { navController.navigateToUnlockAfterManualLock() },
                 onBack = {
                     if (navController.previousBackStackEntry != null) {
@@ -455,11 +489,102 @@ fun AppNavigation(
             )
         }
 
-        composable(Screen.ScanPSBT.route) {
+        composable(Screen.ScanPSBT.route) { backStackEntry ->
             ScanPSBTScreen(
-                wallet = wallet,
+                takeScan = backStackEntry.rememberScanTaker(wallet.scanHandoff),
                 onBack = { navController.navigateBackOr(Screen.Home) }
             )
+        }
+
+        composable(
+            route = Screen.Scan.route,
+            arguments = listOf(
+                navArgument("inWallet") {
+                    type = NavType.BoolType
+                    defaultValue = false
+                }
+            )
+        ) { backStackEntry ->
+            val inWallet = backStackEntry.arguments?.getBoolean("inWallet") ?: false
+            // Every screen opened from here replaces the scanner, so leaving it returns to where
+            // Scan was pressed: Home closes a wallet the scan opened, as it does any other
+            val replaceScanner: NavOptionsBuilder.() -> Unit = {
+                popUpTo(backStackEntry.destination.id) { inclusive = true }
+            }
+            ScanScreen(
+                wallet = wallet,
+                inWallet = inWallet,
+                onBack = { navController.navigateBackOr(Screen.Home) },
+                onOpen = { action, scan ->
+                    // On Home, the scan screen has opened the wallet the action needs, if any
+                    val profile = wallet.getActiveWalletProfile()
+                    val route = if (inWallet) {
+                        profile?.let { action.screenIn(it) }
+                    } else {
+                        action.screenWithoutWallet() ?: profile?.let { action.screenIn(it) }
+                    }
+                    if (route != null) navController.navigateWithScan(route, scan, wallet.scanHandoff, replaceScanner)
+                    route != null
+                },
+                onImportSeed = { stateless, scan ->
+                    val route = if (stateless) Screen.ImportStateless.route else Screen.ImportWallet.route
+                    navController.navigateWithScan(route, scan, wallet.scanHandoff, replaceScanner)
+                },
+                onShowTransaction = { testnet, scan ->
+                    navController.navigateWithScan(
+                        Screen.ViewTransaction.createRoute(testnet), scan, wallet.scanHandoff, replaceScanner
+                    )
+                },
+                onOpenWallet = { navController.navigate(Screen.WalletDetails.route, replaceScanner) }
+            )
+        }
+
+        composable(Screen.KeyCheck.route) { backStackEntry ->
+            KeyCheckScreen(
+                wallet = wallet,
+                takeScan = backStackEntry.rememberScanTaker(wallet.scanHandoff),
+                onBack = { navController.navigateBackOr(Screen.Home) }
+            )
+        }
+
+        composable(
+            route = Screen.ViewTransaction.route,
+            arguments = listOf(
+                navArgument("network") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                }
+            )
+        ) { backStackEntry ->
+            TransactionViewScreen(
+                testnet = Screen.ViewTransaction.testnetOf(backStackEntry.arguments?.getString("network")),
+                takeScan = backStackEntry.rememberScanTaker(wallet.scanHandoff),
+                onBack = { navController.navigateBackOr(Screen.Home) },
+                onShowQr = { navController.navigate(Screen.TransactionQR.route) }
+            )
+        }
+
+        composable(Screen.TransactionQR.route) { backStackEntry ->
+            // The decoded transaction, and its QR once drawn, live in the details screen's
+            // ViewModel, so the transaction never travels in a navigation argument
+            val detailsEntry = remember(backStackEntry) {
+                runCatching { navController.getBackStackEntry(Screen.ViewTransaction.route) }.getOrNull()
+            }
+            if (detailsEntry == null) {
+                LaunchedEffect(Unit) { navController.navigateBackOr(Screen.Home) }
+            } else {
+                TransactionQrScreen(
+                    viewModel = viewModel<TransactionViewModel>(detailsEntry),
+                    onBack = { navController.popBackStack() },
+                    onDone = {
+                        // Both screens go, back to where Scan was pressed
+                        if (!navController.popBackStack(Screen.ViewTransaction.route, inclusive = true)) {
+                            navController.navigate(Screen.Home.route)
+                        }
+                    }
+                )
+            }
         }
 
         composable(Screen.ExportOptions.route) {
@@ -605,19 +730,26 @@ fun AppNavigation(
                     type = NavType.StringType
                     nullable = true
                     defaultValue = null
+                },
+                navArgument("verifyOnly") {
+                    type = NavType.BoolType
+                    defaultValue = false
                 }
             )
         ) { backStackEntry ->
             val address = backStackEntry.decodedStringArg("address")
             SignMessageScreen(
                 onBack = { navController.navigateBackOr(Screen.Home) },
-                prefilledAddress = address
+                prefilledAddress = address,
+                verifyOnly = backStackEntry.arguments?.getBoolean("verifyOnly") ?: false,
+                takeScan = backStackEntry.rememberScanTaker(wallet.scanHandoff)
             )
         }
 
-        composable(Screen.CheckAddress.route) {
+        composable(Screen.CheckAddress.route) { backStackEntry ->
             CheckAddressScreen(
                 wallet = wallet,
+                takeScan = backStackEntry.rememberScanTaker(wallet.scanHandoff),
                 onBack = { navController.navigateBackOr(Screen.Home) }
             )
         }
@@ -680,8 +812,9 @@ fun AppNavigation(
             )
         }
 
-        composable(Screen.ImportStateless.route) {
+        composable(Screen.ImportStateless.route) { backStackEntry ->
             ImportStatelessScreen(
+                takeScan = backStackEntry.rememberScanTaker(wallet.scanHandoff),
                 onBack = { navController.navigateUp() },
                 onWalletCreated = {
                     // Navigate to unified WalletDetailsScreen for stateless wallets

@@ -19,6 +19,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.gorunjinian.metrovault.R
 import com.gorunjinian.metrovault.core.ui.components.ActionCard
+import com.gorunjinian.metrovault.core.ui.components.CollapsibleFab
+import com.gorunjinian.metrovault.core.ui.components.rememberFabExpanded
 import com.gorunjinian.metrovault.core.ui.components.MetroTopBar
 import com.gorunjinian.metrovault.domain.Wallet
 import com.gorunjinian.metrovault.core.storage.SecureStorage
@@ -33,7 +35,6 @@ import com.gorunjinian.metrovault.data.model.WalletMetadata
 import com.gorunjinian.metrovault.data.model.WalletProfile
 import com.gorunjinian.metrovault.data.repository.UserPreferencesRepository
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WalletDetailsScreen(
     wallet: Wallet,
@@ -41,6 +42,7 @@ fun WalletDetailsScreen(
     userPreferencesRepository: UserPreferencesRepository,
     onOpenFeature: (WalletFeature) -> Unit,
     onVerifyMultisig: (walletId: String) -> Unit,
+    onScan: () -> Unit,
     onLock: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -109,7 +111,18 @@ fun WalletDetailsScreen(
         }
     }
 
+    val scrollState = rememberScrollState()
+    val scanExpanded by rememberFabExpanded(scrollState)
+
     Scaffold(
+        floatingActionButton = {
+            CollapsibleFab(
+                icon = painterResource(R.drawable.ic_qr_code_scanner),
+                text = "Scan a QR",
+                expanded = scanExpanded,
+                onClick = onScan
+            )
+        },
         topBar = {
             MetroTopBar(
                 title = wallet.getActiveWalletName(),
@@ -210,8 +223,10 @@ fun WalletDetailsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 16.dp),
+                .verticalScroll(scrollState)
+                // The bottom clears the scan button: its 56dp, the 16dp Scaffold keeps under it,
+                // and a 16dp gap, so the last card scrolls fully above it
+                .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 88.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Multisig "not yet verified" prompt sits above the info card (call to action).
@@ -289,11 +304,11 @@ fun WalletDetailsScreen(
                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
                         )
                         
-                        // For multisig: show local cosigner derivation paths (max 2)
-                        // For single-sig: show the regular derivation path
+                        // For multisig: show the paths of the cosigners that sign here, saved or
+                        // scanned each time (max 2). For single-sig: the regular derivation path
                         val displayPath = if (isMultisig) {
                             val localCosignerPaths = activeWalletMetadata?.multisigConfig?.cosigners
-                                ?.filter { it.isLocal }
+                                ?.filter { it.isLocal || it.isExternal }
                                 ?.map { "m/${it.derivationPath}" }
                                 ?: emptyList()
                             when {
@@ -328,12 +343,18 @@ fun WalletDetailsScreen(
                     // For multisig: show calculated local key fingerprints (reflects passphrase if entered)
                     // For single-sig: show single fingerprint
                     if (isMultisig) {
-                        // Multi-sig: use calculated fingerprints (shows passphrase-derived fingerprint if entered)
-                        val displayFingerprints = if (calculatedKeyFingerprints.isNotEmpty()) {
+                        // Multi-sig: use calculated fingerprints (shows passphrase-derived fingerprint if entered),
+                        // then the cosigners whose seed is scanned to sign
+                        val savedKeyFingerprints = if (calculatedKeyFingerprints.isNotEmpty()) {
                             calculatedKeyFingerprints.map { it.calculatedFingerprint }
                         } else {
                             activeWalletMetadata?.multisigConfig?.localKeyFingerprints ?: emptyList()
                         }
+                        val externalFingerprints = activeWalletMetadata?.multisigConfig?.externalCosigners
+                            ?.map { it.fingerprint }
+                            .orEmpty()
+                        val displayFingerprints = (savedKeyFingerprints + externalFingerprints)
+                            .distinctBy { it.lowercase() }
                         val hasAnyMismatch = calculatedKeyFingerprints.any { it.isMismatch }
 
                         if (displayFingerprints.isNotEmpty()) {
@@ -423,6 +444,15 @@ fun WalletDetailsScreen(
 
             // Which cards appear is decided by WalletProfile.supports; the settings toggles
             // (BIP-85, Different Accounts) are user preferences layered on top.
+            if (supports(WalletFeature.SIGN_PSBT)) {
+                ActionCard(
+                    icon = R.drawable.ic_qr_code_scanner,
+                    title = "Sign PSBT",
+                    description = "Scan and sign a transaction",
+                    onClick = { onOpenFeature(WalletFeature.SIGN_PSBT) }
+                )
+            }
+
             if (supports(WalletFeature.VIEW_ADDRESSES)) {
                 ActionCard(
                     icon = R.drawable.ic_addresses,
@@ -430,15 +460,6 @@ fun WalletDetailsScreen(
                     description = if (isSilentPayment) "Show your silent-payment address"
                     else "Generate and view public addresses",
                     onClick = { onOpenFeature(WalletFeature.VIEW_ADDRESSES) }
-                )
-            }
-
-            if (supports(WalletFeature.SIGN_PSBT)) {
-                ActionCard(
-                    icon = R.drawable.ic_qr_code_scanner,
-                    title = "Sign PSBT",
-                    description = "Scan and sign a transaction",
-                    onClick = { onOpenFeature(WalletFeature.SIGN_PSBT) }
                 )
             }
 

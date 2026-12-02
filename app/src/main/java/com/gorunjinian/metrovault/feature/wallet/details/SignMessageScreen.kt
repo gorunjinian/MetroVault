@@ -1,9 +1,6 @@
 package com.gorunjinian.metrovault.feature.wallet.details
 
-import android.Manifest
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -17,22 +14,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.gorunjinian.metrovault.R
-import com.gorunjinian.metrovault.core.qr.QRDensity
 import com.gorunjinian.metrovault.core.ui.components.MetroTopBar
 import com.gorunjinian.metrovault.core.ui.components.SecureOutlinedTextField
 import com.gorunjinian.metrovault.core.ui.components.SegmentedToggle
 import com.gorunjinian.metrovault.core.util.SecurityUtils
-import com.gorunjinian.metrovault.feature.transaction.components.PSBTScannerView
+import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
+import com.gorunjinian.metrovault.feature.scan.components.ScannerView
+import com.gorunjinian.metrovault.feature.transaction.components.QrDensityButton
 import com.gorunjinian.metrovault.feature.transaction.components.SignedPSBTDisplay
 import com.gorunjinian.vaultovich.MessageSigning
-import com.journeyapps.barcodescanner.CompoundBarcodeView
-import kotlinx.coroutines.delay
-import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Sign/Verify Message Screen.
@@ -42,79 +34,28 @@ import kotlin.time.Duration.Companion.milliseconds
  * scanning it only fills in the request (address + message) — the user reviews and presses Sign —
  * and the signed PSBT is then presented with [SignedPSBTDisplay], the same animated multi-format
  * QR display used by the Sign PSBT flow. All flow state and protocol calls live in
- * [SignMessageViewModel]; this file is UI plus camera plumbing only.
+ * [SignMessageViewModel]; this file is UI only.
+ *
+ * @param verifyOnly Opened with no wallet (a signature scanned on Home), so it only verifies
+ * @param takeScan Returns, once, the scan another screen opened this one with; null when there is none
  */
-@OptIn(ExperimentalMaterial3Api::class)
+
 @Composable
 fun SignMessageScreen(
     viewModel: SignMessageViewModel = viewModel(),
     onBack: () -> Unit,
-    prefilledAddress: String? = null
+    prefilledAddress: String? = null,
+    verifyOnly: Boolean = false,
+    takeScan: (() -> CompletedScan?)? = null
 ) {
     val uiState by viewModel.uiState.collectAsState()
-
-    var hasCameraPermission by remember { mutableStateOf(false) }
-    var barcodeView: CompoundBarcodeView? by remember { mutableStateOf(null) }
-    var isLifecycleResumed by remember { mutableStateOf(false) }
-    var showDensityMenu by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
 
     LaunchedEffect(Unit) {
+        viewModel.setVerifyOnly(verifyOnly)
         viewModel.applyPrefilledAddress(prefilledAddress)
-    }
-
-    // Camera permission launcher
-    val permissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        hasCameraPermission = granted
-        if (granted) {
-            viewModel.startScanning()
-        }
-    }
-
-    // Camera lifecycle (mirrors ScanPSBTScreen): resume only when the view exists, the lifecycle
-    // is resumed, and the scanner is on screen.
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> isLifecycleResumed = true
-                Lifecycle.Event.ON_PAUSE -> {
-                    isLifecycleResumed = false
-                    barcodeView?.pause()
-                }
-                else -> {}
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            barcodeView?.pause()
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
-    }
-    LaunchedEffect(barcodeView, isLifecycleResumed, uiState.isScanning) {
-        if (barcodeView != null && isLifecycleResumed && uiState.isScanning) {
-            barcodeView?.resume()
-        }
-    }
-    LaunchedEffect(uiState.isScanning) {
-        if (!uiState.isScanning) {
-            barcodeView?.pause()
-            barcodeView = null
-        }
-    }
-
-    /** Advance the animated signed-PSBT QR while it's visible. */
-    LaunchedEffect(uiState.signedQRResult, uiState.isQRPaused, uiState.showSignedPsbtDisplay) {
-        val result = uiState.signedQRResult ?: return@LaunchedEffect
-        if (uiState.showSignedPsbtDisplay && result.isAnimated && result.frames.size > 1 && !uiState.isQRPaused) {
-            while (true) {
-                delay(result.recommendedFrameDelayMs.milliseconds)
-                viewModel.advanceDisplayFrame()
-            }
-        }
+        takeScan?.invoke()?.let { viewModel.onScanHandedOver(it) }
     }
 
     // Back gesture: close the scanner or the signed-PSBT display before leaving the screen
@@ -126,11 +67,13 @@ fun SignMessageScreen(
         topBar = {
             MetroTopBar(
                 title = if (uiState.isScanning) {
-                    if (uiState.scanTarget == SignMessageViewModel.ScanTarget.ADDRESS) {
+                    if (uiState.scanTarget == MessageScanTarget.ADDRESS) {
                         "Scan Address QR"
                     } else {
                         "Scan Message QR"
                     }
+                } else if (verifyOnly) {
+                    "Verify Message"
                 } else {
                     "Sign/Verify Message"
                 },
@@ -144,36 +87,7 @@ fun SignMessageScreen(
                 actions = {
                     // QR density control, only while the signed message PSBT is displayed
                     if (uiState.showSignedPsbtDisplay && uiState.signedQRResult != null) {
-                        Box {
-                            IconButton(onClick = { showDensityMenu = true }) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_density),
-                                    contentDescription = "QR Density"
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = showDensityMenu,
-                                onDismissRequest = { showDensityMenu = false }
-                            ) {
-                                QRDensity.entries.forEach { density ->
-                                    DropdownMenuItem(
-                                        text = { Text(density.displayName) },
-                                        onClick = {
-                                            viewModel.setDensity(density)
-                                            showDensityMenu = false
-                                        },
-                                        leadingIcon = if (uiState.selectedDensity == density) {
-                                            {
-                                                Icon(
-                                                    painter = painterResource(R.drawable.ic_check),
-                                                    contentDescription = null
-                                                )
-                                            }
-                                        } else null
-                                    )
-                                }
-                            }
-                        }
+                        QrDensityButton(selected = uiState.selectedDensity, onSelect = viewModel::setDensity)
                     }
                 }
             )
@@ -189,28 +103,15 @@ fun SignMessageScreen(
 
         when {
             uiState.isScanning -> {
-                // The exact Scan PSBT viewfinder (frame flash + animated-QR progress card), with
-                // plain payloads (addresses, messages) delivered as a single-shot scan.
-                PSBTScannerView(
-                    hasCameraPermission = hasCameraPermission,
-                    animatedScanner = viewModel.animatedScanner,
-                    scanProgress = uiState.scanProgress,
-                    isAnimatedScan = uiState.isAnimatedScan,
-                    errorMessage = "",
-                    onRequestPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) },
-                    onScanProgress = { progress, animated ->
-                        viewModel.onScanProgress(progress, animated)
+                ScannerView(
+                    onScan = { scan ->
+                        // Whatever it was, the form takes over: filled in, or showing why not.
+                        viewModel.onScan(scan)
+                        true
                     },
-                    onScanComplete = { psbt, _ ->
-                        viewModel.onScanComplete(psbt)
-                    },
-                    onBarcodeViewCreated = { barcodeView = it },
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(padding),
-                    onPlainScan = { result ->
-                        viewModel.onPlainScan(result)
-                    }
+                        .padding(padding)
                 )
             }
 
@@ -223,20 +124,12 @@ fun SignMessageScreen(
                 ) {
                     SignedPSBTDisplay(
                         signedQRResult = uiState.signedQRResult!!,
-                        currentFrame = uiState.currentDisplayFrame,
                         selectedFormat = uiState.selectedOutputFormat,
-                        isPaused = uiState.isQRPaused,
                         isLoading = uiState.isRegeneratingQR,
                         title = "Message Signed",
                         scanAnotherLabel = "Scan Another Message PSBT",
-                        onPauseToggle = { viewModel.setQRPaused(it) },
-                        onPreviousFrame = { viewModel.previousDisplayFrame() },
-                        onNextFrame = { viewModel.advanceDisplayFrame() },
                         onFormatChange = { viewModel.setOutputFormat(it) },
-                        onScanAnother = {
-                            viewModel.prepareScanAnother()
-                            permissionLauncher.launch(Manifest.permission.CAMERA)
-                        },
+                        onScanAnother = { viewModel.scanAnother() },
                         onDone = { viewModel.setShowSignedPsbtDisplay(false) }
                     )
                 }
@@ -258,7 +151,10 @@ fun SignMessageScreen(
                         )
                     ) {
                         Text(
-                            text = if (uiState.isSilentPayment) {
+                            text = if (verifyOnly) {
+                                "Verify a signature with the address, the message exactly as it was " +
+                                "signed, and the signature."
+                            } else if (uiState.isSilentPayment) {
                                 "Verify signatures, or sign messages for your silent payment addresses by " +
                                 "scanning the message-signing QR from the watching wallet."
                             } else {
@@ -321,10 +217,7 @@ fun SignMessageScreen(
                         enabled = !uiState.isProcessing,
                         trailingIcon = {
                             IconButton(
-                                onClick = {
-                                    viewModel.prepareScan(SignMessageViewModel.ScanTarget.ADDRESS)
-                                    permissionLauncher.launch(Manifest.permission.CAMERA)
-                                },
+                                onClick = { viewModel.startScanning(MessageScanTarget.ADDRESS) },
                                 enabled = !uiState.isProcessing
                             ) {
                                 Icon(
@@ -380,16 +273,14 @@ fun SignMessageScreen(
                     )
 
                     IconTextButton(
-                        text = "Sign by QR",
+                        text = if (verifyOnly) "Scan Message QR" else "Sign by QR",
                         iconRes = R.drawable.ic_qr_code_scanner,
                         enabled = !uiState.isProcessing,
-                        onClick = {
-                            viewModel.prepareScan(SignMessageViewModel.ScanTarget.MESSAGE)
-                            permissionLauncher.launch(Manifest.permission.CAMERA)
-                        }
+                        onClick = { viewModel.startScanning(MessageScanTarget.MESSAGE) }
                     )
 
-                    if (uiState.signatureInput.isNotBlank()) {
+                    // Re-showing a signature that came from elsewhere serves no one
+                    if (!verifyOnly && uiState.signatureInput.isNotBlank()) {
                         IconTextButton(
                             text = "Show Signature QR",
                             iconRes = R.drawable.ic_qr_code_2,
@@ -409,31 +300,11 @@ fun SignMessageScreen(
                     }
 
                     if (uiState.errorMessage.isNotEmpty()) {
-                        Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.errorContainer
-                            )
-                        ) {
-                            Text(
-                                text = uiState.errorMessage,
-                                modifier = Modifier.padding(16.dp),
-                                color = MaterialTheme.colorScheme.onErrorContainer
-                            )
-                        }
+                        ResultCard(message = uiState.errorMessage, isSuccess = false)
                     }
 
                     if (uiState.successMessage.isNotEmpty()) {
-                        Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer
-                            )
-                        ) {
-                            Text(
-                                text = uiState.successMessage,
-                                modifier = Modifier.padding(16.dp),
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        }
+                        ResultCard(message = uiState.successMessage, isSuccess = true)
                     }
 
                     Spacer(modifier = Modifier.weight(1f))
@@ -442,7 +313,7 @@ fun SignMessageScreen(
                     Button(
                         onClick = { viewModel.signOrVerify() },
                         modifier = Modifier.fillMaxWidth(),
-                        enabled = (uiState.canSign || uiState.canVerify) && !uiState.isProcessing
+                        enabled = (uiState.canVerify || (uiState.canSign && !verifyOnly)) && !uiState.isProcessing
                     ) {
                         if (uiState.isProcessing) {
                             CircularProgressIndicator(
@@ -450,7 +321,7 @@ fun SignMessageScreen(
                                 color = MaterialTheme.colorScheme.onPrimary
                             )
                         } else {
-                            Text(if (uiState.canVerify) "Verify" else "Sign")
+                            Text(if (uiState.canVerify || verifyOnly) "Verify" else "Sign")
                         }
                     }
 
@@ -492,6 +363,38 @@ private fun IconTextButton(
         )
         Spacer(modifier = Modifier.width(8.dp))
         Text(text)
+    }
+}
+
+/**
+ * How signing or verifying went, styled like Check Address's result: a check mark for a
+ * signature made or found valid, a cross for anything that failed.
+ */
+@Composable
+private fun ResultCard(message: String, isSuccess: Boolean) {
+    val containerColor = if (isSuccess) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.errorContainer
+    val contentColor = if (isSuccess) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = containerColor)
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                painter = painterResource(if (isSuccess) R.drawable.ic_check_circle else R.drawable.ic_cancel),
+                contentDescription = null,
+                modifier = Modifier.size(32.dp),
+                tint = contentColor
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.titleMedium,
+                color = contentColor
+            )
+        }
     }
 }
 

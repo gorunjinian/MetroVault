@@ -67,7 +67,7 @@ fun TransactionConfirmation(
             val noticeMaxHeight = maxHeight * 0.45f
             val noticeModifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 16.dp)
             when {
-                // Unverified multisig wallet (the authoritative check is in Wallet.signPsbt)
+                // Unverified multisig wallet or forged change output (Wallet.signPsbt checks again)
                 blocked != null -> SigningNoticeCard(text = blocked, maxHeight = noticeMaxHeight, modifier = noticeModifier)
                 error != null -> SigningNoticeCard(
                     text = error,
@@ -801,7 +801,7 @@ private fun ClaimMismatchNote() {
 
 /** A small rounded badge (e.g. CHANGE / RECEIVE) shown beside an output address. */
 @Composable
-private fun OutputBadge(text: String, textColor: Color, background: Color) {
+internal fun OutputBadge(text: String, textColor: Color, background: Color) {
     Spacer(modifier = Modifier.width(8.dp))
     Text(
         text = text,

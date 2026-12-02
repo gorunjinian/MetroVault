@@ -14,6 +14,7 @@ import com.gorunjinian.metrovault.data.model.WalletMetadata
 import com.gorunjinian.metrovault.data.model.WalletKind
 import com.gorunjinian.metrovault.data.model.WalletProfile
 import com.gorunjinian.metrovault.data.model.MultisigConfig
+import com.gorunjinian.metrovault.data.model.CosignerInfo
 import com.gorunjinian.metrovault.data.model.DerivationPaths
 import com.gorunjinian.metrovault.data.model.WalletState
 import com.gorunjinian.metrovault.data.model.CoordinatorExportError
@@ -28,11 +29,20 @@ import com.gorunjinian.metrovault.domain.service.bitcoin.BitcoinService
 import com.gorunjinian.metrovault.domain.service.bitcoin.KeyEncodingService
 import com.gorunjinian.metrovault.domain.service.bitcoin.CoordinatorExportService
 import com.gorunjinian.metrovault.domain.service.multisig.BSMS
+import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeed
 import com.gorunjinian.metrovault.domain.service.multisig.MultisigAddressService
 import com.gorunjinian.metrovault.domain.service.multisig.MultisigChangeValidator
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtOutputClassifier
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtService
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtUtils
+import com.gorunjinian.metrovault.domain.service.scan.ExtendedKeyChecker
+import com.gorunjinian.metrovault.domain.service.scan.KeyCheck
+import com.gorunjinian.metrovault.domain.service.scan.KeyCheckWallet
+import com.gorunjinian.metrovault.domain.service.scan.ScanHandoff
+import com.gorunjinian.metrovault.domain.service.scan.ScanWallet
+import com.gorunjinian.metrovault.domain.service.scan.ScannedExtendedKey
+import com.gorunjinian.metrovault.domain.service.bitcoin.TransactionDecoder
+import com.gorunjinian.metrovault.domain.service.bitcoin.TransactionDetails
 import com.gorunjinian.metrovault.domain.service.silentpayments.SilentPaymentDisplayContext
 import com.gorunjinian.metrovault.domain.service.silentpayments.SilentPaymentWalletService
 import com.gorunjinian.metrovault.domain.service.bitcoin.WalletSigningService
@@ -73,7 +83,7 @@ import java.util.concurrent.ConcurrentHashMap
  * because this instance is passed as a parameter.
  */
 @Stable
-class   Wallet(context: Context) {
+class   Wallet(context: Context) : WalletPassphrases {
 
     private val secureStorage = SecureStorage(context)
     private val bitcoinService = BitcoinService()
@@ -110,6 +120,9 @@ class   Wallet(context: Context) {
         secureStorage, bitcoinService, silentPaymentManager, passphraseManager, sessionKeyManager,
         walletRepository, walletList
     )
+
+    /** A scan on its way to the screen that will use it; dropped on lock and on returning Home. */
+    val scanHandoff = ScanHandoff()
 
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
@@ -155,10 +168,11 @@ class   Wallet(context: Context) {
 
     /**
      * Emergency wipe - clears all sensitive data immediately.
-     * Also wipes any active stateless wallet.
+     * Also wipes any active stateless wallet and any scan not yet handed over.
      */
     fun emergencyWipe() {
         wipeStatelessWallet()
+        scanHandoff.clear()
         sessionManager.emergencyWipe { clearSession() }
     }
 
@@ -485,6 +499,7 @@ class   Wallet(context: Context) {
      */
     fun unloadAllWalletKeys() {
         statelessWalletManager.wipe()
+        scanHandoff.clear()
         walletRepository.unloadAllWalletKeys()
         activeWalletId = null
     }
@@ -496,6 +511,7 @@ class   Wallet(context: Context) {
      */
     fun unloadAllWallets() {
         statelessWalletManager.wipe()
+        scanHandoff.clear()
         walletRepository.unloadAllWallets()
         activeWalletId = null
     }
@@ -602,8 +618,15 @@ class   Wallet(context: Context) {
      *   signer then refuses with [InputSigningRefusal.MissingPreviousTransaction] and withholds
      *   every signature until the user waives the check knowingly. Single-input transactions never
      *   need it. See `PsbtSigner.signParsedPsbt` for the reasoning.
+     * @param cosignerSeed For a multisig wallet with [getCosignersToScan], the seed the user just
+     *   scanned for one of them. Nothing is signed unless it proves to be one; the failure is then
+     *   [WalletSigningService.SigningError.SEED_NOT_A_COSIGNER] or `SEED_KEY_MISMATCH`.
      */
-    fun signPsbt(psbtString: String, trustWitnessUtxo: Boolean = false): PsbtSigningResult {
+    fun signPsbt(
+        psbtString: String,
+        trustWitnessUtxo: Boolean = false,
+        cosignerSeed: CosignerSeed? = null
+    ): PsbtSigningResult {
         // Check for stateless wallet first (no activeWalletId needed)
         val statelessState = statelessWalletManager.get()
         if (statelessState != null) {
@@ -630,27 +653,8 @@ class   Wallet(context: Context) {
                 "No wallet is currently active. Please open a wallet first."
             )
 
-        // Multisig signing gates (security boundary — runs before any signature is produced):
-        // 1) the wallet must be explicitly verified/registered, and
-        // 2) no output may deceptively claim to be our change while pointing elsewhere.
-        if (activeMetadata.isMultisig) {
-            if (!isMultisigRegistered(activeMetadata)) {
-                return PsbtSigningResult.Failure(
-                    WalletSigningService.SigningError.WALLET_NOT_VERIFIED,
-                    "Verify & register this multisig wallet before signing."
-                )
-            }
-            activeMetadata.multisigConfig?.let { config ->
-                val validation = multisigChangeValidator.validate(psbtString, config)
-                if (validation is MultisigChangeValidator.Result.Mismatch) {
-                    return PsbtSigningResult.Failure(
-                        WalletSigningService.SigningError.CHANGE_OUTPUT_MISMATCH,
-                        "Output #${validation.outputIndex} claims to be your change but does not match this " +
-                            "wallet's registered descriptor. Signing refused."
-                    )
-                }
-            }
-        }
+        // The authoritative run of the multisig gates; the review ran them already
+        multisigGateFailure(activeMetadata, psbtString)?.let { return it }
 
         val result = if (activeMetadata.isMultisig) {
             // Multisig: delegate to signing service
@@ -661,6 +665,7 @@ class   Wallet(context: Context) {
                 walletStates.toMap(),
                 getSessionKeySeed = { keyId -> passphraseManager.getSessionKeySeed(keyId) },
                 trustWitnessUtxo = trustWitnessUtxo,
+                cosignerSeed = cosignerSeed,
             )
         } else {
             // Single-sig: delegate to signing service
@@ -685,6 +690,43 @@ class   Wallet(context: Context) {
             is WalletSigningService.SigningResult.Failure ->
                 PsbtSigningResult.Failure(result.error, result.message, result.refusals)
         }
+    }
+
+    /**
+     * The multisig signing gates, a security boundary run before any signature is produced: the
+     * wallet must be explicitly verified/registered, and no output may deceptively claim to be
+     * its change while pointing elsewhere. Null when [metadata] may sign [psbtString], and for any
+     * wallet that isn't multisig.
+     */
+    private fun multisigGateFailure(metadata: WalletMetadata, psbtString: String): PsbtSigningResult.Failure? {
+        if (!metadata.isMultisig) return null
+        if (!isMultisigRegistered(metadata)) {
+            return PsbtSigningResult.Failure(
+                WalletSigningService.SigningError.WALLET_NOT_VERIFIED,
+                "This multisig wallet isn't verified yet. Register it from Wallet Details before signing."
+            )
+        }
+        val config = metadata.multisigConfig ?: return null
+        val validation = multisigChangeValidator.validate(psbtString, config)
+        if (validation is MultisigChangeValidator.Result.Mismatch) {
+            return PsbtSigningResult.Failure(
+                WalletSigningService.SigningError.CHANGE_OUTPUT_MISMATCH,
+                "Output #${validation.outputIndex} claims to be your change but does not match this " +
+                    "wallet's registered descriptor. Signing refused."
+            )
+        }
+        return null
+    }
+
+    /**
+     * Why the open wallet can't sign [psbtString], for the review to show before Sign is pressed;
+     * null when nothing blocks it. These are the gates [signPsbt] applies again, run early so a
+     * refused transaction never asks for a cosigner seed held off the phone.
+     */
+    fun signingBlockedReason(psbtString: String): String? {
+        if (statelessWalletManager.get() != null) return null
+        val metadata = activeWalletId?.let { secureStorage.loadWalletMetadata(it, isDecoyMode) } ?: return null
+        return multisigGateFailure(metadata, psbtString)?.message
     }
 
     fun getPsbtDetails(psbtString: String): PsbtDetails? {
@@ -856,6 +898,93 @@ class   Wallet(context: Context) {
             )
         }.getOrNull() ?: return null
         return { index -> psbt.verifyOutput(index, account) }
+    }
+
+    // ==================== Scanned Keys and Transactions ====================
+
+    /**
+     * The open wallet as the scan router sees it (the router's `ScanContext.activeWallet`), or null
+     * when none is open. Its fingerprints and silent payment keys are the loaded ones, not the
+     * stored ones: a session passphrase gives the wallet, or a multisig's local key, another seed,
+     * and a PSBT made for the passphrase wallet names that seed's fingerprint.
+     */
+    suspend fun getActiveScanWallet(): ScanWallet? = withContext(Dispatchers.Default) {
+        val profile = getActiveWalletProfile() ?: return@withContext null
+        // A stateless wallet has no stored record; a stored one's fills in whatever isn't loaded
+        val stored = if (profile.isStateless) null else activeWalletId
+            ?.let { secureStorage.loadWalletMetadata(it, isDecoyMode) }
+            ?.let { ScanWallet.of(it) }
+        val loadedFingerprints = when (profile.kind) {
+            // Saved keys as loaded, and the cosigners whose seed is scanned to sign
+            WalletKind.MULTISIG -> stored?.id
+                ?.let { id ->
+                    getCalculatedKeyFingerprints(id).map { it.calculatedFingerprint } +
+                        getCosignersToScan().map { it.fingerprint }
+                }
+                .orEmpty()
+            else -> listOfNotNull(getActiveWalletState()?.fingerprint)
+        }.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        val silentPaymentKeys = if (profile.kind == WalletKind.SILENT_PAYMENT) getActiveSilentPaymentKeys() else null
+        ScanWallet(
+            id = stored?.id,
+            profile = profile,
+            isTestnet = isActiveWalletTestnet(),
+            fingerprints = loadedFingerprints.ifEmpty { stored?.fingerprints.orEmpty() },
+            silentPaymentScanPubKey = silentPaymentKeys?.scanPublicKey?.toHex()
+                ?: stored?.silentPaymentScanPubKey.orEmpty(),
+            silentPaymentSpendPubKey = silentPaymentKeys?.spendPublicKey?.toHex()
+                ?: stored?.silentPaymentSpendPubKey.orEmpty()
+        )
+    }
+
+    /**
+     * Checks scanned extended public keys against the open wallet's seed; see [ExtendedKeyChecker].
+     * Null unless a single-sig wallet is open with its master key, the only kind the scan router
+     * sends keys to.
+     */
+    fun checkExtendedKeys(keys: List<ScannedExtendedKey>): List<KeyCheck>? {
+        if (getActiveWalletProfile()?.kind != WalletKind.SINGLE_SIG) return null
+        val state = statelessWalletManager.get() ?: getActiveWalletState() ?: return null
+        val master = state.getMasterPrivateKey() ?: return null
+        return runCatching {
+            val wallet = KeyCheckWallet(
+                master = master,
+                accountPath = KeyPath(state.derivationPath),
+                scriptType = getScriptType(state.derivationPath),
+                isTestnet = DerivationPaths.isTestnet(state.derivationPath)
+            )
+            ExtendedKeyChecker.check(keys, wallet)
+        }.getOrNull()
+    }
+
+    /**
+     * Decodes a scanned raw transaction on the open wallet's network, marking the outputs that pay
+     * it; see [TransactionDecoder]. Finding them derives up to the gap limit, so call this off the
+     * main thread. For a scan from Home, with no wallet open, call [TransactionDecoder.decode] with
+     * the network the user picks instead.
+     */
+    fun getTransactionDetails(hex: String): TransactionDetails? =
+        TransactionDecoder.decode(hex, BitcoinUtils.getChainHash(isActiveWalletTestnet()), ::findWalletAddresses)
+
+    /**
+     * Which of [addresses] the open wallet owns, resolved in the same order as
+     * [checkAddressBelongsToWallet]. A single-sig wallet scans its branches once for all of them.
+     */
+    private fun findWalletAddresses(addresses: Set<String>): Map<String, AddressCheckResult> {
+        if (isActiveSilentPayment()) return emptyMap()
+        if (isActiveMultisig()) {
+            return addresses.mapNotNull { address ->
+                checkAddressBelongsToWallet(address)?.takeIf { it.belongs }?.let { address to it }
+            }.toMap()
+        }
+        val state = statelessWalletManager.get() ?: getActiveWalletState() ?: return emptyMap()
+        val accountPublicKey = state.getAccountPublicKey() ?: return emptyMap()
+        return bitcoinService.findAddresses(
+            addresses,
+            accountPublicKey,
+            getScriptType(state.derivationPath),
+            DerivationPaths.isTestnet(state.derivationPath)
+        )
     }
 
     // ==================== Wallet Info ====================
@@ -1121,6 +1250,23 @@ class   Wallet(context: Context) {
     /** True if the active wallet is a multisig wallet. */
     fun isActiveMultisig(): Boolean = getActiveWalletProfile()?.kind == WalletKind.MULTISIG
 
+    /**
+     * The cosigners of the open multisig wallet whose seed the user scans to sign
+     * ([MultisigConfig.externalCosigners]); empty for any other wallet, or none open.
+     */
+    fun getCosignersToScan(): List<CosignerInfo> {
+        if (statelessWalletManager.get() != null) return emptyList()
+        val metadata = activeWalletId?.let { secureStorage.loadWalletMetadata(it, isDecoyMode) } ?: return emptyList()
+        return metadata.multisigConfig?.takeIf { metadata.isMultisig }?.externalCosigners.orEmpty()
+    }
+
+    /** Whether the open multisig wallet has saved keys, which sign without scanning anything. */
+    fun activeMultisigHasSavedKeys(): Boolean {
+        if (statelessWalletManager.get() != null) return false
+        val metadata = activeWalletId?.let { secureStorage.loadWalletMetadata(it, isDecoyMode) } ?: return false
+        return metadata.isMultisig && metadata.keyIds.isNotEmpty()
+    }
+
     /** True if the BIP-352 scan-key export can be offered for the active wallet (single-sig with seed). */
     fun canExportSilentPaymentForActiveWallet(): Boolean {
         val state = getActiveWalletState()
@@ -1190,7 +1336,7 @@ class   Wallet(context: Context) {
      * Checks if a single-sig wallet needs passphrase re-entry: there is no session seed, and
      * either hasPassphrase=true or the stored seed lacks the passphrase.
      */
-    fun needsPassphraseInput(walletId: String): Boolean =
+    override fun needsPassphraseInput(walletId: String): Boolean =
         passphraseManager.needsPassphraseInput(walletId, isDecoyMode)
 
     /**
@@ -1199,7 +1345,7 @@ class   Wallet(context: Context) {
      * shortcut. A wallet already in memory still holds keys from its previous seed, so it is
      * unloaded and the next [openWallet] derives from the new one.
      */
-    suspend fun setSessionPassphrase(walletId: String, passphrase: String) {
+    override suspend fun setSessionPassphrase(walletId: String, passphrase: String) {
         passphraseManager.setWalletPassphrase(walletId, passphrase, isDecoyMode)
         unloadWallet(walletId)
     }
@@ -1208,13 +1354,13 @@ class   Wallet(context: Context) {
      * Calculates master fingerprint from mnemonic and passphrase.
      * Used for real-time fingerprint preview in passphrase dialogs.
      */
-    fun calculateFingerprint(mnemonic: List<String>, passphrase: String): String? =
+    override fun calculateFingerprint(mnemonic: List<String>, passphrase: String): String? =
         passphraseManager.calculateFingerprint(mnemonic, passphrase)
 
     /**
      * Gets the mnemonic for a wallet by ID (for passphrase re-entry dialog).
      */
-    suspend fun getMnemonicForWallet(walletId: String): List<String>? =
+    override suspend fun getMnemonicForWallet(walletId: String): List<String>? =
         passphraseManager.getMnemonicForWallet(walletId, isDecoyMode)
 
     // ==================== Multi-sig Passphrase Support (delegated to PassphraseManager) ====================
@@ -1222,13 +1368,13 @@ class   Wallet(context: Context) {
     /**
      * Gets the list of keys needing passphrase input for a multi-sig wallet.
      */
-    suspend fun getKeysNeedingPassphrase(walletId: String): List<PassphraseManager.KeyPassphraseInfo> =
+    override suspend fun getKeysNeedingPassphrase(walletId: String): List<PassphraseManager.KeyPassphraseInfo> =
         passphraseManager.getKeysNeedingPassphrase(walletId, isDecoyMode)
 
     /**
      * Sets the session seed for a WalletKey from entered passphrase.
      */
-    suspend fun setSessionKeyPassphrase(keyId: String, passphrase: String) =
+    override suspend fun setSessionKeyPassphrase(keyId: String, passphrase: String) =
         passphraseManager.setKeyPassphrase(keyId, passphrase, isDecoyMode)
 
     /**
