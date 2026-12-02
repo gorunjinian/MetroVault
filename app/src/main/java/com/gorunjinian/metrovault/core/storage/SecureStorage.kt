@@ -11,6 +11,7 @@ import androidx.security.crypto.MasterKey
 import java.security.MessageDigest
 import java.security.SecureRandom
 import androidx.core.content.edit
+import com.gorunjinian.metrovault.BuildConfig
 import com.gorunjinian.metrovault.core.crypto.BiometricPasswordManager
 import com.gorunjinian.metrovault.core.crypto.KeyDerivation
 import com.gorunjinian.metrovault.core.crypto.LoginAttemptManager
@@ -22,6 +23,8 @@ import com.gorunjinian.metrovault.data.model.WalletSecrets
 import com.gorunjinian.metrovault.data.repository.UserPreferencesRepository
 import org.json.JSONArray
 import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Secure password record with per-user salt.
@@ -167,6 +170,14 @@ class SecureStorage(private val context: Context) {
         // Storage prefixes for blobs encrypted with the session key
         private const val PREFIX_WALLET_KEY = "wallet_key_"
         private const val PREFIX_WALLET_SECRETS = "wallet_secrets_"
+
+        // Padding runs one pass at a time across every SecureStorage instance,
+        // and never while a wipe is in progress (see padVaultFiles)
+        private val PADDING_LOCK = Any()
+        private val paddingExecutor = Executors.newSingleThreadExecutor { task ->
+            Thread(task, "vault-padding").apply { isDaemon = true }
+        }
+        private val paddingQueued = AtomicBoolean(false)
     }
 
     private val masterKey by lazy {
@@ -195,15 +206,25 @@ class SecureStorage(private val context: Context) {
         )
     }
 
+    // The encrypted files with their padding fillers hidden, re-padded after
+    // every write (see padVaultFiles)
+    private val paddedMainPrefs: SharedPreferences by lazy {
+        PaddedPreferences(persistentMainPrefs, ::schedulePadding)
+    }
+
+    private val paddedDecoyPrefs: SharedPreferences by lazy {
+        PaddedPreferences(persistentDecoyPrefs, ::schedulePadding)
+    }
+
     // Every vault read and write goes through these. During a duress session
     // they resolve to RAM-only stores so the fake session never touches disk;
-    // otherwise to the encrypted files. Only the wipe and the startup safety
-    // net address the persistent files directly.
+    // otherwise to the encrypted files. Only the wipe, the startup safety net
+    // and padding address the persistent files directly.
     private val mainPrefs: SharedPreferences
-        get() = if (DuressSession.isActive) DuressSession.mainPrefs else persistentMainPrefs
+        get() = if (DuressSession.isActive) DuressSession.mainPrefs else paddedMainPrefs
 
     private val decoyPrefs: SharedPreferences
-        get() = if (DuressSession.isActive) DuressSession.decoyPrefs else persistentDecoyPrefs
+        get() = if (DuressSession.isActive) DuressSession.decoyPrefs else paddedDecoyPrefs
 
     // ============================================================================
     // PASSWORD MANAGEMENT
@@ -223,8 +244,7 @@ class SecureStorage(private val context: Context) {
      * Sets the main password. Called on first launch.
      */
     fun setMainPassword(password: String): Boolean {
-        if (hasMainPassword()) return false
-        return try {
+        return !hasMainPassword() && try {
             val (record, masterKey) = createPasswordRecord(password)
             masterKey.fill(0)
             mainPrefs.edit { putString(KEY_PASSWORD_HASH, record.toStorageString()) }
@@ -244,7 +264,8 @@ class SecureStorage(private val context: Context) {
     fun setDecoyPassword(password: String): Pair<Boolean, String?> {
         if (hasDecoyPassword()) return false to "A decoy password is already set"
 
-        if (verifyMainPassword(password) || verifyDuressPassword(password)) {
+        val match = matchPasswordRecords(password)
+        if (match.main || match.duress) {
             AppLog.w(TAG) { "Password cannot match existing password" }
             return false to PASSWORD_UNAVAILABLE
         }
@@ -291,7 +312,7 @@ class SecureStorage(private val context: Context) {
     }
 
     /**
-     * Removes the duress password. Entering it afterwards is just a wrong password.
+     * Removes the duress password. Entering it afterward is just a wrong password.
      */
     fun removeDuressPassword(): Boolean {
         return try {
@@ -310,60 +331,50 @@ class SecureStorage(private val context: Context) {
 
     fun hasDuressPassword(): Boolean = mainPrefs.contains(KEY_DURESS_PASSWORD_HASH)
 
-    /**
-     * Verifies [password] against the stored record at [key], honoring the
-     * record's stored iteration count and format version.
-     *
-     * On success returns the PBKDF2 master key (caller MUST wipe it) and
-     * silently upgrades legacy records — which stored the raw master key on
-     * disk — to the one-way verifier format. Returns null on mismatch.
-     */
-    private fun verifyStoredPassword(
-        prefs: SharedPreferences,
-        key: String,
-        password: String
-    ): ByteArray? {
-        val stored = try {
-            PasswordHash.fromStorageString(prefs.getString(key, null) ?: return null)
+    /** The password record at [key], or null when there is none or it doesn't parse. */
+    private fun readPasswordRecord(prefs: SharedPreferences, key: String): PasswordHash? {
+        val stored = prefs.getString(key, null) ?: return null
+        return try {
+            PasswordHash.fromStorageString(stored)
         } catch (e: Exception) {
             AppLog.e(TAG) { "Invalid stored password record: ${e.message}" }
-            return null
+            null
         }
+    }
 
-        val masterKey = KeyDerivation.pbkdf2(password, stored.salt, stored.iterations)
-        val matches = if (stored.version >= PasswordHash.VERSION_VERIFIER) {
-            MessageDigest.isEqual(KeyDerivation.deriveVerifier(masterKey), stored.hash)
-        } else {
-            MessageDigest.isEqual(masterKey, stored.hash)
-        }
-
-        if (!matches) {
-            masterKey.fill(0)
-            return null
-        }
-
-        if (stored.version < PasswordHash.VERSION_VERIFIER) {
-            // Upgrade in place: stop persisting raw master-key material on disk.
-            // The master key (and thus the wallet encryption key) is unchanged,
-            // so no data re-encryption is needed.
-            val upgraded = PasswordHash(
-                KeyDerivation.deriveVerifier(masterKey), stored.salt, stored.iterations
-            )
-            prefs.edit { putString(key, upgraded.toStorageString()) }
-            AppLog.d(TAG) { "Upgraded password record to verifier format" }
-        }
-
-        return masterKey
+    /**
+     * Rewrites a matched legacy record, which stored the raw master key, in the
+     * one-way verifier format. The master key (and thus the wallet encryption
+     * key) is unchanged, so no data re-encryption is needed.
+     */
+    private fun upgradeLegacyRecord(
+        prefs: SharedPreferences,
+        key: String,
+        stored: PasswordHash,
+        masterKey: ByteArray
+    ) {
+        if (stored.version >= PasswordHash.VERSION_VERIFIER) return
+        val upgraded = PasswordHash(
+            KeyDerivation.deriveVerifier(masterKey), stored.salt, stored.iterations
+        )
+        prefs.edit { putString(key, upgraded.toStorageString()) }
+        AppLog.d(TAG) { "Upgraded password record to verifier format" }
     }
 
     /**
      * Verifies password with rate limiting.
      * On success, initializes the session key for subsequent operations.
      *
-     * The duress password is recognised only here — the unlock path — and is
+     * The duress password is recognized only here — the unlock path — and is
      * reported via [PasswordVerification.isDuress] rather than acted on, so
      * the caller controls the wipe. It is checked even while rate-limit locked
      * out: a user under coercion must always be able to trigger it.
+     *
+     * Every attempt, locked out or not, does the same work against all three
+     * records ([UnlockRecordCheck]), so how long an answer takes doesn't show
+     * which records exist or which one matched. Precedence is unchanged:
+     * main, then decoy, then duress (they never collide anyway), and while
+     * locked out only the duress password is acted on.
      *
      * @param recordFailure false for machine-originated attempts (e.g. a
      *   biometric-stored password) so they don't count toward lockout/wipe
@@ -375,38 +386,51 @@ class SecureStorage(private val context: Context) {
         recordFailure: Boolean = true,
         allowDuress: Boolean = true
     ): PasswordVerification {
-        // Check rate limiting first
-        if (loginAttemptManager.isLockedOut()) {
-            if (allowDuress && verifyDuressPassword(password)) {
-                return PasswordVerification(success = false, isDuress = true)
+        val lockedOut = loginAttemptManager.isLockedOut()
+        val mainRecord = readPasswordRecord(mainPrefs, KEY_PASSWORD_HASH)
+        val decoyRecord = readPasswordRecord(decoyPrefs, KEY_DECOY_PASSWORD_HASH)
+        val matches = UnlockRecordCheck.check(
+            password,
+            main = mainRecord,
+            decoy = decoyRecord,
+            duress = readPasswordRecord(mainPrefs, KEY_DURESS_PASSWORD_HASH),
+            iterations = PBKDF2_ITERATIONS
+        )
+        try {
+            if (lockedOut) {
+                if (allowDuress && matches.duress != null) {
+                    return PasswordVerification(success = false, isDuress = true)
+                }
+                val remaining = loginAttemptManager.getRemainingLockoutTime()
+                return PasswordVerification(
+                    success = false,
+                    errorMessage = "Too many failed attempts. Try again in ${loginAttemptManager.formatRemainingTime(remaining)}",
+                    lockedOut = true
+                )
             }
-            val remaining = loginAttemptManager.getRemainingLockoutTime()
-            return PasswordVerification(
-                success = false,
-                errorMessage = "Too many failed attempts. Try again in ${loginAttemptManager.formatRemainingTime(remaining)}",
-                lockedOut = true
-            )
-        }
 
-        // Try main password, then decoy
-        for (isDecoy in listOf(false, true)) {
-            val prefs = if (isDecoy) decoyPrefs else mainPrefs
-            val key = if (isDecoy) KEY_DECOY_PASSWORD_HASH else KEY_PASSWORD_HASH
-            val masterKey = verifyStoredPassword(prefs, key, password) ?: continue
-            try {
+            // Main password, then decoy
+            val vaults = listOf(
+                Triple(false, mainRecord, matches.main),
+                Triple(true, decoyRecord, matches.decoy)
+            )
+            for ((isDecoy, record, masterKey) in vaults) {
+                if (record == null || masterKey == null) continue
+                val prefs = if (isDecoy) decoyPrefs else mainPrefs
+                val key = if (isDecoy) KEY_DECOY_PASSWORD_HASH else KEY_PASSWORD_HASH
+                upgradeLegacyRecord(prefs, key, record, masterKey)
                 sessionKeyManager.initializeSessionWithMasterKey(masterKey)
                 loginAttemptManager.resetAttempts()
                 AppLog.d(TAG) { "Password verified, session initialized" }
                 return PasswordVerification(success = true, isDecoy = isDecoy)
-            } finally {
-                masterKey.fill(0)
             }
-        }
 
-        // Neither vault matched — last, the duress password. Checked after the
-        // vaults so a correct login never pays for the extra derivation.
-        if (allowDuress && verifyDuressPassword(password)) {
-            return PasswordVerification(success = false, isDuress = true)
+            // Neither vault matched: last, the duress password
+            if (allowDuress && matches.duress != null) {
+                return PasswordVerification(success = false, isDuress = true)
+            }
+        } finally {
+            matches.wipe()
         }
 
         // Failed
@@ -422,42 +446,56 @@ class SecureStorage(private val context: Context) {
         return PasswordVerification(success = false, errorMessage = message)
     }
 
-    /**
-     * Simple password verification without rate limiting (for internal checks)
-     */
-    fun verifyPasswordSimple(password: String): Boolean {
-        if (DuressSession.acceptsAnyPassword) return password.isNotEmpty()
-        return verifyMainPassword(password) || verifyDecoyPassword(password)
-    }
-
-    private fun verifyMainPassword(password: String): Boolean =
-        verifyStoredPassword(mainPrefs, KEY_PASSWORD_HASH, password)
-            ?.also { it.fill(0) } != null
-
-    private fun verifyDecoyPassword(password: String): Boolean =
-        verifyStoredPassword(decoyPrefs, KEY_DECOY_PASSWORD_HASH, password)
-            ?.also { it.fill(0) } != null
-
-    private fun verifyDuressPassword(password: String): Boolean =
-        verifyStoredPassword(mainPrefs, KEY_DURESS_PASSWORD_HASH, password)
-            ?.also { it.fill(0) } != null
+    /** Which of the three password records a password matched. */
+    private class RecordMatch(val main: Boolean, val decoy: Boolean, val duress: Boolean)
 
     /**
-     * Checks if the given password is the decoy password
+     * Checks [password] against the main, decoy and duress records with the same
+     * work whatever is set up ([UnlockRecordCheck]), for every prompt after the
+     * unlock screen. Checking one record at a time and stopping at a match made
+     * those prompts a tell too: in a main session a wrong password took twice
+     * as long as the right one, in a decoy session both took as long, and in a
+     * duress session the answer came at once. A legacy record that matched is
+     * upgraded, as at unlock.
+     *
+     * Reads through [mainPrefs] and [decoyPrefs], so a duress session checks
+     * its RAM records, missing ones costing a derivation like anywhere else.
      */
-    fun isDecoyPassword(password: String): Boolean {
-        if (DuressSession.acceptsAnyPassword) return password.isNotEmpty()
-        return verifyDecoyPassword(password)
+    private fun matchPasswordRecords(password: String): RecordMatch {
+        val records = listOf(
+            Triple(mainPrefs, KEY_PASSWORD_HASH, readPasswordRecord(mainPrefs, KEY_PASSWORD_HASH)),
+            Triple(decoyPrefs, KEY_DECOY_PASSWORD_HASH, readPasswordRecord(decoyPrefs, KEY_DECOY_PASSWORD_HASH)),
+            Triple(mainPrefs, KEY_DURESS_PASSWORD_HASH, readPasswordRecord(mainPrefs, KEY_DURESS_PASSWORD_HASH))
+        )
+        val matches = UnlockRecordCheck.check(
+            password,
+            main = records[0].third,
+            decoy = records[1].third,
+            duress = records[2].third,
+            iterations = PBKDF2_ITERATIONS
+        )
+        try {
+            val keys = listOf(matches.main, matches.decoy, matches.duress)
+            for ((index, masterKey) in keys.withIndex()) {
+                val (prefs, key, record) = records[index]
+                if (record != null && masterKey != null) upgradeLegacyRecord(prefs, key, record, masterKey)
+            }
+            return RecordMatch(
+                main = matches.main != null,
+                decoy = matches.decoy != null,
+                duress = matches.duress != null
+            )
+        } finally {
+            matches.wipe()
+        }
     }
 
     /** Which vault a password belongs to. See [classifyPassword]. */
     enum class PasswordOwner { MAIN, DECOY, NONE }
 
     /**
-     * Identifies which vault a password belongs to in a single pass — at most two PBKDF2
-     * derivations, without rate limiting. Password-confirmation dialogs should use this
-     * instead of `verifyPasswordSimple(p) && !isDecoyPassword(p)`, which derives the decoy
-     * hash twice (up to three PBKDF2 runs at 600k iterations each).
+     * Identifies which vault a password belongs to, without rate limiting,
+     * with the same work every time ([matchPasswordRecords]).
      *
      * The duress password is never a vault owner: every prompt other than the
      * unlock screen treats it as an incorrect password.
@@ -466,12 +504,15 @@ class SecureStorage(private val context: Context) {
      * holds in RAM (the duress password's verifier, or nothing, in which case
      * any non-empty password passes) so the fake session can answer prompts.
      */
-    fun classifyPassword(password: String): PasswordOwner = when {
-        DuressSession.acceptsAnyPassword ->
-            if (password.isNotEmpty()) PasswordOwner.DECOY else PasswordOwner.NONE
-        verifyMainPassword(password) -> PasswordOwner.MAIN
-        verifyDecoyPassword(password) -> PasswordOwner.DECOY
-        else -> PasswordOwner.NONE
+    fun classifyPassword(password: String): PasswordOwner {
+        val match = matchPasswordRecords(password)
+        return when {
+            DuressSession.acceptsAnyPassword ->
+                if (password.isNotEmpty()) PasswordOwner.DECOY else PasswordOwner.NONE
+            match.main -> PasswordOwner.MAIN
+            match.decoy -> PasswordOwner.DECOY
+            else -> PasswordOwner.NONE
+        }
     }
 
     // ============================================================================
@@ -485,12 +526,13 @@ class SecureStorage(private val context: Context) {
      */
     fun changeMainPassword(oldPassword: String, newPassword: String): Pair<Boolean, String?> {
         if (DuressSession.isActive) return changePasswordInDuressSession(oldPassword, newPassword)
-        if (!verifyMainPassword(oldPassword)) return false to "Current password is incorrect"
-        if (isDecoyPassword(oldPassword)) return false to "Current password is incorrect"
+        val oldMatch = matchPasswordRecords(oldPassword)
+        if (!oldMatch.main || oldMatch.decoy) return false to "Current password is incorrect"
         // The passwords must never collide: a shared vault password would make
         // login ambiguous and half-open both vaults, and a vault password equal
         // to the duress password could wipe the device on a legitimate unlock.
-        if (verifyDecoyPassword(newPassword) || verifyDuressPassword(newPassword)) {
+        val newMatch = matchPasswordRecords(newPassword)
+        if (newMatch.decoy || newMatch.duress) {
             return false to PASSWORD_UNAVAILABLE
         }
 
@@ -513,11 +555,12 @@ class SecureStorage(private val context: Context) {
      */
     fun changeDecoyPassword(oldPassword: String, newPassword: String): Pair<Boolean, String?> {
         if (DuressSession.isActive) return changePasswordInDuressSession(oldPassword, newPassword)
-        if (!verifyDecoyPassword(oldPassword)) return false to "Current password is incorrect"
+        if (!matchPasswordRecords(oldPassword).decoy) return false to "Current password is incorrect"
         // Deliberately the same neutral message as the main-side check: in
         // decoy mode this dialog is just "Change Password" and the error must
         // not reveal that another vault or a duress password exists.
-        if (verifyMainPassword(newPassword) || verifyDuressPassword(newPassword)) {
+        val newMatch = matchPasswordRecords(newPassword)
+        if (newMatch.main || newMatch.duress) {
             return false to PASSWORD_UNAVAILABLE
         }
 
@@ -538,13 +581,20 @@ class SecureStorage(private val context: Context) {
      * the in-memory wallet blobs stay under the random session key, so only
      * the RAM verifier is replaced; from then on prompts accept the new
      * password only. The response mirrors a real change so the fake session
-     * behaves normally.
+     * behaves normally, and so does the work: the same two record checks as
+     * [changeDecoyPassword], then the two derivations of
+     * [changePasswordInternal], so it takes as long.
      */
     private fun changePasswordInDuressSession(oldPassword: String, newPassword: String): Pair<Boolean, String?> {
-        if (!DuressSession.acceptsAnyPassword && !verifyDecoyPassword(oldPassword)) {
+        val oldMatch = matchPasswordRecords(oldPassword)
+        if (!DuressSession.acceptsAnyPassword && !oldMatch.decoy) {
             return false to "Current password is incorrect"
         }
+        // A real change's collision check; there is nothing to collide with here
+        matchPasswordRecords(newPassword)
         return try {
+            // A real change derives the old key again before the new one
+            KeyDerivation.pbkdf2(oldPassword, sessionKeyManager.generateSalt(), PBKDF2_ITERATIONS).fill(0)
             val (record, masterKey) = createPasswordRecord(newPassword)
             masterKey.fill(0)
             DuressSession.decoyPrefs.edit { putString(KEY_DECOY_PASSWORD_HASH, record.toStorageString()) }
@@ -1306,6 +1356,93 @@ class SecureStorage(private val context: Context) {
     }
 
     // ============================================================================
+    // FILE PADDING
+    // ============================================================================
+
+    /**
+     * Gives the main and decoy vault files the same shape (see [VaultPadding]).
+     * Fillers already of a needed shape stay; only the heartbeat filler changes
+     * on every pass, in both files, so their modification times move together
+     * and neither shows which vault was written last.
+     *
+     * Runs after every vault write ([schedulePadding]) and once at startup,
+     * which is also how files written by older releases get padded. It only
+     * ever writes or removes fillers; real entries are never touched. It is
+     * skipped while nothing is provisioned (setup, or a wipe under way) and
+     * during a duress session, whose files were just destroyed. It holds the
+     * same lock as [wipeAllData], so a pass can't recreate files a wipe deletes.
+     * A failed pass changes nothing that matters: the next write or launch
+     * pads again.
+     */
+    fun padVaultFiles() {
+        synchronized(PADDING_LOCK) {
+            if (DuressSession.isActive) return
+            try {
+                // Open both files first, even with nothing to pad. The startup
+                // pass runs before any screen, so a missing file's keysets
+                // are created here, by one thread, rather than by a later
+                // pass racing another thread to create them (two keysets
+                // written at once leave one writer's entries unreadable).
+                val main = persistentMainPrefs
+                val decoy = persistentDecoyPrefs
+                if (!main.contains(KEY_PASSWORD_HASH)) return
+
+                val plan = VaultPadding.plan(main.all, decoy.all, paddingBaseline())
+                VaultPadding.apply(main, plan.main)
+                VaultPadding.apply(decoy, plan.decoy)
+                if (BuildConfig.DEBUG) checkPadding()
+            } catch (e: Exception) {
+                AppLog.e(TAG, e) { "Padding the vault files failed: ${e.message}" }
+            }
+        }
+    }
+
+    /**
+     * Queues a padding pass after a vault write. A burst of writes shares one
+     * pass. A write made during a pass queues another, so the files always end
+     * up padded.
+     */
+    private fun schedulePadding() {
+        if (!paddingQueued.compareAndSet(false, true)) return
+        paddingExecutor.execute {
+            paddingQueued.set(false)
+            padVaultFiles()
+        }
+    }
+
+    /**
+     * Shapes both files carry whatever is set up: the main password record and
+     * two more of the same length, for the decoy password and the duress
+     * verifier. With these, the number of record-shaped entries never shows
+     * whether either is set.
+     */
+    private fun paddingBaseline(): List<VaultPadding.Shape> {
+        val record = PasswordHash(ByteArray(32), ByteArray(32), PBKDF2_ITERATIONS).toStorageString()
+        return listOf(KEY_PASSWORD_HASH, KEY_DECOY_PASSWORD_HASH, KEY_DURESS_PASSWORD_HASH)
+            .map { VaultPadding.shapeOf(it, record) }
+    }
+
+    /**
+     * Debug builds only: compares the two files as they are on disk, to catch a
+     * length formula in [VaultPadding] that no longer matches the library. The
+     * library's own keyset entries are left out: their lengths vary a little
+     * with random key IDs, independently of anything stored.
+     */
+    private fun checkPadding() {
+        fun rawShapes(fileName: String) = context.getSharedPreferences(fileName, Context.MODE_PRIVATE).all
+            .filterKeys { !it.startsWith(ESP_RESERVED_KEY_PREFIX) }
+            .map { (name, value) -> name.length to (value as? String)?.length }
+            .groupingBy { it }
+            .eachCount()
+
+        if (rawShapes(PREFS_NAME) == rawShapes(DECOY_PREFS_NAME)) {
+            AppLog.d(TAG) { "Vault files padded to the same shape" }
+        } else {
+            AppLog.w(TAG) { "Vault files differ in shape after padding" }
+        }
+    }
+
+    // ============================================================================
     // DURESS SESSION
     // ============================================================================
 
@@ -1410,80 +1547,81 @@ class SecureStorage(private val context: Context) {
      * recreates the file from it.
      */
     fun wipeAllData() {
-        AppLog.w(TAG) { "SECURITY WIPE: Wiping all application data" }
+        synchronized(PADDING_LOCK) {
+            AppLog.w(TAG) { "SECURITY WIPE: Wiping all application data" }
 
-        // Any fake session is over too; its RAM stores go with it
-        DuressSession.end()
+            // Any fake session is over too; its RAM stores go with it
+            DuressSession.end()
 
-        try {
-            // Clear all main vault data
-            persistentMainPrefs.edit(commit = true) { clear() }
-            AppLog.d(TAG) { "Main vault data wiped" }
-
-            // Clear all decoy vault data
-            persistentDecoyPrefs.edit(commit = true) { clear() }
-            AppLog.d(TAG) { "Decoy vault data wiped" }
-
-            // Clear biometric password storage
             try {
-                context.getSharedPreferences(BiometricPasswordManager.PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit(commit = true) { clear() }
-                AppLog.d(TAG) { "Biometric passwords wiped" }
-            } catch (e: Exception) {
-                AppLog.e(TAG) { "Error clearing biometric prefs: ${e.message}" }
-            }
-
-            // Delete biometric keys from Android Keystore (the encrypted
-            // passwords are gone, so the wrapping keys must not linger)
-            try {
-                val biometricKeys = BiometricPasswordManager(context)
-                BiometricPasswordManager.ALL_TARGETS.forEach { biometricKeys.deleteKey(it) }
-                AppLog.d(TAG) { "Biometric keystore keys deleted" }
-            } catch (e: Exception) {
-                AppLog.e(TAG) { "Error deleting biometric keystore keys: ${e.message}" }
-            }
-
-            // Clear user preferences (biometric enabled state, etc.). This goes
-            // through the same cached SharedPreferences instance every
-            // UserPreferencesRepository wraps, so their in-memory maps are
-            // cleared too (their StateFlows are refreshed by the caller).
-            try {
-                val userPrefs = EncryptedSharedPreferences.create(
-                    context,
-                    UserPreferencesRepository.PREFS_NAME,
-                    masterKey,
-                    EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                    EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-                )
-                userPrefs.edit(commit = true) { clear() }
-                AppLog.d(TAG) { "User preferences wiped" }
-            } catch (e: Exception) {
-                AppLog.e(TAG) { "Error clearing user prefs: ${e.message}" }
-            }
-
-            // Reset login attempts
-            loginAttemptManager.resetAttempts()
-            AppLog.d(TAG) { "Login attempts reset" }
-
-            // Remove the (now empty) files from disk
-            deleteDataFiles()
-
-            // Clear session
-            sessionKeyManager.clearSession()
-            AppLog.d(TAG) { "Session cleared" }
-
-            AppLog.w(TAG) { "SECURITY WIPE: Complete - all data has been permanently deleted" }
-        } catch (e: Exception) {
-            AppLog.e(TAG, e) { "Error during security wipe: ${e.message}" }
-            // Even if there's an error, try to clear as much as possible
-            try {
+                // Clear all main vault data
                 persistentMainPrefs.edit(commit = true) { clear() }
+                AppLog.d(TAG) { "Main vault data wiped" }
+
+                // Clear all decoy vault data
                 persistentDecoyPrefs.edit(commit = true) { clear() }
-                context.getSharedPreferences(BiometricPasswordManager.PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit(commit = true) { clear() }
+                AppLog.d(TAG) { "Decoy vault data wiped" }
+
+                // Clear biometric password storage
+                try {
+                    context.getSharedPreferences(BiometricPasswordManager.PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit(commit = true) { clear() }
+                    AppLog.d(TAG) { "Biometric passwords wiped" }
+                } catch (e: Exception) {
+                    AppLog.e(TAG) { "Error clearing biometric prefs: ${e.message}" }
+                }
+
+                // Delete biometric keys from Android Keystore (the encrypted
+                // passwords are gone, so the wrapping keys must not linger)
+                try {
+                    BiometricPasswordManager(context).deleteAllKeys()
+                    AppLog.d(TAG) { "Biometric keystore keys deleted" }
+                } catch (e: Exception) {
+                    AppLog.e(TAG) { "Error deleting biometric keystore keys: ${e.message}" }
+                }
+
+                // Clear user preferences (biometric enabled state, etc.). This goes
+                // through the same cached SharedPreferences instance every
+                // UserPreferencesRepository wraps, so their in-memory maps are
+                // cleared too (their StateFlows are refreshed by the caller).
+                try {
+                    val userPrefs = EncryptedSharedPreferences.create(
+                        context,
+                        UserPreferencesRepository.PREFS_NAME,
+                        masterKey,
+                        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+                    )
+                    userPrefs.edit(commit = true) { clear() }
+                    AppLog.d(TAG) { "User preferences wiped" }
+                } catch (e: Exception) {
+                    AppLog.e(TAG) { "Error clearing user prefs: ${e.message}" }
+                }
+
+                // Reset login attempts
+                loginAttemptManager.resetAttempts()
+                AppLog.d(TAG) { "Login attempts reset" }
+
+                // Remove the (now empty) files from disk
                 deleteDataFiles()
-            } catch (_: Exception) { }
-            sessionKeyManager.clearSession()
+
+                // Clear session
+                sessionKeyManager.clearSession()
+                AppLog.d(TAG) { "Session cleared" }
+
+                AppLog.w(TAG) { "SECURITY WIPE: Complete - all data has been permanently deleted" }
+            } catch (e: Exception) {
+                AppLog.e(TAG, e) { "Error during security wipe: ${e.message}" }
+                // Even if there's an error, try to clear as much as possible
+                try {
+                    persistentMainPrefs.edit(commit = true) { clear() }
+                    persistentDecoyPrefs.edit(commit = true) { clear() }
+                    context.getSharedPreferences(BiometricPasswordManager.PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit(commit = true) { clear() }
+                    deleteDataFiles()
+                } catch (_: Exception) { }
+                sessionKeyManager.clearSession()
+            }
         }
     }
 

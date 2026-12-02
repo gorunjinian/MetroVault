@@ -183,18 +183,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 // it is stale (e.g. the password was changed without updating
                 // biometric unlock). Disable biometrics rather than letting
                 // repeated taps feed the failed-attempt counters.
-                withContext(Dispatchers.IO) {
-                    biometricPasswordManager.removeBiometricData(_unlockState.value.biometricTarget)
-                }
-                userPreferencesRepository.setBiometricsEnabled(false)
-                userPreferencesRepository.setBiometricTarget(UserPreferencesRepository.BIOMETRIC_TARGET_NONE)
-                unlockPasswordField.wipe()
-                _unlockState.update {
-                    it.copy(
-                        isAuthenticating = false,
-                        errorMessage = "Saved biometric credentials are outdated. Biometric unlock has been disabled — please use your password."
-                    )
-                }
+                disableOutdatedBiometrics()
             } else {
                 // Check if wipe on failed attempts is enabled
                 val wipeEnabled = userPreferencesRepository.wipeOnFailedAttempts.value
@@ -227,23 +216,43 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     fun unlockWithBiometrics(cipher: Cipher) {
         viewModelScope.launch {
             val target = _unlockState.value.biometricTarget
-            val decryptedPassword = biometricPasswordManager.decryptPassword(target, cipher)
-            if (decryptedPassword == null) {
-                _unlockState.update {
+            when (val decrypted = biometricPasswordManager.decryptPassword(target, cipher)) {
+                BiometricPasswordManager.DecryptResult.Failed -> _unlockState.update {
                     it.copy(errorMessage = "Failed to decrypt password. Please use password to unlock.")
                 }
-                return@launch
+                // Left by a fingerprint setup cut short: neither wipe nor open
+                // anything, and ask for the password like any outdated setup.
+                BiometricPasswordManager.DecryptResult.TargetMismatch -> disableOutdatedBiometrics()
+                is BiometricPasswordManager.DecryptResult.Opened -> when {
+                    // The duress slot holds a random token, not a password: a
+                    // successful biometric decrypt of it is the trigger. The
+                    // target is the one sealed with the token, which the
+                    // manager has checked against the settings.
+                    decrypted.target == UserPreferencesRepository.BIOMETRIC_TARGET_DURESS -> openDuressSession()
+                    decrypted.secret.isEmpty() -> _unlockState.update { it.copy(errorMessage = "Password cannot be empty") }
+                    else -> unlock(decrypted.secret, fromBiometric = true)
+                }
             }
+        }
+    }
 
-            if (target == UserPreferencesRepository.BIOMETRIC_TARGET_DURESS) {
-                // The duress slot holds a random token, not a password: a
-                // successful biometric decrypt of it is the trigger.
-                openDuressSession()
-            } else if (decryptedPassword.isEmpty()) {
-                _unlockState.update { it.copy(errorMessage = "Password cannot be empty") }
-            } else {
-                unlock(decryptedPassword, fromBiometric = true)
-            }
+    /**
+     * Turns biometric unlock off after it produced something unusable (a
+     * password that matches no vault, or a slot that disagrees with the
+     * settings), so the user is asked for the password instead.
+     */
+    private suspend fun disableOutdatedBiometrics() {
+        withContext(Dispatchers.IO) {
+            biometricPasswordManager.removeBiometricData()
+        }
+        userPreferencesRepository.setBiometricsEnabled(false)
+        userPreferencesRepository.setBiometricTarget(UserPreferencesRepository.BIOMETRIC_TARGET_NONE)
+        unlockPasswordField.wipe()
+        _unlockState.update {
+            it.copy(
+                isAuthenticating = false,
+                errorMessage = "Saved biometric credentials are outdated. Biometric unlock has been disabled — please use your password."
+            )
         }
     }
 

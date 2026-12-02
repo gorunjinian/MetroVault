@@ -52,14 +52,21 @@ class UserPreferencesRepository(context: Context) {
     private val _biometricsEnabled = preference { getBoolean(KEY_BIOMETRICS_ENABLED, false) }
     val biometricsEnabled: StateFlow<Boolean> = _biometricsEnabled.asStateFlow()
 
-    private val _autoOpenSingleWalletMain = preference { getBoolean(KEY_AUTO_OPEN_SINGLE_WALLET_MAIN, false) }
+    private val _autoOpenSingleWalletMain = preference { AutoOpenPreference.readMain(this) }
     val autoOpenSingleWalletMain: StateFlow<Boolean> = _autoOpenSingleWalletMain.asStateFlow()
 
-    private val _autoOpenSingleWalletDecoy = preference { getBoolean(KEY_AUTO_OPEN_SINGLE_WALLET_DECOY, false) }
+    private val _autoOpenSingleWalletDecoy = preference { AutoOpenPreference.readDecoy(this) }
     val autoOpenSingleWalletDecoy: StateFlow<Boolean> = _autoOpenSingleWalletDecoy.asStateFlow()
 
-    private val _biometricTarget = preference { getString(KEY_BIOMETRIC_TARGET, BIOMETRIC_TARGET_NONE) ?: BIOMETRIC_TARGET_NONE }
+    private val _biometricTarget = preference { BiometricTargetPreference.read(this) }
     val biometricTarget: StateFlow<String> = _biometricTarget.asStateFlow()
+
+    init {
+        // Older releases stored the target as a string whose encrypted length gave it away
+        BiometricTargetPreference.migrate(prefs)
+        // and wrote the two auto-open settings separately
+        AutoOpenPreference.migrate(prefs)
+    }
 
     private val _wipeOnFailedAttempts = preference { getBoolean(KEY_WIPE_ON_FAILED_ATTEMPTS, false) }
     val wipeOnFailedAttempts: StateFlow<Boolean> = _wipeOnFailedAttempts.asStateFlow()
@@ -139,19 +146,22 @@ class UserPreferencesRepository(context: Context) {
 
     fun setBiometricTarget(target: String) {
         if (target in listOf(BIOMETRIC_TARGET_MAIN, BIOMETRIC_TARGET_DECOY, BIOMETRIC_TARGET_DURESS, BIOMETRIC_TARGET_NONE)) {
-            prefs.edit { putString(KEY_BIOMETRIC_TARGET, target) }
+            prefs.edit { BiometricTargetPreference.write(this, target) }
             _biometricTarget.value = target
         }
     }
 
-    fun setAutoOpenSingleWalletMain(enabled: Boolean) {
-        prefs.edit { putBoolean(KEY_AUTO_OPEN_SINGLE_WALLET_MAIN, enabled) }
-        _autoOpenSingleWalletMain.value = enabled
-    }
+    fun setAutoOpenSingleWalletMain(enabled: Boolean) =
+        setAutoOpenSingleWallet(main = enabled, decoy = _autoOpenSingleWalletDecoy.value)
 
-    fun setAutoOpenSingleWalletDecoy(enabled: Boolean) {
-        prefs.edit { putBoolean(KEY_AUTO_OPEN_SINGLE_WALLET_DECOY, enabled) }
-        _autoOpenSingleWalletDecoy.value = enabled
+    fun setAutoOpenSingleWalletDecoy(enabled: Boolean) =
+        setAutoOpenSingleWallet(main = _autoOpenSingleWalletMain.value, decoy = enabled)
+
+    // Both settings in one write, whichever changed (see AutoOpenPreference)
+    private fun setAutoOpenSingleWallet(main: Boolean, decoy: Boolean) {
+        prefs.edit { AutoOpenPreference.write(this, main, decoy) }
+        _autoOpenSingleWalletMain.value = main
+        _autoOpenSingleWalletDecoy.value = decoy
     }
 
     fun setWipeOnFailedAttempts(enabled: Boolean) {
@@ -240,9 +250,6 @@ class UserPreferencesRepository(context: Context) {
         internal const val PREFS_NAME = "metrovault_settings"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_BIOMETRICS_ENABLED = "biometrics_enabled"
-        private const val KEY_BIOMETRIC_TARGET = "biometric_target"
-        private const val KEY_AUTO_OPEN_SINGLE_WALLET_MAIN = "auto_open_single_wallet_main"
-        private const val KEY_AUTO_OPEN_SINGLE_WALLET_DECOY = "auto_open_single_wallet_decoy"
         private const val KEY_WIPE_ON_FAILED_ATTEMPTS = "wipe_on_failed_attempts"
         private const val KEY_AUTO_EXPAND_SINGLE_WALLET = "auto_expand_single_wallet"
         private const val KEY_QUICK_SHORTCUTS = "quick_shortcuts"

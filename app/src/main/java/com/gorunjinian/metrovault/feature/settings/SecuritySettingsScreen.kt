@@ -89,8 +89,7 @@ fun SecuritySettingsScreen(
                 // Key was invalidated (e.g., new fingerprint enrolled)
                 // Automatically disable biometrics and clean up
                 withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    biometricPasswordManager.deleteKey(target)
-                    biometricPasswordManager.removeBiometricData(target)
+                    biometricPasswordManager.removeBiometricData()
                 }
                 userPreferencesRepository.setBiometricsEnabled(false)
                 userPreferencesRepository.setBiometricTarget(UserPreferencesRepository.BIOMETRIC_TARGET_NONE)
@@ -217,13 +216,15 @@ fun SecuritySettingsScreen(
                             }
                         } else {
                             if (wallet.isDecoyMode) {
-                                biometricPasswordManager.removeBiometricData(UserPreferencesRepository.BIOMETRIC_TARGET_DECOY)
+                                // One slot serves every target: a decoy session may
+                                // only remove it while it opens the decoy vault.
                                 if (biometricTarget == UserPreferencesRepository.BIOMETRIC_TARGET_DECOY) {
+                                    biometricPasswordManager.removeBiometricData()
                                     userPreferencesRepository.setBiometricsEnabled(false)
                                     userPreferencesRepository.setBiometricTarget(UserPreferencesRepository.BIOMETRIC_TARGET_NONE)
                                 }
                             } else {
-                                biometricPasswordManager.removeBiometricData(biometricTarget)
+                                biometricPasswordManager.removeBiometricData()
                                 userPreferencesRepository.setBiometricsEnabled(false)
                                 userPreferencesRepository.setBiometricTarget(UserPreferencesRepository.BIOMETRIC_TARGET_NONE)
                             }
@@ -546,7 +547,7 @@ fun SecuritySettingsScreen(
                             // or failing this prompt must disable biometric unlock -
                             // otherwise the old password keeps feeding failed logins.
                             val disableStaleBiometrics = {
-                                biometricPasswordManager.removeBiometricData(UserPreferencesRepository.BIOMETRIC_TARGET_MAIN)
+                                biometricPasswordManager.removeBiometricData()
                                 userPreferencesRepository.setBiometricsEnabled(false)
                                 userPreferencesRepository.setBiometricTarget(UserPreferencesRepository.BIOMETRIC_TARGET_NONE)
                                 android.widget.Toast.makeText(
@@ -614,7 +615,7 @@ fun SecuritySettingsScreen(
                             // Same stale-password hazard as the main flow: any outcome
                             // other than a successful update must disable biometrics.
                             val disableStaleBiometrics = {
-                                biometricPasswordManager.removeBiometricData(UserPreferencesRepository.BIOMETRIC_TARGET_DECOY)
+                                biometricPasswordManager.removeBiometricData()
                                 userPreferencesRepository.setBiometricsEnabled(false)
                                 userPreferencesRepository.setBiometricTarget(UserPreferencesRepository.BIOMETRIC_TARGET_NONE)
                                 android.widget.Toast.makeText(
@@ -713,13 +714,12 @@ fun SecuritySettingsScreen(
                                     // The slot holds a random token: a successful
                                     // biometric decrypt of it is the trigger.
                                     val token = ByteArray(32).also { SecureRandom().nextBytes(it) }
-                                    val stored = biometricPasswordManager.storeEncryptedPassword(
+                                    // Replaces the previous target's slot and keys
+                                    biometricPasswordManager.storeEncryptedPassword(
                                         Base64.encodeToString(token, Base64.NO_WRAP),
                                         target,
                                         cryptoObject.cipher!!
                                     )
-                                    if (stored) biometricPasswordManager.removeAllExcept(target)
-                                    stored
                                 }
                                 if (success) {
                                     userPreferencesRepository.setBiometricsEnabled(true)
@@ -798,15 +798,13 @@ fun SecuritySettingsScreen(
                                 onSuccess = { cryptoObject ->
                                     scope.launch {
                                         val success = withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                            val stored = biometricPasswordManager.storeEncryptedPassword(
+                                            // Only one target is ever active: this
+                                            // replaces the previous target's slot and keys
+                                            biometricPasswordManager.storeEncryptedPassword(
                                                 enteredPassword,
                                                 targetMode,
                                                 cryptoObject.cipher!!
                                             )
-                                            // Only one target is ever active: drop the
-                                            // previous target's ciphertext and key
-                                            if (stored) biometricPasswordManager.removeAllExcept(targetMode)
-                                            stored
                                         }
 
                                         if (success) {
