@@ -20,6 +20,7 @@ import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
 import com.gorunjinian.metrovault.domain.service.scan.ScannedPayload
 import com.gorunjinian.metrovault.feature.scan.mismatchMessage
 import com.gorunjinian.metrovault.feature.transaction.components.OutputWithType
+import com.gorunjinian.metrovault.feature.transaction.components.formatAmount
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -220,7 +221,9 @@ class ScanPSBTViewModel(application: Application) : AndroidViewModel(application
         return when (signing) {
             null -> review.copy(error = "Something went wrong while signing. Try again.")
             is Wallet.PsbtSigningResult.Failure -> review.copy(
-                error = signing.reviewMessage,
+                // Before waiving, the fee is what to check, and its card may be scrolled out of view
+                error = signing.reviewMessage + (review.details.fee?.takeIf { signing.canSignAnyway }
+                    ?.let { "\n\nFee the PSBT declares (unverified): ${formatAmount(it, showInSats = true)}" } ?: ""),
                 signAnywayAvailable = signing.canSignAnyway
             )
             is Wallet.PsbtSigningResult.Success -> {

@@ -125,11 +125,19 @@ internal object PsbtAnalyzer {
         isTestnet: Boolean = false,
         silentPaymentContext: SilentPaymentDisplayContext? = null,
     ): PsbtDetails? {
-        return try {
-            AppLog.d(TAG) { "getPsbtDetails called, base64 length: ${psbtBase64.length}" }
+        AppLog.d(TAG) { "getPsbtDetails called, base64 length: ${psbtBase64.length}" }
+        val psbt = try { PsbtUtils.parsePsbt(psbtBase64) } catch (_: Exception) { null } ?: return null
+        return getPsbtDetails(psbt, isTestnet, silentPaymentContext)
+    }
 
+    /** [getPsbtDetails] once decoded: what runs after `android.util.Base64`, which JVM tests lack. */
+    internal fun getPsbtDetails(
+        psbt: Psbt,
+        isTestnet: Boolean = false,
+        silentPaymentContext: SilentPaymentDisplayContext? = null,
+    ): PsbtDetails? {
+        return try {
             val chainHash = BitcoinUtils.getChainHash(isTestnet)
-            val psbt = PsbtUtils.parsePsbt(psbtBase64) ?: return null
 
             val sp = resolveSilentPaymentsForDisplay(psbt, isTestnet, chainHash, silentPaymentContext)
             val tx = sp.effectiveTx
@@ -201,7 +209,12 @@ internal object PsbtAnalyzer {
 
             val totalInput = inputs.sumOf { it.value }
             val totalOutput = outputs.sumOf { it.value }
-            val fee = if (totalInput > 0) totalInput - totalOutput else null
+            // What the declared amounts give; null when an input declares none, which would count as 0.
+            // Unverified when a signature could be spent with a different fee (several inputs, not all
+            // taproot, one without its previous transaction): the screen shows it marked as such.
+            val declaresEveryAmount = psbt.inputs.all { it.witnessUtxo != null || it.nonWitnessUtxo != null }
+            val fee = if (totalInput > 0 && declaresEveryAmount) totalInput - totalOutput else null
+            val feeVerified = fee != null && FeeVerification.isFeeVerifiable(psbt)
 
             val virtualSize = PsbtSizeCalculator.calculateVirtualSize(psbt, tx)
 
@@ -209,6 +222,7 @@ internal object PsbtAnalyzer {
                 inputs = inputs,
                 outputs = outputs,
                 fee = fee,
+                feeVerified = feeVerified,
                 virtualSize = virtualSize,
                 isMultisig = isMultisig,
                 requiredSignatures = requiredSignatures,

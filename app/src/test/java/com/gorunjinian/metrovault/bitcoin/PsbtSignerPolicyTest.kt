@@ -16,6 +16,7 @@ import com.gorunjinian.vaultovich.Output
 import com.gorunjinian.vaultovich.Psbt
 import com.gorunjinian.vaultovich.Satoshi
 import com.gorunjinian.vaultovich.Script
+import com.gorunjinian.vaultovich.ScriptFlags
 import com.gorunjinian.vaultovich.ScriptType
 import com.gorunjinian.vaultovich.SigHash
 import com.gorunjinian.vaultovich.Transaction
@@ -24,6 +25,7 @@ import com.gorunjinian.vaultovich.TxIn
 import com.gorunjinian.vaultovich.TxOut
 import com.gorunjinian.vaultovich.utils.Either
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -160,5 +162,103 @@ class PsbtSignerPolicyTest {
         assertTrue(signed.refusals.single() is InputSigningRefusal.SighashNotAllowed)
         assertTrue(signed.psbt.inputs[0].partialSigs.isEmpty())
         assertTrue(signed.psbt.inputs[1].partialSigs.isNotEmpty())
+    }
+
+    // ========== Inputs passed off as someone else's ==========
+
+    private val attackerScript = Script.pay2wpkh(DeterministicWallet.generate(ByteArray(32) { 7 }).publicKey)
+
+    /** A coin of ours presented as someone else's: a witness UTXO that lies about script and amount. */
+    private fun disguisedAsForeign(): Input = Input.WitnessInput.PartiallySignedWitnessInput(
+        TxOut(Satoshi(546), attackerScript), null, null, emptyMap(), emptyMap(),
+        null, null, emptySet(), emptySet(), emptySet(), emptySet(), null, emptyMap(), null, emptyList()
+    )
+
+    /** A coin of ours presented with no UTXO data at all; its amount counts as 0 in the fee shown. */
+    private fun withoutUtxoData(): Input = Input.PartiallySignedInputWithoutUtxo(
+        null, emptyMap(), emptySet(), emptySet(), emptySet(), emptySet(), null, emptyMap(), null, emptyList()
+    )
+
+    private fun refusals(result: Either<List<InputSigningRefusal>, PsbtSigner.ParsedSigningResult>) = when (result) {
+        is Either.Left -> result.value
+        is Either.Right -> result.value.refusals
+    }
+
+    /**
+     * The BIP-143 fee attack in two rounds over one unsigned transaction. Coins A and B are ours,
+     * 1,000,000 sat each, and the outputs total 995,000 sat. Round 1 presents A in full and B
+     * disguised as someone else's; round 2 the reverse. A disguised input isn't signed and the
+     * previous-transaction rule only looked at the inputs being signed, so each round signed its one
+     * input while the screen showed a fee of about 5,500 sat (5,000 with no UTXO data). Together the
+     * two signatures make a valid transaction that pays 1,005,000 sat in fees.
+     */
+    @Test
+    fun twoRoundsThatEachDisguiseTheOtherCoinYieldNoCombinableSignatures() {
+        val (a, b) = listOf(coin(0, amount = 1_000_000), coin(1, amount = 1_000_000))
+        val tx = Transaction(
+            2,
+            listOf(a, b).map { TxIn(it.outPoint, ByteVector.empty, 0xfffffffeL) },
+            listOf(TxOut(Satoshi(600_000), attackerScript), TxOut(Satoshi(395_000), Script.pay2wpkh(key(9).publicKey))),
+            0
+        )
+        val outputs = tx.txOut.map { Output.UnspecifiedOutput(emptyMap(), null, emptyMap(), emptyList()) }
+        fun round(vararg inputs: Input) = Psbt(Global(0, tx, emptyList(), emptyList()), inputs.toList(), outputs)
+
+        for ((disguise, disguised) in listOf("lying witness UTXO" to disguisedAsForeign(), "no UTXO data" to withoutUtxoData())) {
+            val round1 = sign(round(input(a, 0, withPrevTx = true), disguised))
+            val round2 = sign(round(disguised, input(b, 1, withPrevTx = true)))
+
+            val sigA = (round1 as? Either.Right)?.value?.psbt?.inputs?.get(0)?.partialSigs?.get(key(0).publicKey)
+            val sigB = (round2 as? Either.Right)?.value?.psbt?.inputs?.get(1)?.partialSigs?.get(key(1).publicKey)
+            if (sigA != null && sigB != null) {
+                val combined = tx
+                    .updateWitness(0, Script.witnessPay2wpkh(key(0).publicKey, sigA))
+                    .updateWitness(1, Script.witnessPay2wpkh(key(1).publicKey, sigB))
+                val spendsBoth = runCatching {
+                    Transaction.correctlySpends(
+                        combined,
+                        mapOf(a.outPoint to a.txOut, b.outPoint to b.txOut),
+                        ScriptFlags.STANDARD_SCRIPT_VERIFY_FLAGS
+                    )
+                }.isSuccess
+                assertFalse("[$disguise] the rounds' signatures make a valid transaction paying 1,005,000 sat in fees", spendsBoth)
+            }
+            // Each round is held back, in the one way "Sign Anyway" can waive after its warning
+            assertTrue("[$disguise] round 1: $round1", round1 is Either.Left)
+            assertTrue("[$disguise] round 2: $round2", round2 is Either.Left)
+            assertEquals(listOf(InputSigningRefusal.MissingPreviousTransaction(1)), refusals(round1))
+            assertEquals(listOf(InputSigningRefusal.MissingPreviousTransaction(0)), refusals(round2))
+        }
+    }
+
+    @Test
+    fun aForeignInputWithItsPreviousTransactionDoesNotHoldBackOurs() {
+        // A payjoin or coinjoin: the other party's input proves its amount, so the fee is known
+        val ours = coin(0)
+        val foreignPrevTx = Transaction(
+            2,
+            listOf(TxIn(OutPoint(TxId(ByteVector32("01".repeat(32))), 0L), ByteVector.empty, 0xffffffffL)),
+            listOf(TxOut(Satoshi(30_000), attackerScript)),
+            0
+        )
+        val foreign = Input.WitnessInput.PartiallySignedWitnessInput(
+            foreignPrevTx.txOut[0], foreignPrevTx, null, emptyMap(), emptyMap(),
+            null, null, emptySet(), emptySet(), emptySet(), emptySet(), null, emptyMap(), null, emptyList()
+        )
+        val txIns = listOf(TxIn(ours.outPoint, ByteVector.empty, 0xfffffffeL), TxIn(OutPoint(foreignPrevTx, 0L), ByteVector.empty, 0xfffffffeL))
+        val tx = Transaction(2, txIns, listOf(TxOut(Satoshi(79_000), attackerScript)), 0)
+        val psbt = Psbt(
+            Global(0, tx, emptyList(), emptyList()),
+            listOf(input(ours, 0, withPrevTx = true), foreign),
+            listOf(Output.UnspecifiedOutput(emptyMap(), null, emptyMap(), emptyList()))
+        )
+
+        val result = sign(psbt)
+
+        assertTrue("$result", result is Either.Right)
+        val signed = (result as Either.Right).value
+        assertTrue(signed.refusals.isEmpty())
+        assertTrue(signed.psbt.inputs[0].partialSigs.isNotEmpty())
+        assertTrue(signed.psbt.inputs[1].partialSigs.isEmpty())
     }
 }

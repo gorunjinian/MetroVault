@@ -8,7 +8,10 @@ import com.gorunjinian.vaultovich.UpdateFailure
 data class PsbtDetails(
     val inputs: List<PsbtInput>,
     val outputs: List<PsbtOutput>,
-    val fee: Long?,
+    val fee: Long?,  // From the inputs' declared amounts; null when an input declares none
+    // False when a signature could be spent with a different fee (see FeeVerification): several
+    // inputs, not all taproot, one without its previous transaction. [fee] is then only declared.
+    val feeVerified: Boolean,
     val virtualSize: Int,  // Transaction size in virtual bytes (vBytes)
     val isMultisig: Boolean = false,  // Whether this is a multisig transaction
     val requiredSignatures: Int = 1,  // m in m-of-n multisig (or 1 for single-sig)
@@ -151,6 +154,10 @@ sealed class InputSigningRefusal {
      * A segwit v0 input carries only PSBT_IN_WITNESS_UTXO. Without the full previous transaction
      * the amounts of the other inputs, and so the fee shown on screen, cannot be verified (the
      * BIP-143 fee attack, CVE-2020-14199), so vaultovich's default signing policy refuses it.
+     *
+     * In a multi-input transaction where MetroVault would sign a non-taproot input, every other
+     * input lacking its previous transaction is refused this way too, ours or not: an input of
+     * ours can be passed off as someone else's (see `FeeVerification`).
      */
     data class MissingPreviousTransaction(override val inputIndex: Int) : InputSigningRefusal() {
         override val detail: String
