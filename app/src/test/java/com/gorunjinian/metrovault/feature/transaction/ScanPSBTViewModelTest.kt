@@ -76,7 +76,10 @@ class ScanPSBTViewModelTest {
         val missing = failure(InputSigningRefusal.MissingPreviousTransaction(0), InputSigningRefusal.KeyMismatch(1))
         assertTrue(missing.canSignAnyway)
         assertTrue(missing.reviewMessage.startsWith("Refused.\n\n"))
-        assertTrue("says when waiving is safe", "not signed this transaction before" in missing.reviewMessage)
+        assertTrue(
+            "says when waiving is safe",
+            "not signed any of these inputs before, in this or any other PSBT" in missing.reviewMessage
+        )
 
         for (other in listOf(failure(InputSigningRefusal.KeyMismatch(0)), failure())) {
             assertFalse(other.canSignAnyway)
