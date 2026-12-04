@@ -62,7 +62,7 @@ internal object PsbtKeyResolver {
                         .derivePrivateKey(keyPathWithMaster.keyPath)
                         .privateKey
 
-                    if (signingPrivateKey.publicKey() == publicKey) {
+                    if (signingPrivateKey.publicKey() == publicKey && isOnWalletNetwork(keyPathWithMaster.keyPath, isTestnet)) {
                         return ResolvedKey(signingPrivateKey, publicKey, null)
                     }
 
@@ -81,7 +81,7 @@ internal object PsbtKeyResolver {
                         .derivePrivateKey(taprootPath.keyPath)
                         .privateKey
 
-                    if (XonlyPublicKey(signingPrivateKey.publicKey()) == xOnlyPublicKey) {
+                    if (XonlyPublicKey(signingPrivateKey.publicKey()) == xOnlyPublicKey && isOnWalletNetwork(taprootPath.keyPath, isTestnet)) {
                         return ResolvedKey(signingPrivateKey, signingPrivateKey.publicKey(), null)
                     }
 
@@ -101,6 +101,19 @@ internal object PsbtKeyResolver {
         } catch (_: Exception) {
             null
         }
+    }
+
+    /**
+     * False when [path]'s coin type (its second element) is the *other* network's: 0' on a testnet
+     * wallet, 1' on a mainnet one. A transaction carries no network tag, so a testnet wallet that
+     * signed for the same seed's m/84'/0'/… key would hand out a valid mainnet signature while every
+     * address on screen reads tb1…. The declared path is then not used directly; the alternative-path
+     * sweep, which stays on the wallet's own coin type, still runs. Paths without a 0'/1' coin type
+     * are left as they were.
+     */
+    private fun isOnWalletNetwork(path: KeyPath, isTestnet: Boolean): Boolean {
+        val otherCoinType = DeterministicWallet.hardened(if (isTestnet) 0L else 1L)
+        return path.path.getOrNull(1) != otherCoinType
     }
 
     /**
