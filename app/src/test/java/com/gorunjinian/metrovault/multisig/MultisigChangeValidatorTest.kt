@@ -161,4 +161,15 @@ class MultisigChangeValidatorTest {
         val change = multisigScript(1, 5) to ourClaims(1, 5)
         assertEquals(MultisigChangeValidator.Result.Valid, validator.validate(psbt(change), config(listOf(zpubA, zpubB))))
     }
+
+    @Test
+    fun changeAtAnIndexNoWalletScansIsRefused() {
+        // The gate uses the declared index directly; a coordinator would never find change this deep
+        val far = DeterministicWallet.maxChildIndex
+        val change = multisigScript(1, far) to ourClaims(1, far)
+        assertEquals(MultisigChangeValidator.Result.Mismatch(1), validator.validate(psbt(payment, change), config()))
+
+        val deepButReachable = multisigScript(1, 999_999) to ourClaims(1, 999_999)
+        assertEquals(MultisigChangeValidator.Result.Valid, validator.validate(psbt(payment, deepButReachable), config()))
+    }
 }

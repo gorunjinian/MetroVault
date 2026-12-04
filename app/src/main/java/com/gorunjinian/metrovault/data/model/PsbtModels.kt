@@ -60,7 +60,8 @@ sealed interface PsbtOutputOwnership {
     /**
      * The PSBT claims this output pays the wallet, but its script does not derive from the wallet's
      * keys. This is how an attacker's address passed off as change looks, so the output is shown as
-     * a payment with a warning and never folded into change.
+     * a payment with a warning and never folded into change. An output that does derive from them,
+     * but at an address index too deep for any wallet to scan, is treated the same way.
      */
     data object ClaimMismatch : PsbtOutputOwnership
 }

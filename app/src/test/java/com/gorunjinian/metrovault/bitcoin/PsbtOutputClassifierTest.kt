@@ -82,6 +82,14 @@ class PsbtOutputClassifierTest {
     }
 
     @Test
+    fun oursAtAnIndexNoWalletScansIsNotChange() {
+        // Coins sent that deep would get the CHANGE badge, stay out of "Sending", and never be
+        // found by the coordinator again
+        assertEquals(PsbtOutputOwnership.ClaimMismatch, classifyOne(OutputOwnership.Ours(branch = 1, index = 1_000_000), notFound))
+        assertEquals(PsbtOutputOwnership.Ours(isChange = true), classifyOne(OutputOwnership.Ours(branch = 1, index = 999_999), notFound))
+    }
+
+    @Test
     fun aThrowingVerifierFallsBackToTheScan() {
         val result = PsbtOutputClassifier.classify(listOf("addr"), { error("boom") }, { found(false) })
         assertEquals(listOf(PsbtOutputOwnership.Ours(isChange = false)), result)
@@ -142,5 +150,24 @@ class PsbtOutputClassifierTest {
             ),
             result
         )
+    }
+
+    @Test
+    fun changeAtTheLastUnhardenedIndexIsShownAsAPayment() {
+        // Correct change, truthfully declared, at m/84'/0'/0'/1/2147483647
+        val far = DeterministicWallet.maxChildIndex
+        val farClaim = mapOf(ourKey(1, far) to KeyPathWithMaster(fingerprint, accountPath.append(listOf(1L, far))))
+        val parsed = psbt(
+            Script.pay2wpkh(attackerKey) to emptyMap(),
+            Script.pay2wpkh(ourKey(1, far)) to farClaim,
+        )
+
+        val result = PsbtOutputClassifier.classify(
+            listOf("payment", "far change"),
+            { index -> parsed.verifyOutput(index, account) },
+            { notFound }
+        )
+
+        assertEquals(listOf(PsbtOutputOwnership.External, PsbtOutputOwnership.ClaimMismatch), result)
     }
 }
