@@ -72,7 +72,7 @@ internal object PsbtAnalyzer {
                             val (isMultisig, m, _) = parseMultisigScript(witnessScript)
                             if (isMultisig) {
                                 // Multi-sig: need at least m signatures
-                                input.partialSigs.size >= m
+                                countSignaturesByScriptKeys(input.partialSigs, witnessScript) >= m
                             } else {
                                 // Has witness script but not multisig - treat as single-sig
                                 input.partialSigs.isNotEmpty()
@@ -89,7 +89,7 @@ internal object PsbtAnalyzer {
                             val (isMultisig, m, _) = parseMultisigScript(redeemScript)
                             if (isMultisig) {
                                 // Multi-sig: need at least m signatures
-                                input.partialSigs.size >= m
+                                countSignaturesByScriptKeys(input.partialSigs, redeemScript) >= m
                             } else {
                                 // Has redeem script but not multisig - treat as single-sig
                                 input.partialSigs.isNotEmpty()
@@ -288,7 +288,7 @@ internal object PsbtAnalyzer {
                 val witnessScript = input.witnessScript
                 if (witnessScript != null) {
                     val (isMs, m, n) = parseMultisigScript(witnessScript)
-                    InputSignatureInfo(isMs, m, n, sigCount)
+                    InputSignatureInfo(isMs, m, n, countSignaturesByScriptKeys(input.partialSigs, witnessScript))
                 } else {
                     // Single-sig P2WPKH
                     val hasSig = sigCount > 0 || input.taprootKeySignature != null
@@ -302,7 +302,7 @@ internal object PsbtAnalyzer {
                 val redeemScript = input.redeemScript
                 if (redeemScript != null) {
                     val (isMs, m, n) = parseMultisigScript(redeemScript)
-                    InputSignatureInfo(isMs, m, n, sigCount)
+                    InputSignatureInfo(isMs, m, n, countSignaturesByScriptKeys(input.partialSigs, redeemScript))
                 } else {
                     InputSignatureInfo(false, 1, 1, sigCount.coerceAtMost(1))
                 }
@@ -322,6 +322,14 @@ internal object PsbtAnalyzer {
             }
         }
     }
+
+    /**
+     * Counts the partial signatures made by keys that [script] actually pushes. The PSBT may carry
+     * signatures from any key at all, and counting those would let a coordinator make a multisig
+     * input read "2 of 2 signatures" when none of its keys has signed.
+     */
+    private fun countSignaturesByScriptKeys(partialSigs: Map<PublicKey, ByteVector>, script: List<ScriptElt>): Int =
+        partialSigs.keys.count { key -> script.any { it is OP_PUSHDATA && it.data == key.value } }
 
     /**
      * Parses a script to detect m-of-n multisig pattern.
