@@ -1,0 +1,7 @@
+- Scan button on Home and in every wallet: any QR opens the right screen
+- Multisig cosigners can stay off the phone on a SeedQR card
+- Hides signs of a decoy or duress password in app files and unlock timing
+- Message-signing requests (signmessage, Coldcard JSON) now work
+- New views: key check and details, raw transactions, scanned text
+- No wallet limit; multisig addresses wrap on the review screen
+- UI improvements and fixes
