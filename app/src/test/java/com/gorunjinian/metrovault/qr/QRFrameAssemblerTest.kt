@@ -243,4 +243,37 @@ class QRFrameAssemblerTest {
 
         assertTrue(assembler.receive("p1/2 XXX") is FrameResult.Failed)
     }
+
+    // ==================== Oversized input ====================
+
+    /**
+     * bcur sizes its fountain decoder by the part count the first frame declares, with no limit: a
+     * single `ur:bytes/1-2000000000/…` frame makes it build a set of two billion part indexes and run
+     * out of memory, which crashes the app. A frame declaring more than 10,000 parts is refused
+     * before bcur sees it.
+     */
+    @Test
+    fun urDeclaringMoreThanTenThousandPartsIsRefused() {
+        // 100,000 bytes in fragments of at most 10 bytes: 10,001 parts
+        val encoder = UREncoder(UR.fromBytes(ByteArray(100_000), "bytes"), maxFragmentLen = 10, minFragmentLen = 1)
+        val first = encoder.nextPart()
+        assertTrue(first, first.startsWith("ur:bytes/1-10001/"))
+
+        assertEquals(FrameResult.Failed("This BC-UR has too many parts."), QRFrameAssembler().receive(first))
+    }
+
+    /**
+     * bbqr inflates `Z` data with no limit. Running out of memory there now ends the scan in
+     * ScanSession; a payload that inflates to more than 4 MiB and still fits is refused here, so it
+     * never reaches the screens that show it. These 5 MiB compress to a few kilobytes.
+     */
+    @Test
+    fun bbqrInflatingPastFourMebibytesIsRefused() {
+        val parts = SplitResult.fromData(ByteArray(5 * 1024 * 1024) { 'a'.code.toByte() }, FileType.UnicodeText).parts
+        val assembler = QRFrameAssembler()
+
+        val results = parts.map { assembler.receive(it) }
+
+        assertEquals(FrameResult.Failed("This BBQr is too large."), results.last())
+    }
 }

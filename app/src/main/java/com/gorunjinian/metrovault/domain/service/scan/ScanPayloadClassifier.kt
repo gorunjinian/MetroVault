@@ -138,7 +138,8 @@ object ScanPayloadClassifier {
                 "crypto-bip39" -> seedFromWords(CryptoBip39.fromCbor(cbor(ur)).words, SeedFormat.UR_BIP39)
                 else -> unsupported("ur:$type QR codes aren't supported.")
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
+            // bcur's CBOR parser recurses without a depth limit: deep nesting overflows the stack
             unsupported("The ur:$type QR code couldn't be decoded.")
         }
     }

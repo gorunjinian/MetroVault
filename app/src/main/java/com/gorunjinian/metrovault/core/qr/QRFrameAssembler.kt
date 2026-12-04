@@ -182,6 +182,12 @@ class QRFrameAssembler {
     private fun receiveUr(text: String): FrameResult {
         if (!text.startsWith("ur:", ignoreCase = true)) return FrameResult.Ignored
         val decoder = urDecoder ?: return FrameResult.Ignored
+        // bcur sizes its decoder by the part count the first frame declares, without a limit: one
+        // `ur:bytes/1-2000000000/…` frame would exhaust the memory. bcur checks that the count in
+        // the fragment matches this one, so bounding this one bounds both.
+        if (declaredUrPartCount(text) > MAX_UR_PARTS) {
+            return FrameResult.Failed("This BC-UR has too many parts.")
+        }
         // False for a different UR type or a part that added nothing new; throws on bad bytewords.
         val accepted = try {
             decoder.receivePart(text)
@@ -221,6 +227,11 @@ class QRFrameAssembler {
                 is ContinuousJoinResult.Complete -> {
                     if (bbqrTotal == 0) bbqrTotal = 1
                     bbqrPartsLeft = 0
+                    // bbqr inflates Z data without a limit; running out of memory doing so ends
+                    // the scan in ScanSession. A result that fits is still refused past the cap.
+                    if (result.joined.data.size > MAX_BBQR_BYTES) {
+                        return FrameResult.Failed("This BBQr is too large.")
+                    }
                     complete(AssembledQR.BBQr(result.joined.fileType, result.joined.data, bbqrTotal))
                 }
             }
@@ -273,8 +284,23 @@ class QRFrameAssembler {
             false
         }
 
+    /** The part count a multi-part UR frame declares (`ur:<type>/<seq>-<count>/…`); 1 when single-part. */
+    private fun declaredUrPartCount(text: String): Long {
+        val count = UR_SEQUENCE.find(text)?.groupValues?.get(1) ?: return 1
+        return count.toLongOrNull() ?: Long.MAX_VALUE
+    }
+
     private companion object {
         /** `p<part>/<total> <data>`, the plain animated format some wallets use for base64 PSBTs. */
         val SIMPLE_FRAME = Regex("^p(\\d{1,4})/(\\d{1,4}) (.*)$", RegexOption.DOT_MATCHES_ALL)
+
+        /** The sequence component of a multi-part UR. Group 1 is the part count. */
+        val UR_SEQUENCE = Regex("^ur:[^/]+/\\d+-(\\d+)/", RegexOption.IGNORE_CASE)
+
+        /** At 100 bytes a part (Sparrow's default) that is 1 MB, more than a camera scans in practice. */
+        const val MAX_UR_PARTS = 10_000
+
+        /** A BBQr without compression can't exceed about 3.5 MB (1295 parts of a version-40 QR). */
+        const val MAX_BBQR_BYTES = 4 * 1024 * 1024
     }
 }
