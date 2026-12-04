@@ -204,6 +204,18 @@ internal object PsbtSigner {
             refusals += FeeVerification.missingPreviousTransactions(psbt, signedInputs, refusals)
             refusals.sortBy { it.inputIndex }
         }
+        // No signature for a transaction that can never be valid (see TransactionValidity). "Sign
+        // Anyway" cannot change that, so a pending previous-transaction refusal is not offered.
+        if (signedCount > 0) {
+            TransactionValidity.invalidReason(psbt)?.let { reason ->
+                AppLog.w(TAG) { "Withholding $signedCount signature(s): $reason" }
+                val invalid = signedInputs.map { InputSigningRefusal.Other(it, reason) }
+                return Either.Left(
+                    (refusals.filterNot { it is InputSigningRefusal.MissingPreviousTransaction } + invalid)
+                        .sortedBy { it.inputIndex }
+                )
+            }
+        }
         // A missing previous transaction is the one refusal the user may override. Until they do,
         // no signature may leave the device: a PSBT with some inputs signed is exactly the first
         // half of the two-round fee attack, so the attempt is reported as refused rather than as a
