@@ -72,6 +72,12 @@ object SilentPaymentReceiveSigner {
             if (!SigHash.isValidTaproot(sighashType)) {
                 return Either.Left(SpSpendingError.UnsupportedSighashType(index, sighashType))
             }
+            // Only DEFAULT or ALL, as PsbtSigner's policy allows: NONE, SINGLE and ANYONECANPAY leave
+            // outputs or other inputs uncommitted, so a coordinator could change them after we sign,
+            // and the review screen does not show the sighash type.
+            if (sighashType != SigHash.SIGHASH_DEFAULT && sighashType != SigHash.SIGHASH_ALL) {
+                return Either.Left(SpSpendingError.UnsupportedSighashType(index, sighashType))
+            }
             val sighash = result.global.tx.hashForSigningTaprootKeyPath(index, spentOutputs, sighashType)
             // No taproot tweak: sign with d as-is (secp256k1 handles BIP-340 even-Y internally).
             val sig = Crypto.signSchnorr(sighash, d, taprootTweak = null)

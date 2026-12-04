@@ -52,7 +52,7 @@ sealed class SpSpendingError {
      */
     data class UnsupportedSighashType(val index: Int, val sighashType: Int) : SpSpendingError() {
         override val message =
-            "Input $index requests sighash type 0x${sighashType.toUInt().toString(16)}, which is not valid for Taproot."
+            "Input $index requests sighash type 0x${sighashType.toUInt().toString(16)}; only SIGHASH_DEFAULT or SIGHASH_ALL is signed."
     }
 
     /** The derived spending key `d = b_spend + tweak` is an invalid scalar (zero or ≥ n). */
