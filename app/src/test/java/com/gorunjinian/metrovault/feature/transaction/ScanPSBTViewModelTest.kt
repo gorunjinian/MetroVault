@@ -83,4 +83,12 @@ class ScanPSBTViewModelTest {
             assertEquals("Refused.", other.reviewMessage)
         }
     }
+
+    @Test
+    fun theSignAnywayNoteSaysWhatSigningTwiceRisks() {
+        // "Sign Anyway" is what a disguised input of the wallet's own (a two-round fee attack) is
+        // refused with, so the note is the last thing between the user and a second signature
+        val note = failure(InputSigningRefusal.MissingPreviousTransaction(0)).reviewMessage
+        assertTrue(note, "Signing the same inputs twice enables a fee attack." in note)
+    }
 }

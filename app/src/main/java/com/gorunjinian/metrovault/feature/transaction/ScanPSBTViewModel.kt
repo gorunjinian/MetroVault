@@ -38,7 +38,8 @@ private const val TAG = "ScanPSBTViewModel"
  * the same inputs twice is the one habit that turns the missing data into an exploitable attack.
  */
 private const val SIGN_ANYWAY_NOTE =
-    "Sign anyway only if you have not signed this transaction before."
+    "Sign anyway only if you have not signed this transaction before. Signing the same inputs " +
+        "twice enables a fee attack."
 
 private const val QR_FAILED = "Couldn't draw that QR code. The previous one is still shown."
 
