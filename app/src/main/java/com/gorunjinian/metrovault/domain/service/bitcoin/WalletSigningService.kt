@@ -114,7 +114,9 @@ class WalletSigningService(
          */
         SEED_NOT_A_COSIGNER,
         /** The scanned seed has an external cosigner's fingerprint but not the key the setup lists */
-        SEED_KEY_MISMATCH
+        SEED_KEY_MISMATCH,
+        /** A PSBT_GLOBAL_XPUB names a registered cosigner but holds another key than the setup lists */
+        GLOBAL_XPUB_MISMATCH
     }
 
     /**
