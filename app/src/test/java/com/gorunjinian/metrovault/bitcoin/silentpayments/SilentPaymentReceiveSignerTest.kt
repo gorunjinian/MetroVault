@@ -114,7 +114,29 @@ class SilentPaymentReceiveSignerTest {
         assertTrue((result as Either.Left).value is SpSpendingError.UnsupportedSighashType)
     }
 
-    /** BIP-341's valid non-default types must still sign, with the byte appended. */
+    /**
+     * SIGHASH_NONE, SINGLE and the ANYONECANPAY variants are valid BIP-341 types, but a signature
+     * with one of them leaves the outputs or the other inputs uncommitted: after it leaves the
+     * device the coordinator can replace the outputs and take the coin. PsbtSigner allows only
+     * DEFAULT and ALL, and the review screen doesn't show the sighash type.
+     */
+    @Test
+    fun refusesSighashTypesThatLeaveOutputsOrInputsUncommitted() {
+        val uncommitting = mapOf(
+            "NONE" to SigHash.SIGHASH_NONE,
+            "SINGLE" to SigHash.SIGHASH_SINGLE,
+            "ALL|ANYONECANPAY" to (SigHash.SIGHASH_ALL or SigHash.SIGHASH_ANYONECANPAY),
+            "NONE|ANYONECANPAY" to (SigHash.SIGHASH_NONE or SigHash.SIGHASH_ANYONECANPAY),
+            "SINGLE|ANYONECANPAY" to (SigHash.SIGHASH_SINGLE or SigHash.SIGHASH_ANYONECANPAY),
+        )
+        for ((name, type) in uncommitting) {
+            val result = SilentPaymentReceiveSigner.signTweakedInputs(spSpendingPsbt(tweak, sighashType = type), keys.spendPrivateKey)
+            assertTrue("SIGHASH_$name must be refused: $result", result is Either.Left)
+            assertTrue((result as Either.Left).value is SpSpendingError.UnsupportedSighashType)
+        }
+    }
+
+    /** SIGHASH_ALL, the one non-default type the policy allows, must still sign, with the byte appended. */
     @Test
     fun signsReceiveSpendWithSighashAll() {
         val psbt = spSpendingPsbt(inputTweak = tweak, sighashType = SigHash.SIGHASH_ALL)
