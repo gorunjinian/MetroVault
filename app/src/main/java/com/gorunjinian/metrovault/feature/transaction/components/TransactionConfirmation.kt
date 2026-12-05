@@ -26,7 +26,7 @@ import com.gorunjinian.metrovault.data.model.PsbtDetails
  * - Outputs labeled CHANGE or RECEIVE when the address belongs to this wallet, and NOT YOURS when
  *   the PSBT claims an output for this wallet that does not derive from its keys
  * - Transaction Summary (net amount sent externally, tx size, fee rate, structure)
- * - Network fee
+ * - Network fee, marked unverified (or unknown) in the warning colours when it cannot be proven
  * - Total amount — excludes any output returning to this wallet (change AND receive self-spends)
  * - Sign and Cancel buttons
  * - Notices pinned above the scrolling content: a signing block, or the refusal from the last
@@ -504,6 +504,8 @@ fun TransactionConfirmation(
             val feeRate = if (psbtDetails.fee != null && psbtDetails.virtualSize > 0) {
                 psbtDetails.fee.toDouble() / psbtDetails.virtualSize
             } else null
+            // Otherwise the fee is only what the PSBT declares, or unknown: shown in warning colours
+            val feeVerified = psbtDetails.fee != null && psbtDetails.feeVerified
             
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -564,14 +566,16 @@ fun TransactionConfirmation(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "Fee Rate:",
+                                text = if (feeVerified) "Fee Rate:" else "Fee Rate (unverified):",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (feeVerified) MaterialTheme.colorScheme.onSurfaceVariant
+                                    else MaterialTheme.colorScheme.error
                             )
                             Text(
                                 text = "%.2f sats/vB".format(rate),
                                 style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (feeVerified) Color.Unspecified else MaterialTheme.colorScheme.error
                             )
                         }
                     }
@@ -597,36 +601,45 @@ fun TransactionConfirmation(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Fee section
-            psbtDetails.fee?.let { fee ->
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer
-                    )
+            // Fee section. Always shown: a fee that is only declared, or unknown, says so and why
+            // rather than disappearing, since it is what exposes an absurd fee before "Sign Anyway".
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (feeVerified) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.errorContainer
+                )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Network Fee:",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Text(
-                            text = formatAmount(fee, showInSats),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                    Text(
+                        text = if (feeVerified || psbtDetails.fee == null) "Network Fee:" else "Network Fee (unverified):",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = psbtDetails.fee?.let { formatAmount(it, showInSats) } ?: "Unknown",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
-
-                Spacer(modifier = Modifier.height(16.dp))
+                if (!feeVerified) {
+                    Text(
+                        text = if (psbtDetails.fee == null) "An input does not state its amount, so the fee cannot be worked out."
+                            else "Previous transactions missing; correct only if you sign these inputs once.",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
+                    )
+                }
             }
 
-            // Total amount (only count payments leaving the wallet; ignore change AND receive self-spends)
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Total amount (only count payments leaving the wallet; ignore change AND receive self-spends).
+            // Includes the fee only when it is known, and says when that fee is unverified.
             val totalAmount = netSent + (psbtDetails.fee ?: 0)
 
             Card(
@@ -643,7 +656,11 @@ fun TransactionConfirmation(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "Total Amount:",
+                            text = when {
+                                feeVerified -> "Total Amount:"
+                                psbtDetails.fee == null -> "Total (excl. fee):"
+                                else -> "Total (unverified):"
+                            },
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold
                         )
@@ -653,7 +670,8 @@ fun TransactionConfirmation(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    if (netSent == 0L) {
+                    // Not when the fee is unverified: then it is what to check, not a reassurance
+                    if (netSent == 0L && feeVerified) {
                         Text(
                             text = "Self-Send — only the fee leaves your wallet",
                             style = MaterialTheme.typography.bodySmall,

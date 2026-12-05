@@ -1,0 +1,52 @@
+package com.gorunjinian.metrovault.domain.service.psbt
+
+import com.gorunjinian.vaultovich.Psbt
+import com.gorunjinian.vaultovich.Satoshi
+
+/**
+ * Transactions that can never be valid, so no signature is released for them. Signing one puts no
+ * funds at risk on its own, but the review screen would show it with a negative fee or none, and a
+ * careful signer refuses to sign SIGHASH_ALL over a transaction that makes no sense.
+ */
+internal object TransactionValidity {
+
+    private val MAX_MONEY = Satoshi.MAX_MONEY.sat
+
+    /**
+     * Why [psbt]'s transaction can never be valid, worded for the user, or null when nothing here
+     * rules it out: it has no outputs (consensus rejects that, and every input would go to fees), its
+     * outputs or its inputs add up to more than 21 million BTC, or its outputs are worth more than its
+     * inputs. The inputs' declared amounts are used; when an input declares none, the input total is
+     * unknown and only the output checks apply.
+     */
+    fun invalidReason(psbt: Psbt): String? {
+        val tx = psbt.global.tx
+        if (tx.txOut.isEmpty()) return "the transaction has no outputs"
+        val totalOut = moneyTotal(tx.txOut.map { it.amount.toLong() })
+            ?: return "the outputs add up to more than 21 million BTC"
+        if (psbt.inputs.any { it.witnessUtxo == null && it.nonWitnessUtxo == null }) return null
+        val amountsIn = runCatching { psbt.inputs.map { PsbtUtils.getInputValue(it) } }.getOrNull() ?: return null
+        val totalIn = moneyTotal(amountsIn) ?: return "the inputs add up to more than 21 million BTC"
+        return if (totalOut > totalIn) {
+            "the outputs ($totalOut sat) are worth more than the inputs ($totalIn sat)"
+        } else {
+            null
+        }
+    }
+
+    /**
+     * The sum of [amounts], or null when it, or an amount (which the decoder already bounds), is
+     * outside 0 to 21 million BTC, the range consensus allows. Checked term by term, so the sum cannot
+     * overflow: `sumOf` would wrap, and about 4,400 outputs of 21 million BTC each would add up to a
+     * negative total that passes the comparison with the inputs.
+     */
+    private fun moneyTotal(amounts: List<Long>): Long? {
+        var total = 0L
+        for (amount in amounts) {
+            if (amount !in 0..MAX_MONEY) return null
+            total += amount  // Both terms are at most MAX_MONEY
+            if (total > MAX_MONEY) return null
+        }
+        return total
+    }
+}

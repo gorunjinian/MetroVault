@@ -128,6 +128,7 @@ internal object PsbtSigner {
         // Inputs we matched to this wallet but then declined to sign. Recorded only when key
         // resolution succeeded, so a non-empty list means "yours, but refused" — never "not yours".
         val refusals = mutableListOf<InputSigningRefusal>()
+        val signedInputs = mutableListOf<Int>()  // For the whole-transaction amount check below
 
         AppLog.d(TAG) { "Signing PSBT with ${psbt.inputs.size} inputs" }
 
@@ -148,6 +149,7 @@ internal object PsbtSigner {
             if (signResult is SignAttempt.Signed) {
                 signedPsbt = signResult.psbt
                 signedCount++
+                signedInputs += index
                 if (signResult.alternativePath != null) {
                     AppLog.d(TAG) { "Input $index signed via alternative path" }
                     alternativePathsUsed.add(signResult.alternativePath)
@@ -168,6 +170,7 @@ internal object PsbtSigner {
                     fallback is SignAttempt.Signed -> {
                         signedPsbt = fallback.psbt
                         signedCount++
+                        signedInputs += index
                         addressLookupInputIndices.add(index)
                         AppLog.w(TAG) {
                             "Input $index signed via address lookup (Stage 3 fallback) — " +
@@ -192,6 +195,27 @@ internal object PsbtSigner {
         }
 
         AppLog.d(TAG) { "Signed $signedCount of ${psbt.inputs.size} inputs" }
+        // The policy above checks only the inputs we sign. An input of ours that the PSBT passes off
+        // as someone else's is skipped as not ours while the fee shown trusts the amount it claims,
+        // so a non-taproot signature in a multi-input transaction also needs every other input's
+        // previous transaction (see FeeVerification). Such a refusal may name an input that is not
+        // ours, but only when one of ours is signed or refused. "Sign Anyway" waives it too.
+        if (!trustWitnessUtxo) {
+            refusals += FeeVerification.missingPreviousTransactions(psbt, signedInputs, refusals)
+            refusals.sortBy { it.inputIndex }
+        }
+        // No signature for a transaction that can never be valid (see TransactionValidity). "Sign
+        // Anyway" cannot change that, so a pending previous-transaction refusal is not offered.
+        if (signedCount > 0) {
+            TransactionValidity.invalidReason(psbt)?.let { reason ->
+                AppLog.w(TAG) { "Withholding $signedCount signature(s): $reason" }
+                val invalid = signedInputs.map { InputSigningRefusal.Other(it, reason) }
+                return Either.Left(
+                    (refusals.filterNot { it is InputSigningRefusal.MissingPreviousTransaction } + invalid)
+                        .sortedBy { it.inputIndex }
+                )
+            }
+        }
         // A missing previous transaction is the one refusal the user may override. Until they do,
         // no signature may leave the device: a PSBT with some inputs signed is exactly the first
         // half of the two-round fee attack, so the attempt is reported as refused rather than as a

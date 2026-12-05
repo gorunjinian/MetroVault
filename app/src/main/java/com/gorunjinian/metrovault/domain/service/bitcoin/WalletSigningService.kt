@@ -15,6 +15,7 @@ import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeed
 import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeedMatch
 import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeedMatcher
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtUtils
+import com.gorunjinian.metrovault.domain.service.psbt.TransactionValidity
 import com.gorunjinian.metrovault.domain.service.silentpayments.SilentPaymentReceiveSigner
 import com.gorunjinian.metrovault.domain.service.silentpayments.SilentPaymentSender
 import com.gorunjinian.metrovault.domain.service.silentpayments.SilentPaymentWalletService
@@ -186,8 +187,11 @@ class WalletSigningService(
                 refusals = signingResult.value.refusals,
             )
             // A pure silent-payment spend: the SP inputs were signed above and there were no other
-            // inputs for the normal signer to handle, so it's still a success.
-            spInputsSigned -> SigningResult.Success(signedPsbt = psbtAfterReceive)
+            // inputs for the normal signer to handle, so it's still a success. Not when the signer
+            // refused an input of ours: a refusal (a missing previous transaction above all) holds
+            // back every signature, the SP ones included, and must reach the user.
+            spInputsSigned && (signingResult as Either.Left).value.isEmpty() ->
+                SigningResult.Success(signedPsbt = psbtAfterReceive)
             else -> {
                 val refusals = (signingResult as Either.Left).value
                 SigningResult.Failure(
@@ -230,6 +234,9 @@ class WalletSigningService(
         if (spSpendPrivateKey == null) {
             return Either.Left(SpSpendingError.NotSilentPaymentWallet.message)
         }
+        // These signatures leave the device even when PsbtSigner signs nothing after them, so they
+        // need the check PsbtSigner applies to its own: none for a transaction that can never be valid.
+        TransactionValidity.invalidReason(parsed)?.let { return Either.Left("Could not be signed: $it") }
 
         return when (val r = SilentPaymentReceiveSigner.signTweakedInputs(parsed, spSpendPrivateKey)) {
             is Either.Right -> {

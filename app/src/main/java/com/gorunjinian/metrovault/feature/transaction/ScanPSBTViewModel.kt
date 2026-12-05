@@ -20,6 +20,7 @@ import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
 import com.gorunjinian.metrovault.domain.service.scan.ScannedPayload
 import com.gorunjinian.metrovault.feature.scan.mismatchMessage
 import com.gorunjinian.metrovault.feature.transaction.components.OutputWithType
+import com.gorunjinian.metrovault.feature.transaction.components.formatAmount
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,7 +38,8 @@ private const val TAG = "ScanPSBTViewModel"
  * the same inputs twice is the one habit that turns the missing data into an exploitable attack.
  */
 private const val SIGN_ANYWAY_NOTE =
-    "Sign anyway only if you have not signed this transaction before."
+    "Sign anyway only if you have not signed any of these inputs before, in this or any other " +
+        "PSBT. Signing the same inputs twice enables a fee attack."
 
 private const val QR_FAILED = "Couldn't draw that QR code. The previous one is still shown."
 
@@ -220,7 +222,9 @@ class ScanPSBTViewModel(application: Application) : AndroidViewModel(application
         return when (signing) {
             null -> review.copy(error = "Something went wrong while signing. Try again.")
             is Wallet.PsbtSigningResult.Failure -> review.copy(
-                error = signing.reviewMessage,
+                // Before waiving, the fee is what to check, and its card may be scrolled out of view
+                error = signing.reviewMessage + (review.details.fee?.takeIf { signing.canSignAnyway }
+                    ?.let { "\n\nFee the PSBT declares (unverified): ${formatAmount(it, showInSats = true)}" } ?: ""),
                 signAnywayAvailable = signing.canSignAnyway
             )
             is Wallet.PsbtSigningResult.Success -> {
