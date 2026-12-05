@@ -4,6 +4,8 @@ import com.gorunjinian.bbqr.FileType
 import com.gorunjinian.bbqr.SplitOptions
 import com.gorunjinian.bbqr.SplitResult
 import com.gorunjinian.bbqr.Version
+import com.gorunjinian.bcur.UR
+import com.gorunjinian.bcur.UREncoder
 import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
 import com.gorunjinian.metrovault.domain.service.scan.InvalidKind
 import com.gorunjinian.metrovault.domain.service.scan.ScanSession
@@ -80,6 +82,22 @@ class ScanSessionTest {
         receive("p1/2 AAA")
         session.reset()
 
+        assertEquals("plain", complete("plain").text)
+    }
+
+    /**
+     * bcur's CBOR parser recurses once per nesting level, with no limit, so a deeply nested
+     * crypto-output overflows the stack. The StackOverflowError escaped every `catch (Exception)` on
+     * the way and ended the camera's frame loop, crashing the app; now it is an undecodable scan and
+     * the scanner keeps working.
+     */
+    @Test
+    fun deeplyNestedCborIsAnUndecodableScanNotACrash() {
+        val nested = ByteArray(200_000) { 0x81.toByte() } + byteArrayOf(0x00)  // [[[ … [0] … ]]]
+
+        val payload = complete(UREncoder.encode(UR("crypto-output", nested))).payload
+
+        assertTrue("$payload", payload is ScannedPayload.Invalid)
         assertEquals("plain", complete("plain").text)
     }
 }
