@@ -31,7 +31,8 @@ internal object PsbtOutputClassifier {
         verify: ((Int) -> OutputOwnership)?,
         scan: (String) -> AddressCheckResult?,
     ): List<PsbtOutputOwnership> = outputAddresses.mapIndexed { index, address ->
-        val verdict = verify?.let { runCatching { it(index) }.getOrNull() }
+        // Ours past the address index bound becomes a Mismatch: shown as a payment, never as change
+        val verdict = verify?.let { runCatching { it(index) }.getOrNull() }?.let { AddressIndexBound.check(it) }
         if (verdict is OutputOwnership.Ours) {
             return@mapIndexed PsbtOutputOwnership.Ours(verdict.isChange)
         }

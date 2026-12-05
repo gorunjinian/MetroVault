@@ -2,6 +2,7 @@ package com.gorunjinian.metrovault.domain.service.multisig
 
 import com.gorunjinian.metrovault.core.logging.AppLog
 import com.gorunjinian.metrovault.data.model.MultisigConfig
+import com.gorunjinian.metrovault.domain.service.psbt.AddressIndexBound
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtUtils
 import com.gorunjinian.vaultovich.OutputOwnership
 import com.gorunjinian.vaultovich.Psbt
@@ -20,7 +21,9 @@ import com.gorunjinian.vaultovich.verifyOutput
  * claimed path must sit under that cosigner's account path, every cosigner must be derived at the
  * same `branch/index`, and the full `k-of-n` script rebuilt from the xpubs we hold must equal the
  * output's real scriptPubKey. Any [OutputOwnership.Mismatch] is treated as tampering and signing is
- * refused. The PSBT-declared index is used directly (no gap-limit scan).
+ * refused. The PSBT-declared index is used directly (no gap-limit scan), so an index at or past
+ * [AddressIndexBound.ADDRESS_INDEX_LIMIT], where the coordinator would never find the change, is
+ * refused as well.
  *
  * Outputs with no our-fingerprint hints are intentionally left alone: they correctly appear as
  * external recipients (money visibly leaving) and are not the concern here.
@@ -61,7 +64,7 @@ class MultisigChangeValidator(
                 continue
             }
 
-            val ownership = psbt.verifyOutput(i, account)
+            val ownership = AddressIndexBound.check(psbt.verifyOutput(i, account))
             if (ownership is OutputOwnership.Mismatch) {
                 AppLog.e(TAG) { "Change validation failed at output $i: ${ownership.reason}" }
                 return Result.Mismatch(i)
