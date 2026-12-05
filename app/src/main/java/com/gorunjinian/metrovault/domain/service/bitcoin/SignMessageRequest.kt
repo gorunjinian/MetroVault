@@ -42,6 +42,30 @@ data class SignMessageRequest(
         else -> walletChainHash
     }
 
+    /**
+     * Whether the requested key is one of the open wallet's: below [accountPath], the account the
+     * wallet uses (`m/84h/0h/0h/0/5` below `m/84h/0h/0h`).
+     */
+    fun isUnder(accountPath: KeyPath): Boolean =
+        keyPath.path.size > accountPath.path.size && keyPath.path.subList(0, accountPath.path.size) == accountPath.path
+
+    /**
+     * What to tell the user before signing with a key outside [accountPath] (null when it is not
+     * known), or null for a key of the wallet's account. A coordinator can name any path, and the
+     * signature ties that key, and the address shown, to the message: for the master key, the
+     * master public key and with it the wallet's fingerprint.
+     */
+    fun outsideAccountWarning(accountPath: KeyPath?): String? {
+        if (accountPath != null && isUnder(accountPath)) return null
+        if (keyPath.path.isEmpty()) {
+            return "This request asks you to sign with your master key (m), not a key of this wallet. " +
+                "The signature would tie your master public key, and so your wallet's fingerprint, to the message."
+        }
+        val account = accountPath?.let { " (${it.asString('h')})" }.orEmpty()
+        return "This request asks you to sign with the key at $displayPath, which is outside this wallet's " +
+            "account$account. Sign only if you expected a request for that key: the signature ties it to the message."
+    }
+
     /** Derive the key at [keyPath] from [masterPrivateKey] and encode its address. */
     fun resolve(
         masterPrivateKey: DeterministicWallet.ExtendedPrivateKey,
@@ -105,8 +129,11 @@ data class SignMessageRequest(
             val json = JSONObject(text)
             val message = json.optString("msg", "")
             if (message.isEmpty()) return null
-            // Coldcard defaults: the master key and a classic (P2PKH) address.
-            val keyPath = parsePath(json.optString("subpath", "m")) ?: return null
+            // Coldcard signs with the master key when `subpath` is missing. Never assumed here: a
+            // signature by the master key ties the wallet's fingerprint to the message, so a request
+            // must name that key ("m") itself.
+            if (!json.has("subpath")) return null
+            val keyPath = parsePath(json.optString("subpath")) ?: return null
             val addressType = if (json.has("addr_fmt")) {
                 when (json.optString("addr_fmt").trim().lowercase()) {
                     "p2pkh" -> MessageSigning.AddressType.P2PKH
