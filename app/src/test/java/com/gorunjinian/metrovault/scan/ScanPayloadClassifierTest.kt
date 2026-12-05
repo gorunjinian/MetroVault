@@ -328,6 +328,18 @@ class ScanPayloadClassifierTest {
     }
 
     @Test
+    fun bip21AmountMustBePlainDecimalBtc() {
+        fun amount(value: String) = text("bitcoin:$mainnetAddress?amount=$value").expect<ScannedPayload.Address>().amountSats
+
+        assertEquals(2_100_000_000_000_000L, amount("21000000"))
+        assertEquals(1L, amount("0.00000001"))
+        // Exponents never reach BigDecimal: 1e100000000 would make it build a 10^8-digit number
+        for (value in listOf("1e100000000", "1E-8", "1e2", "-1", "+1", "0x10", ".5", "1.", "1.000000001", "123456789", " 1", "１")) {
+            assertNull("amount=$value", amount(value))
+        }
+    }
+
+    @Test
     fun silentPaymentAddressCarriesItsKeys() {
         val scanKey = key("m/352'/0'/0'/1'/0").publicKey
         val spendKey = key("m/352'/0'/0'/0'/0").publicKey
