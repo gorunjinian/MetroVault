@@ -22,13 +22,17 @@ internal object AddressIndexBound {
 
     /**
      * [ownership], except that [OutputOwnership.Ours] at [ADDRESS_INDEX_LIMIT] or beyond becomes an
-     * [OutputOwnership.Mismatch]: the review screen then shows the output as a payment flagged as not
-     * the wallet's, and the multisig change gate refuses to sign.
+     * [OutputOwnership.Mismatch], which the multisig change gate refuses to sign. The review screen
+     * uses [isPastLimit] instead, to say the output is the wallet's but untracked.
      */
     fun check(ownership: OutputOwnership): OutputOwnership =
-        if (ownership is OutputOwnership.Ours && ownership.index >= ADDRESS_INDEX_LIMIT) {
+        if (ownership is OutputOwnership.Ours && isPastLimit(ownership)) {
             OutputOwnership.Mismatch("address index ${ownership.index} is at or past the limit of $ADDRESS_INDEX_LIMIT")
         } else {
             ownership
         }
+
+    /** Whether [ownership] proves an output ours at [ADDRESS_INDEX_LIMIT] or beyond. */
+    fun isPastLimit(ownership: OutputOwnership): Boolean =
+        ownership is OutputOwnership.Ours && ownership.index >= ADDRESS_INDEX_LIMIT
 }
