@@ -301,9 +301,15 @@ object ScanPayloadClassifier {
         }.toMap()
     }
 
-    private fun btcToSats(amount: String): Long? = runCatching {
-        BigDecimal(amount).movePointRight(8).longValueExact().takeIf { it > 0 }
-    }.getOrNull()
+    /**
+     * The amount in sats, or null unless [amount] is plain decimal BTC with at most 8 digits each
+     * side of the point. Checked before [BigDecimal] sees it: `1e100000000` is a valid BigDecimal,
+     * and scaling it would build a number of about 10^8 digits.
+     */
+    private fun btcToSats(amount: String): Long? {
+        if (!BIP21_AMOUNT.matches(amount)) return null
+        return runCatching { BigDecimal(amount).movePointRight(8).longValueExact().takeIf { it > 0 } }.getOrNull()
+    }
 
     // ==================== Seeds ====================
 
@@ -577,6 +583,8 @@ object ScanPayloadClassifier {
 
     private val WHITESPACE = Regex("\\s+")
     private val HEX = Regex("^[0-9a-fA-F]+$")
+    /** ASCII digits: Android's `\d` also matches other scripts' digits, which BigDecimal accepts. */
+    private val BIP21_AMOUNT = Regex("""[0-9]{1,8}(\.[0-9]{1,8})?""")
 
     /** `[fingerprint/origin]xpub/children`, origin and children optional. Groups: 1 fp, 2 origin, 3 key, 4 children. */
     private val KEY_EXPRESSION = Regex(
