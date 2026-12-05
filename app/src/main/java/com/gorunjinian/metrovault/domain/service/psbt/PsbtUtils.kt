@@ -121,7 +121,9 @@ internal object PsbtUtils {
                 }
 
                 pos += keyLenBytes
-                if (pos + keyLen > psbtBytes.size) return null
+                // A 0xFF compact size can read as a negative Long, which would move pos backwards
+                // and loop forever. Compare with the bytes left so a huge length cannot overflow.
+                if (keyLen < 0 || keyLen > psbtBytes.size - pos) return null
 
                 val keyStart = pos
                 val keyFirstByte = psbtBytes[pos]
@@ -130,7 +132,7 @@ internal object PsbtUtils {
                 // Read value length
                 val (valueLen, valueLenBytes) = readVarint(psbtBytes, pos)
                 pos += valueLenBytes
-                if (pos + valueLen > psbtBytes.size) return null
+                if (valueLen < 0 || valueLen > psbtBytes.size - pos) return null
 
                 val valueStart = pos
                 pos += valueLen.toInt()

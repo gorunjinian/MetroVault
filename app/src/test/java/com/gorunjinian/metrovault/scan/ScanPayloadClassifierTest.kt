@@ -266,6 +266,16 @@ class ScanPayloadClassifierTest {
         bbqr(FileType.Psbt, "not a psbt".toByteArray()).expectInvalid(InvalidKind.PSBT)
     }
 
+    /**
+     * 15 bytes whose global map declares a negative key length. vaultovich rejects them, and the
+     * retry without global xpubs looped forever inside the scan session, so one QR code froze
+     * every scanner in the app.
+     */
+    @Test(timeout = 10_000)
+    fun psbtWithANegativeLengthIsReportedInsteadOfHangingTheScanner() {
+        text("cHNidP//9/////////8B").expectInvalid(InvalidKind.PSBT)
+    }
+
     @Test
     fun bip322MessagePsbtIsSeparatedFromSpends() {
         val message = scan(ur("crypto-psbt", messagePsbt())).expect<ScannedPayload.MessagePsbt>()
