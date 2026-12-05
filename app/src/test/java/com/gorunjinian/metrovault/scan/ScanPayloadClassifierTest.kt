@@ -579,7 +579,7 @@ class ScanPayloadClassifierTest {
         val damaged = accountZpub.substring(0, index) + replacement + accountZpub.substring(index + 1)
         text(damaged).expectInvalid(InvalidKind.EXTENDED_KEY)
 
-        text(master.encode(DeterministicWallet.xprv)).expectInvalid(InvalidKind.EXTENDED_KEY)
+        text(master.encode(DeterministicWallet.xprv)).expectInvalid(InvalidKind.PRIVATE_KEY)
     }
 
     @Test
@@ -597,7 +597,7 @@ class ScanPayloadClassifierTest {
 
     @Test
     fun urPrivateHdKeyIsRejected() {
-        scan(UREncoder.encode(hdKey(isPrivate = true).toUR())).expectInvalid(InvalidKind.EXTENDED_KEY)
+        scan(UREncoder.encode(hdKey(isPrivate = true).toUR())).expectInvalid(InvalidKind.PRIVATE_KEY)
     }
 
     @Test

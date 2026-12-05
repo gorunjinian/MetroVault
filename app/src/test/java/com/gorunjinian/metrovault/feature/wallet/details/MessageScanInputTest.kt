@@ -12,12 +12,14 @@ import com.gorunjinian.metrovault.feature.scan.addressText
 import com.gorunjinian.metrovault.feature.scan.mismatchMessage
 import com.gorunjinian.metrovault.feature.wallet.details.MessageScanTarget.ADDRESS
 import com.gorunjinian.metrovault.feature.wallet.details.MessageScanTarget.MESSAGE
+import com.gorunjinian.vaultovich.Base58
 import com.gorunjinian.vaultovich.Bip322
 import com.gorunjinian.vaultovich.Block
 import com.gorunjinian.vaultovich.DeterministicWallet
 import com.gorunjinian.vaultovich.KeyPath
 import com.gorunjinian.vaultovich.MessageSigning
 import com.gorunjinian.vaultovich.MnemonicCode
+import com.gorunjinian.vaultovich.PrivateKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -93,8 +95,39 @@ class MessageScanInputTest {
                 assertTrue("$result", result is MessageScanInput.Unusable)
             }
         }
-        val privateKey = ScannedPayload.Invalid(InvalidKind.EXTENDED_KEY, "private")
+        val privateKey = ScannedPayload.Invalid(InvalidKind.PRIVATE_KEY, "private")
         assertEquals(MessageScanInput.Unusable("private"), input(privateKey, MESSAGE, text = "xprv..."))
+    }
+
+    @Test
+    fun seedWordsThatAreNoSeedNeverReachTheFormAndAreNotAskedForAsASeed() {
+        val seed = (List(11) { "abandon" } + "about")
+        val nearMisses = listOf(
+            seed.mapIndexed { i, word -> "${i + 1}. $word" }.joinToString("\n"),
+            (seed + "zoo").joinToString(" "),
+            List(12) { "abandon" }.joinToString(" ")
+        )
+        for (text in nearMisses) {
+            for (target in MessageScanTarget.entries) {
+                assertEquals(
+                    MessageScanInput.Unusable(
+                        "This QR code holds what look like seed words. Don't use them as an address or a message."
+                    ),
+                    input(text, target)
+                )
+            }
+        }
+    }
+
+    @Test
+    fun aWifKeyNeverReachesTheForm() {
+        val wif = PrivateKey(ByteArray(32) { (it + 1).toByte() }).toBase58(Base58.Prefix.SecretKey)
+        for (target in MessageScanTarget.entries) {
+            assertEquals(
+                MessageScanInput.Unusable("This QR code holds a private key, which the scanner doesn't accept."),
+                input(wif, target)
+            )
+        }
     }
 
     @Test

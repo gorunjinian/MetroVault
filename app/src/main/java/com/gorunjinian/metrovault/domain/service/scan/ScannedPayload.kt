@@ -97,7 +97,7 @@ sealed interface ScannedPayload {
     /** A complete serialized transaction; decoded for display only. */
     data class RawTransaction(val hex: String, val txid: String) : ScannedPayload
 
-    /** Text nothing else claimed. */
+    /** Text nothing else claimed. Text holding a secret is never this: see [ScannedSecrets]. */
     data class Text(val text: String) : ScannedPayload
 
     /** Content that looks like [kind] but can't be used, with a reason fit to show the user. */
@@ -153,8 +153,16 @@ enum class InvalidKind {
     ADDRESS,
     SIGN_REQUEST,
     SIGNED_MESSAGE,
+
+    /** Seed words or a SeedQR that aren't a seed MetroVault can use, wherever they appear in the text. */
     SEED,
+
+    /** A damaged extended public key, or a descriptor whose checksum fails. */
     EXTENDED_KEY,
+
+    /** A private key anywhere in the text: extended (`xprv`) or a single key in WIF. */
+    PRIVATE_KEY,
+
     TRANSACTION,
 
     /** A recognized transport carrying something MetroVault doesn't handle. */

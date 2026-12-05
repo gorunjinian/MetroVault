@@ -17,8 +17,8 @@ enum class MessageScanTarget { ADDRESS, MESSAGE }
  *
  * A signing request or an armored signed message is recognized whichever field the scan was
  * started for, since it fills the form itself. Anything else goes to that field: the address, or
- * the message exactly as encoded (the signature commits to every character). A seed is never put
- * in either.
+ * the message exactly as encoded (the signature commits to every character). A seed, seed words
+ * that aren't one, or a private key is never put in either.
  */
 internal sealed interface MessageScanInput {
     /** A PSBT to stage as a message-signing request; a spending PSBT is turned away when staged. */
@@ -74,6 +74,9 @@ internal sealed interface MessageScanInput {
                 message = payload.message
             )
             is ScannedPayload.Seed -> Unusable("This QR code holds a wallet seed. Don't use it as an address or a message.")
+            // Its own reason speaks of seeds as if one were wanted
+            is ScannedPayload.Invalid if payload.kind == InvalidKind.SEED ->
+                Unusable("This QR code holds what look like seed words. Don't use them as an address or a message.")
             else -> null
         }
 
@@ -91,6 +94,7 @@ internal sealed interface MessageScanInput {
             InvalidKind.SIGNED_MESSAGE,
             InvalidKind.SEED,
             InvalidKind.EXTENDED_KEY,
+            InvalidKind.PRIVATE_KEY,
             InvalidKind.UNREADABLE
         )
     }

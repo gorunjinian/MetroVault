@@ -58,7 +58,8 @@ object ScanPayloadClassifier {
     }
 
     /**
-     * Classify text, in order of how specific each form is.
+     * Classify text, in order of how specific each form is. A seed, and then any other secret,
+     * comes before every kind whose text a screen shows or signs.
      *
      * @param byteSegment The single byte-mode segment of a plain QR, needed only for CompactSeedQR
      * @param psbtReplyFormat The reply format for a PSBT found in the text
@@ -72,6 +73,10 @@ object ScanPayloadClassifier {
         if (trimmed.isEmpty()) return ScannedPayload.Text(text)
 
         psbtFromText(trimmed, psbtReplyFormat)?.let { return it }
+
+        // Nothing below claims seed words, SeedQR digits or unreadable bytes, so a seed loses nothing by going first
+        classifySeed(trimmed, text, byteSegment)?.let { return it }
+        ScannedSecrets.find(trimmed)?.let { return it }
 
         if (SignedMessageArmor.isArmored(text)) {
             return SignedMessageArmor.parse(text) ?: ScannedPayload.Invalid(
@@ -95,7 +100,6 @@ object ScanPayloadClassifier {
             classifyAddress(trimmed)?.let { return it }
         }
 
-        classifySeed(trimmed, text, byteSegment)?.let { return it }
         classifyMultisig(trimmed, walletName = null)?.let { return it }
         classifyExtendedKeys(trimmed)?.let { return it }
         transactionFromHex(trimmed)?.let { return it }
@@ -324,7 +328,7 @@ object ScanPayloadClassifier {
             MnemonicCode.validate(normalized)
             ScannedPayload.Seed(normalized, format)
         } catch (_: Exception) {
-            ScannedPayload.Invalid(InvalidKind.SEED, "These look like seed words, but the checksum doesn't match.")
+            ScannedSecrets.unusableWords(normalized)
         }
     }
 
@@ -341,12 +345,8 @@ object ScanPayloadClassifier {
             ?.let { ScannedPayload.MultisigSetup(trimmed, it, walletName) }
 
     private fun classifyExtendedKeys(trimmed: String): ScannedPayload? {
-        if (PRIVATE_EXTENDED_KEY.containsMatchIn(trimmed)) {
-            return ScannedPayload.Invalid(
-                InvalidKind.EXTENDED_KEY,
-                "This QR code holds an extended private key, which the scanner doesn't accept."
-            )
-        }
+        // Text was checked already; a UR account's descriptors come straight here
+        ScannedSecrets.privateKey(trimmed)?.let { return it }
         val isDescriptor = SINGLE_SIG_SCRIPTS.keys.any { descriptorBody(trimmed).startsWith(it) }
         val wholeKey = KEY_EXPRESSION.matchEntire(trimmed)
         if (!isDescriptor && wholeKey == null) return null
@@ -376,12 +376,7 @@ object ScanPayloadClassifier {
     }
 
     private fun hdKeysPayload(hdKeys: List<CryptoHDKey>, fallbackFingerprint: String?): ScannedPayload {
-        if (hdKeys.any { it.isPrivateKey }) {
-            return ScannedPayload.Invalid(
-                InvalidKind.EXTENDED_KEY,
-                "This QR code holds an extended private key, which the scanner doesn't accept."
-            )
-        }
+        if (hdKeys.any { it.isPrivateKey }) return ScannedSecrets.EXTENDED_PRIVATE_KEY
         val keys = hdKeys.map { hdKey ->
             val expression = KEY_EXPRESSION.find(URDescriptors.formatHDKey(hdKey))
                 ?: return unsupported("This key record has no usable extended public key.")
@@ -586,5 +581,4 @@ object ScanPayloadClassifier {
     private val KEY_EXPRESSION = Regex(
         """(?:\[([0-9a-fA-F]{8})((?:/[0-9]+['hH]?)*)])?([xtyzuvYZUV]pub[1-9A-HJ-NP-Za-km-z]{100,120})((?:/(?:[0-9]+['hH]?|\*|<[0-9;]+>))*)"""
     )
-    private val PRIVATE_EXTENDED_KEY = Regex("""[xtyzuvYZUV]prv[1-9A-HJ-NP-Za-km-z]{100,120}""")
 }
