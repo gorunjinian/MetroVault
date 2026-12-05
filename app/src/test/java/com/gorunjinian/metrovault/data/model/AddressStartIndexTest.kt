@@ -1,6 +1,8 @@
 package com.gorunjinian.metrovault.data.model
 
+import com.gorunjinian.metrovault.domain.service.psbt.AddressIndexBound
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -42,5 +44,13 @@ class AddressStartIndexTest {
     @Test
     fun `batch start never goes negative`() {
         assertEquals(0, AddressStartIndex.batchStart(-1))
+    }
+
+    @Test
+    fun `the furthest batch the user can jump to still counts as the wallet's`() {
+        // The review screen flags outputs from ADDRESS_INDEX_LIMIT up as not the wallet's, so the
+        // list must not open on an address at or past it
+        val furthestEnd = AddressStartIndex.batchStart(AddressStartIndex.MAX) + AddressStartIndex.BATCH_SIZE
+        assertTrue(furthestEnd <= AddressIndexBound.ADDRESS_INDEX_LIMIT)
     }
 }

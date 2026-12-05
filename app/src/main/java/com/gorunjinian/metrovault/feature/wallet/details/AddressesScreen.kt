@@ -24,6 +24,7 @@ import com.gorunjinian.metrovault.data.model.AddressStartIndex
 import com.gorunjinian.metrovault.data.model.BitcoinAddress
 import com.gorunjinian.metrovault.data.repository.UserPreferencesRepository
 import com.gorunjinian.metrovault.domain.Wallet
+import com.gorunjinian.metrovault.domain.service.psbt.AddressIndexBound
 import kotlinx.coroutines.launch
 
 /**
@@ -38,6 +39,12 @@ private data class AddressWindow(
     val loadedEnd: Int get() = loadedStart + addresses.size
     val canLoadEarlier: Boolean get() = loadedStart > 0
     val isLoaded: Boolean get() = addresses.isNotEmpty()
+
+    /**
+     * Whether "Show More" has anything left to load. The list ends where outputs stop counting as
+     * the wallet's on the review screen, so it never offers an address the review would flag.
+     */
+    val canLoadMore: Boolean get() = isLoaded && loadedEnd < AddressIndexBound.ADDRESS_INDEX_LIMIT
 
     /** Tab-label suffix: the inclusive index range currently loaded, e.g. "40-79". */
     val rangeLabel: String get() = if (isLoaded) "$loadedStart-${loadedEnd - 1}" else "…"
@@ -122,8 +129,9 @@ fun AddressesScreen(
     }
 
     fun AddressWindow.withMore(isChange: Boolean): AddressWindow {
+        if (!canLoadMore) return this
         val result = wallet.generateAddresses(
-            count = AddressStartIndex.BATCH_SIZE,
+            count = minOf(AddressStartIndex.BATCH_SIZE.toLong(), AddressIndexBound.ADDRESS_INDEX_LIMIT - loadedEnd).toInt(),
             offset = loadedEnd,
             isChange = isChange
         ) ?: return this
@@ -280,7 +288,7 @@ fun AddressesScreen(
                         // Not shown until the window is loaded: otherwise it is the sole item on
                         // first composition, and when the addresses arrive above it the keyed
                         // list would keep it in view and open the screen scrolled to the bottom.
-                        if (window.isLoaded) {
+                        if (window.canLoadMore) {
                             item(key = "show_more") {
                                 Button(
                                     onClick = loadMore,

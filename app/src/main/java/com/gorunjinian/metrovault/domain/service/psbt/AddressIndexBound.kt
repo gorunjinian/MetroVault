@@ -14,8 +14,9 @@ internal object AddressIndexBound {
 
     /**
      * Address indexes from this one up never count as ours. Trezor's path validation caps the
-     * address index at 1,000,000, and the Addresses screen lets the user jump to at most 999,999
-     * (`AddressStartIndex.MAX`), so no address the user can see is affected.
+     * address index at 1,000,000. The Addresses screen lets the user jump to at most 999,999
+     * (`AddressStartIndex.MAX`) and its "Show More" stops here, so no address the user can see is
+     * affected.
      */
     const val ADDRESS_INDEX_LIMIT = 1_000_000L
 
