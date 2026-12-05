@@ -17,6 +17,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.gorunjinian.metrovault.data.model.PsbtDetails
+import com.gorunjinian.metrovault.domain.service.psbt.TransactionValidity
+
+/** Shown for a total past 21 million BTC, which no valid transaction has. */
+private const val OUT_OF_RANGE = "Out of range"
 
 /**
 * Transaction confirmation component for reviewing PSBT details before signing.
@@ -500,7 +504,8 @@ fun TransactionConfirmation(
             
             // ==================== TRANSACTION SUMMARY ====================
             // Sum of outputs leaving this wallet (excludes both change and receive self-spends).
-            val netSent = outputsWithType.filter { !it.isOurAddress }.sumOf { it.output.value }
+            // Summed as the signer sums amounts: null past 21 million BTC, where `sumOf` would wrap.
+            val netSent = TransactionValidity.moneyTotal(outputsWithType.filter { !it.isOurAddress }.map { it.output.value })
             val feeRate = if (psbtDetails.fee != null && psbtDetails.virtualSize > 0) {
                 psbtDetails.fee.toDouble() / psbtDetails.virtualSize
             } else null
@@ -536,9 +541,10 @@ fun TransactionConfirmation(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = formatAmount(netSent, showInSats),
+                            text = netSent?.let { formatAmount(it, showInSats) } ?: OUT_OF_RANGE,
                             style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (netSent != null) Color.Unspecified else MaterialTheme.colorScheme.error
                         )
                     }
                     
@@ -621,15 +627,20 @@ fun TransactionConfirmation(
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
-                        text = psbtDetails.fee?.let { formatAmount(it, showInSats) } ?: "Unknown",
+                        text = psbtDetails.fee?.let { formatAmount(it, showInSats) }
+                            ?: if (psbtDetails.amountsInRange) "Unknown" else OUT_OF_RANGE,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                 }
                 if (!feeVerified) {
                     Text(
-                        text = if (psbtDetails.fee == null) "An input does not state its amount, so the fee cannot be worked out."
-                            else "Previous transactions missing; correct only if you sign these inputs once.",
+                        text = when {
+                            !psbtDetails.amountsInRange ->
+                                "The amounts add up to more than 21 million BTC, so this transaction can never be valid."
+                            psbtDetails.fee == null -> "An input does not state its amount, so the fee cannot be worked out."
+                            else -> "Previous transactions missing; correct only if you sign these inputs once."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
                     )
@@ -639,8 +650,9 @@ fun TransactionConfirmation(
             Spacer(modifier = Modifier.height(16.dp))
 
             // Total amount (only count payments leaving the wallet; ignore change AND receive self-spends).
-            // Includes the fee only when it is known, and says when that fee is unverified.
-            val totalAmount = netSent + (psbtDetails.fee ?: 0)
+            // Includes the fee only when it is known, and says when that fee is unverified. Both terms
+            // are within 21 million BTC either way, so the sum cannot overflow.
+            val totalAmount = netSent?.let { it + (psbtDetails.fee ?: 0) }
 
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -665,7 +677,7 @@ fun TransactionConfirmation(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = formatAmount(totalAmount, showInSats),
+                            text = totalAmount?.let { formatAmount(it, showInSats) } ?: OUT_OF_RANGE,
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold
                         )

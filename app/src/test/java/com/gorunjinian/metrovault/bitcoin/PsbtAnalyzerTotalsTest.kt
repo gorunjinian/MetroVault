@@ -21,9 +21,12 @@ import com.gorunjinian.vaultovich.TxId
 import com.gorunjinian.vaultovich.TxIn
 import com.gorunjinian.vaultovich.TxOut
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.math.BigInteger
 
 /** The totals on the review screen: the fee worked out from the declared amounts. */
 class PsbtAnalyzerTotalsTest {
@@ -70,6 +73,37 @@ class PsbtAnalyzerTotalsTest {
 
     @Test
     fun anOrdinaryFeeIsTheInputsLessTheOutputs() {
-        assertEquals(1_000L, details(100_000, listOf(payment(60_000), payment(39_000))).fee)
+        val details = details(100_000, listOf(payment(60_000), payment(39_000)))
+
+        assertEquals(1_000L, details.fee)
+        assertTrue(details.amountsInRange)
+    }
+
+    /**
+     * Each output is within the decoder's bound of 21 million BTC, but 8,784 of them plus one more
+     * add up to 2^64 + 99,000 sat. Summed with `sumOf` that wraps to 99,000, and the screen showed
+     * a fee of 1,000 sat on a 100,000 sat input.
+     */
+    @Test
+    fun outputsThatWouldWrapAroundAreOutOfRangeNotAnOrdinaryFee() {
+        val maxMoney = Satoshi.MAX_MONEY.sat
+        val rest = BigInteger.TWO.pow(64).add(BigInteger.valueOf(99_000)).subtract(BigInteger.valueOf(maxMoney).multiply(BigInteger.valueOf(8_784)))
+        val outputs = List(8_784) { payment(maxMoney) } + payment(rest.longValueExact())
+        assertTrue("premise: each output is a valid amount", outputs.all { it.amount.sat in 0..maxMoney })
+        assertEquals("premise: sumOf wraps to 99,000", 99_000L, outputs.sumOf { it.amount.sat })
+
+        val details = details(100_000, outputs)
+
+        assertNull("a wrapped total gave a fee of ${details.fee}", details.fee)
+        assertFalse(details.amountsInRange)
+    }
+
+    @Test
+    fun outputsPastTwentyOneMillionBtcAreOutOfRange() {
+        val maxMoney = Satoshi.MAX_MONEY.sat
+        val details = details(maxMoney, listOf(payment(maxMoney), payment(1)))
+
+        assertNull(details.fee)
+        assertFalse(details.amountsInRange)
     }
 }

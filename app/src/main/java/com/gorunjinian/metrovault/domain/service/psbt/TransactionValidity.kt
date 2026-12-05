@@ -38,9 +38,10 @@ internal object TransactionValidity {
      * The sum of [amounts], or null when it, or an amount (which the decoder already bounds), is
      * outside 0 to 21 million BTC, the range consensus allows. Checked term by term, so the sum cannot
      * overflow: `sumOf` would wrap, and about 4,400 outputs of 21 million BTC each would add up to a
-     * negative total that passes the comparison with the inputs.
+     * negative total that passes the comparison with the inputs. The review screen's totals use it
+     * too, so it never shows a wrapped total as an ordinary one.
      */
-    private fun moneyTotal(amounts: List<Long>): Long? {
+    fun moneyTotal(amounts: List<Long>): Long? {
         var total = 0L
         for (amount in amounts) {
             if (amount !in 0..MAX_MONEY) return null

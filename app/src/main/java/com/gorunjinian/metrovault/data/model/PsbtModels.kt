@@ -12,6 +12,9 @@ data class PsbtDetails(
     // False when a signature could be spent with a different fee (see FeeVerification): several
     // inputs, not all taproot, one without its previous transaction. [fee] is then only declared.
     val feeVerified: Boolean,
+    // False when the outputs, or the inputs' declared amounts, add up to more than 21 million BTC
+    // (see TransactionValidity.moneyTotal): the transaction can never be valid, and [fee] is null.
+    val amountsInRange: Boolean = true,
     val virtualSize: Int,  // Transaction size in virtual bytes (vBytes)
     val isMultisig: Boolean = false,  // Whether this is a multisig transaction
     val requiredSignatures: Int = 1,  // m in m-of-n multisig (or 1 for single-sig)
