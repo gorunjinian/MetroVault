@@ -124,6 +124,9 @@ private fun issueLine(issue: KeyIssue, key: ScannedExtendedKey, foundAt: KeyPath
         KeyIssue.BRANCH ->
             "It derives addresses at /${key.childPath}, outside the receive (0) and change (1) branches, " +
                 "so a watch-only wallet would show other addresses."
+        KeyIssue.OTHER_SPEND_PATHS ->
+            "Its taproot descriptor also lets another key or a script spend, so a watch-only wallet built " +
+                "from it shows other addresses, which more than this wallet can spend from."
     }
 
 /**
@@ -204,6 +207,9 @@ fun KeyAddresses.unshownReason(): String? = when (this) {
     is KeyAddresses.OtherBranch ->
         "It derives addresses at /$childPath, outside the receive (0) and change (1) branches, so they aren't shown."
     KeyAddresses.Unreadable -> "This key couldn't be read, so its addresses can't be shown."
+    KeyAddresses.OtherSpendPaths ->
+        "Its taproot descriptor also lets another key or a script spend, so its addresses depend on " +
+            "more than this key and can't be shown from it alone."
 }
 
 /**

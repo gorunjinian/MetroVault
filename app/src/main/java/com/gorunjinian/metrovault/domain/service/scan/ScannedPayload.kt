@@ -116,6 +116,9 @@ sealed interface ScannedPayload {
  *   `<0;1>` multipath step) and its `*` wildcard, as written; null if there are none
  * @property descriptorScript The address type the key's single-sig descriptor wraps it in; null
  *   for a key that didn't come in a descriptor
+ * @property otherSpendPaths Its descriptor is a `tr(` that lets more than its internal key spend:
+ *   another key expression, or a script tree. Its addresses are then not the internal key's alone,
+ *   nor its BIP-86 ones.
  */
 data class ScannedExtendedKey(
     val xpub: String,
@@ -123,7 +126,8 @@ data class ScannedExtendedKey(
     val derivationPath: String?,
     val network: ScanNetwork,
     val childPath: String? = null,
-    val descriptorScript: ScriptType? = null
+    val descriptorScript: ScriptType? = null,
+    val otherSpendPaths: Boolean = false
 )
 
 enum class SignatureEncoding {

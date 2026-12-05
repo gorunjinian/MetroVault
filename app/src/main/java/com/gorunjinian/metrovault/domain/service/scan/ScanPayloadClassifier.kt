@@ -367,7 +367,8 @@ object ScanPayloadClassifier {
                 fingerprint = match.groupValues[1],
                 derivationPath = match.groupValues[2],
                 childPath = match.groupValues[4],
-                descriptorScript = if (isDescriptor) scriptWrapping(trimmed, match.range.first) else null
+                descriptorScript = if (isDescriptor) scriptWrapping(trimmed, match.range.first) else null,
+                otherSpendPaths = isDescriptor && inTaprootWithOtherSpendPaths(trimmed, match.range.first)
             ) ?: return ScannedPayload.Invalid(
                 InvalidKind.EXTENDED_KEY,
                 "An extended public key in this QR code is damaged (its checksum doesn't match)."
@@ -421,7 +422,8 @@ object ScanPayloadClassifier {
         fingerprint: String,
         derivationPath: String,
         childPath: String,
-        descriptorScript: ScriptType?
+        descriptorScript: ScriptType?,
+        otherSpendPaths: Boolean = false
     ): ScannedExtendedKey? {
         val (prefix, data) = runCatching { Base58Check.decodeWithIntPrefix(xpub) }.getOrNull() ?: return null
         if (data.size != EXTENDED_KEY_PAYLOAD_SIZE) return null
@@ -436,7 +438,8 @@ object ScanPayloadClassifier {
             derivationPath = derivationPath.removePrefix("/").ifEmpty { null },
             network = network,
             childPath = childPath.removePrefix("/").ifEmpty { null },
-            descriptorScript = descriptorScript
+            descriptorScript = descriptorScript,
+            otherSpendPaths = otherSpendPaths
         )
     }
 
@@ -449,6 +452,19 @@ object ScanPayloadClassifier {
         val lineStart = text.lastIndexOf('\n', keyStart - 1) + 1
         val prefix = text.substring(lineStart, keyStart).filterNot { it.isWhitespace() }.lowercase()
         return SINGLE_SIG_SCRIPTS[prefix]
+    }
+
+    /**
+     * Whether the key starting at [keyStart] sits in a `tr(` descriptor that lets more than one key
+     * expression spend: its line is not exactly `tr(KEY)` (checksum aside), so it has a second key
+     * or a script tree. Its addresses are then not the internal key's BIP-86 ones, and other keys
+     * or scripts can spend from them.
+     */
+    private fun inTaprootWithOtherSpendPaths(text: String, keyStart: Int): Boolean {
+        val lineStart = text.lastIndexOf('\n', keyStart - 1) + 1
+        val lineEnd = text.indexOf('\n', keyStart).let { if (it < 0) text.length else it }
+        val line = text.substring(lineStart, lineEnd).substringBefore('#').filterNot { it.isWhitespace() }
+        return line.startsWith("tr(", ignoreCase = true) && !SINGLE_KEY_TAPROOT.matches(line)
     }
 
     /**
@@ -582,4 +598,6 @@ object ScanPayloadClassifier {
     private val KEY_EXPRESSION = Regex(
         """(?:\[([0-9a-fA-F]{8})((?:/[0-9]+['hH]?)*)])?([xtyzuvYZUV]pub[1-9A-HJ-NP-Za-km-z]{100,120})((?:/(?:[0-9]+['hH]?|\*|<[0-9;]+>))*)"""
     )
+    /** `tr(KEY)` with nothing else: a single-key taproot descriptor. */
+    private val SINGLE_KEY_TAPROOT = Regex("""(?i:tr)\(""" + KEY_EXPRESSION.pattern + """\)""")
 }
