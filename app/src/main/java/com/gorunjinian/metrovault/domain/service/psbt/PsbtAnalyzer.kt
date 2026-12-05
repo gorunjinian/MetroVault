@@ -212,8 +212,9 @@ internal object PsbtAnalyzer {
             // What the declared amounts give; null when an input declares none, which would count as 0.
             // Unverified when a signature could be spent with a different fee (several inputs, not all
             // taproot, one without its previous transaction): the screen shows it marked as such.
+            // Inputs that all declare 0 (a BIP-322 message PSBT) give a fee of 0, not an unknown one.
             val declaresEveryAmount = psbt.inputs.all { it.witnessUtxo != null || it.nonWitnessUtxo != null }
-            val fee = if (totalInput > 0 && declaresEveryAmount) totalInput - totalOutput else null
+            val fee = if (psbt.inputs.isNotEmpty() && declaresEveryAmount) totalInput - totalOutput else null
             val feeVerified = fee != null && FeeVerification.isFeeVerifiable(psbt)
 
             val virtualSize = PsbtSizeCalculator.calculateVirtualSize(psbt, tx)
