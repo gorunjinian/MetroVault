@@ -15,7 +15,8 @@ import com.gorunjinian.vaultovich.OutputOwnership
  * ours falls back to the gap-limit address scan, which reads nothing from the PSBT.
  *
  * A `Mismatch` the scan cannot place either becomes [PsbtOutputOwnership.ClaimMismatch]: an entry
- * claims the wallet, but the script pays someone else.
+ * claims the wallet, but the script pays someone else. An `Ours` past [AddressIndexBound] becomes
+ * [PsbtOutputOwnership.UntrackedIndex]: it pays the wallet, where no wallet will look.
  */
 internal object PsbtOutputClassifier {
     private const val TAG = "PsbtOutputClassifier"
@@ -31,8 +32,11 @@ internal object PsbtOutputClassifier {
         verify: ((Int) -> OutputOwnership)?,
         scan: (String) -> AddressCheckResult?,
     ): List<PsbtOutputOwnership> = outputAddresses.mapIndexed { index, address ->
-        // Ours past the address index bound becomes a Mismatch: shown as a payment, never as change
-        val verdict = verify?.let { runCatching { it(index) }.getOrNull() }?.let { AddressIndexBound.check(it) }
+        val verdict = verify?.let { runCatching { it(index) }.getOrNull() }
+        // Ours past the address index bound: shown as a payment, never as change
+        if (verdict != null && AddressIndexBound.isPastLimit(verdict)) {
+            return@mapIndexed PsbtOutputOwnership.UntrackedIndex
+        }
         if (verdict is OutputOwnership.Ours) {
             return@mapIndexed PsbtOutputOwnership.Ours(verdict.isChange)
         }
