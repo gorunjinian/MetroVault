@@ -45,11 +45,12 @@ internal object PsbtAnalyzer {
     }
 
     /**
-     * Checks if a PSBT can be finalized (has all required signatures).
-     * A PSBT is finalizable if all inputs meet one of these criteria:
-     * - Single-sig: exactly 1 partial signature (or taproot key sig)
-     * - Multi-sig: at least m partial signatures for m-of-n multisig
-     * - Already finalized
+     * Checks if a PSBT can be finalized (has all required signatures): every input has what
+     * [analyzeInputSignatures] counts as enough, the same count the review screen shows.
+     * - Single-sig: a signature by the key its script commits to (or a taproot key-path signature)
+     * - Multi-sig: at least m signatures by keys in its m-of-n script
+     * - Already finalized: a final scriptSig or witness
+     * - Missing UTXO data: never
      *
      * @param psbtBase64 Base64 encoded PSBT
      * @return true if the PSBT has all required signatures and can be finalized
@@ -59,53 +60,8 @@ internal object PsbtAnalyzer {
             val psbt = PsbtUtils.parsePsbt(psbtBase64) ?: return false
 
             psbt.inputs.all { input ->
-                when (input) {
-                    is Input.WitnessInput.PartiallySignedWitnessInput -> {
-                        // Check for taproot first
-                        if (input.taprootKeySignature != null) {
-                            return@all true
-                        }
-
-                        // Check witness script for multisig pattern
-                        val witnessScript = input.witnessScript
-                        if (witnessScript != null) {
-                            val (isMultisig, m, _) = parseMultisigScript(witnessScript)
-                            if (isMultisig) {
-                                // Multi-sig: need at least m signatures
-                                countSignaturesByScriptKeys(input.partialSigs, witnessScript) >= m
-                            } else {
-                                // Has witness script but not multisig - treat as single-sig
-                                input.partialSigs.isNotEmpty()
-                            }
-                        } else {
-                            // Single-sig P2WPKH: need exactly 1 signature
-                            input.partialSigs.isNotEmpty()
-                        }
-                    }
-                    is Input.NonWitnessInput.PartiallySignedNonWitnessInput -> {
-                        // Check redeem script for multisig pattern
-                        val redeemScript = input.redeemScript
-                        if (redeemScript != null) {
-                            val (isMultisig, m, _) = parseMultisigScript(redeemScript)
-                            if (isMultisig) {
-                                // Multi-sig: need at least m signatures
-                                countSignaturesByScriptKeys(input.partialSigs, redeemScript) >= m
-                            } else {
-                                // Has redeem script but not multisig - treat as single-sig
-                                input.partialSigs.isNotEmpty()
-                            }
-                        } else {
-                            // Single-sig P2PKH: need exactly 1 signature
-                            input.partialSigs.isNotEmpty()
-                        }
-                    }
-                    // Already finalized inputs are fine
-                    is Input.WitnessInput.FinalizedWitnessInput -> true
-                    is Input.NonWitnessInput.FinalizedNonWitnessInput -> true
-                    is Input.FinalizedInputWithoutUtxo -> true
-                    // Missing UTXO data - can't finalize
-                    is Input.PartiallySignedInputWithoutUtxo -> false
-                }
+                val info = analyzeInputSignatures(input)
+                info.currentSignatures >= info.requiredSignatures
             }
         } catch (e: Exception) {
             AppLog.e(TAG) { "Failed to check if PSBT can be finalized: ${e.message}" }
@@ -296,47 +252,79 @@ internal object PsbtAnalyzer {
 
         return when (input) {
             is Input.WitnessInput.PartiallySignedWitnessInput -> {
-                val sigCount = input.partialSigs.size
-
                 // Check witness script for multisig pattern
                 val witnessScript = input.witnessScript
                 if (witnessScript != null) {
                     val (isMs, m, n) = parseMultisigScript(witnessScript)
-                    val count = if (isMs) countSignaturesByScriptKeys(input.partialSigs, witnessScript) else sigCount
+                    val count = if (isMs) countSignaturesByScriptKeys(input.partialSigs, witnessScript) else singleKeySignatures(input, witnessScript)
                     InputSignatureInfo(isMs, m, n, count)
                 } else {
-                    // Single-sig P2WPKH
-                    val hasSig = sigCount > 0 || input.taprootKeySignature != null
-                    InputSignatureInfo(false, 1, 1, if (hasSig) 1 else 0)
+                    // Single-sig: P2WPKH, P2SH-P2WPKH or a taproot key path
+                    InputSignatureInfo(false, 1, 1, singleKeySignatures(input))
                 }
             }
             is Input.NonWitnessInput.PartiallySignedNonWitnessInput -> {
-                val sigCount = input.partialSigs.size
-
                 // Check redeem script for multisig pattern
                 val redeemScript = input.redeemScript
                 if (redeemScript != null) {
                     val (isMs, m, n) = parseMultisigScript(redeemScript)
-                    val count = if (isMs) countSignaturesByScriptKeys(input.partialSigs, redeemScript) else sigCount
+                    val count = if (isMs) countSignaturesByScriptKeys(input.partialSigs, redeemScript) else singleKeySignatures(input)
                     InputSignatureInfo(isMs, m, n, count)
                 } else {
-                    InputSignatureInfo(false, 1, 1, sigCount.coerceAtMost(1))
+                    // Single-sig P2PKH
+                    InputSignatureInfo(false, 1, 1, singleKeySignatures(input))
                 }
             }
-            is Input.WitnessInput.FinalizedWitnessInput -> {
-                // Already finalized - count as fully signed
-                InputSignatureInfo(false, 1, 1, 1)
-            }
-            is Input.NonWitnessInput.FinalizedNonWitnessInput -> {
-                InputSignatureInfo(false, 1, 1, 1)
-            }
-            is Input.FinalizedInputWithoutUtxo -> {
-                InputSignatureInfo(false, 1, 1, 1)
-            }
+            // Finalized: signed only if it carries the final scriptSig or witness that spends it
+            is Input.WitnessInput.FinalizedWitnessInput,
+            is Input.NonWitnessInput.FinalizedNonWitnessInput,
+            is Input.FinalizedInputWithoutUtxo -> InputSignatureInfo(false, 1, 1, finalizedSignatures(input))
             is Input.PartiallySignedInputWithoutUtxo -> {
                 InputSignatureInfo(false, 1, 1, 0)
             }
         }
+    }
+
+    /**
+     * The signature count of an input with a single key: 1 for a taproot key-path signature, or for
+     * a partial signature by the key its spent script commits to (P2WPKH or P2PKH, either one also
+     * behind P2SH or as a [witnessScript], or a script that pushes the key), else 0. A PSBT may carry
+     * PSBT_IN_PARTIAL_SIG entries under any key at all; counting any of them showed a stranger's
+     * signature as the input's own. The signatures themselves are not verified.
+     */
+    private fun singleKeySignatures(input: Input, witnessScript: List<ScriptElt>? = null): Int {
+        if (input.taprootKeySignature != null) return 1
+        val spent = PsbtUtils.getInputScriptPubKey(input)?.toByteArray() ?: return 0
+        val redeemScript = input.redeemScript
+        // Behind P2SH the key is committed to by the redeem script, which must be the one the output hashes
+        var program = when {
+            redeemScript == null -> spent
+            Script.write(Script.pay2sh(redeemScript)).contentEquals(spent) -> Script.write(redeemScript)
+            else -> return 0
+        }
+        // Behind P2WSH, by the witness script, which must be the one the witness program hashes
+        if (witnessScript != null) {
+            if (!Script.write(Script.pay2wsh(witnessScript)).contentEquals(program)) return 0
+            program = Script.write(witnessScript)
+        }
+        return if (input.partialSigs.keys.any { commitsTo(program, it) }) 1 else 0
+    }
+
+    /** Whether [program], a serialized script, pays to [key] or pushes it. */
+    private fun commitsTo(program: ByteArray, key: PublicKey): Boolean =
+        Script.write(Script.pay2wpkh(key)).contentEquals(program) ||
+            Script.write(Script.pay2pkh(key)).contentEquals(program) ||
+            runCatching { Script.parse(program) }.getOrDefault(emptyList()).any { it is OP_PUSHDATA && it.data == key.value }
+
+    /**
+     * 1 for a finalized input that carries the final scriptSig or witness spending it, or that
+     * spends a pay-to-anchor output, which needs neither; else 0. A PSBT can mark an input final
+     * with an empty one, which the finalized transaction could not spend.
+     */
+    private fun finalizedSignatures(input: Input): Int {
+        val hasFinalScript = input.scriptWitness?.stack.orEmpty().isNotEmpty() || input.scriptSig.orEmpty().isNotEmpty()
+        val spendsAnchor = PsbtUtils.getInputScriptPubKey(input)?.toByteArray()?.contentEquals(Script.write(Script.pay2anchor)) == true
+        return if (hasFinalScript || spendsAnchor) 1 else 0
     }
 
     /**
