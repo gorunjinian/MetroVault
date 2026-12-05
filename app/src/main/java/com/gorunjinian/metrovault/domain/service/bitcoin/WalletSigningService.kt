@@ -168,6 +168,11 @@ class WalletSigningService(
             is Either.Right -> r.value
         }
 
+        // Once the SP inputs are signed, the normal signer finding nothing else of ours (a pure
+        // silent-payment spend) is a success, which it reports explicitly. Anything it does not
+        // report as one fails the whole attempt and holds back the SP signatures too: a refusal (a
+        // missing previous transaction above all), and also an empty refusal list, which is what a
+        // parse failure or an exception gives.
         val signingResult = bitcoinService.signPsbt(
             psbtAfterReceive,
             masterPrivateKey,
@@ -176,24 +181,19 @@ class WalletSigningService(
             isTestnet,
             accountPath,
             trustWitnessUtxo = trustWitnessUtxo,
+            acceptNothingToSign = spInputsSigned,
         )
 
-        return when {
-            signingResult is Either.Right -> SigningResult.Success(
+        return when (signingResult) {
+            is Either.Right -> SigningResult.Success(
                 signedPsbt = signingResult.value.signedPsbt,
                 alternativePathsUsed = signingResult.value.alternativePathsUsed,
                 usedAddressLookupFallback = signingResult.value.usedAddressLookupFallback,
                 addressLookupInputIndices = signingResult.value.addressLookupInputIndices,
                 refusals = signingResult.value.refusals,
             )
-            // A pure silent-payment spend: the SP inputs were signed above and there were no other
-            // inputs for the normal signer to handle, so it's still a success. Not when the signer
-            // refused an input of ours: a refusal (a missing previous transaction above all) holds
-            // back every signature, the SP ones included, and must reach the user.
-            spInputsSigned && (signingResult as Either.Left).value.isEmpty() ->
-                SigningResult.Success(signedPsbt = psbtAfterReceive)
-            else -> {
-                val refusals = (signingResult as Either.Left).value
+            is Either.Left -> {
+                val refusals = signingResult.value
                 SigningResult.Failure(
                     SigningError.SIGNING_FAILED,
                     describeSigningFailure(refusals),
