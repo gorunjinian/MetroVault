@@ -302,7 +302,8 @@ internal object PsbtAnalyzer {
                 val witnessScript = input.witnessScript
                 if (witnessScript != null) {
                     val (isMs, m, n) = parseMultisigScript(witnessScript)
-                    InputSignatureInfo(isMs, m, n, countSignaturesByScriptKeys(input.partialSigs, witnessScript))
+                    val count = if (isMs) countSignaturesByScriptKeys(input.partialSigs, witnessScript) else sigCount
+                    InputSignatureInfo(isMs, m, n, count)
                 } else {
                     // Single-sig P2WPKH
                     val hasSig = sigCount > 0 || input.taprootKeySignature != null
@@ -316,7 +317,8 @@ internal object PsbtAnalyzer {
                 val redeemScript = input.redeemScript
                 if (redeemScript != null) {
                     val (isMs, m, n) = parseMultisigScript(redeemScript)
-                    InputSignatureInfo(isMs, m, n, countSignaturesByScriptKeys(input.partialSigs, redeemScript))
+                    val count = if (isMs) countSignaturesByScriptKeys(input.partialSigs, redeemScript) else sigCount
+                    InputSignatureInfo(isMs, m, n, count)
                 } else {
                     InputSignatureInfo(false, 1, 1, sigCount.coerceAtMost(1))
                 }

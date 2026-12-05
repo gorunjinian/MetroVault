@@ -11,11 +11,13 @@ import com.gorunjinian.vaultovich.OutPoint
 import com.gorunjinian.vaultovich.PublicKey
 import com.gorunjinian.vaultovich.Satoshi
 import com.gorunjinian.vaultovich.Script
+import com.gorunjinian.vaultovich.ScriptElt
 import com.gorunjinian.vaultovich.Transaction
 import com.gorunjinian.vaultovich.TxId
 import com.gorunjinian.vaultovich.TxIn
 import com.gorunjinian.vaultovich.TxOut
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -41,20 +43,21 @@ class PsbtAnalyzerSignatureCountTest {
     /** A placeholder DER signature with SIGHASH_ALL; the count never verifies signatures. */
     private val sig = ByteVector("300602010102010101")
 
-    private fun p2wshInput(partialSigs: Map<PublicKey, ByteVector>) = Input.WitnessInput.PartiallySignedWitnessInput(
-        TxOut(Satoshi(100_000), Script.pay2wsh(script)), null, null, partialSigs, emptyMap(),
-        null, script, emptySet(), emptySet(), emptySet(), emptySet(), null, emptyMap(), null, emptyList()
-    )
+    private fun p2wshInput(partialSigs: Map<PublicKey, ByteVector>, witnessScript: List<ScriptElt> = script) =
+        Input.WitnessInput.PartiallySignedWitnessInput(
+            TxOut(Satoshi(100_000), Script.pay2wsh(witnessScript)), null, null, partialSigs, emptyMap(),
+            null, witnessScript, emptySet(), emptySet(), emptySet(), emptySet(), null, emptyMap(), null, emptyList()
+        )
 
-    private fun p2shInput(partialSigs: Map<PublicKey, ByteVector>): Input {
+    private fun p2shInput(partialSigs: Map<PublicKey, ByteVector>, redeemScript: List<ScriptElt> = script): Input {
         val prevTx = Transaction(
             2,
             listOf(TxIn(OutPoint(TxId(ByteVector32.Zeroes), 0xffffffffL), ByteVector.empty, 0xffffffffL)),
-            listOf(TxOut(Satoshi(100_000), Script.pay2sh(script))),
+            listOf(TxOut(Satoshi(100_000), Script.pay2sh(redeemScript))),
             0
         )
         return Input.NonWitnessInput.PartiallySignedNonWitnessInput(
-            prevTx, 0, null, partialSigs, emptyMap(), script, emptySet(), emptySet(), emptySet(), emptySet(), emptyList()
+            prevTx, 0, null, partialSigs, emptyMap(), redeemScript, emptySet(), emptySet(), emptySet(), emptySet(), emptyList()
         )
     }
 
@@ -81,5 +84,18 @@ class PsbtAnalyzerSignatureCountTest {
         assertEquals(1, PsbtAnalyzer.analyzeInputSignatures(p2wshInput(oneCosignerAndAStranger)).currentSignatures)
         assertEquals(1, PsbtAnalyzer.analyzeInputSignatures(p2shInput(oneCosignerAndAStranger)).currentSignatures)
         assertEquals(2, PsbtAnalyzer.analyzeInputSignatures(p2wshInput(mapOf(a to sig, b to sig))).currentSignatures)
+    }
+
+    @Test
+    fun scriptsThatAreNotMultisigKeepTheirCount() {
+        // A nested segwit input that carries only its previous transaction parses as a non-witness
+        // input, and its redeem script pushes a key hash rather than the key
+        val nestedSegwit = PsbtAnalyzer.analyzeInputSignatures(p2shInput(mapOf(a to sig), Script.pay2wpkh(a)))
+        assertFalse(nestedSegwit.isMultisig)
+        assertEquals("a signed input read 0 signatures", 1, nestedSegwit.currentSignatures)
+
+        val keyHashInWitnessScript = PsbtAnalyzer.analyzeInputSignatures(p2wshInput(mapOf(a to sig), Script.pay2pkh(a)))
+        assertFalse(keyHashInWitnessScript.isMultisig)
+        assertEquals(1, keyHashInWitnessScript.currentSignatures)
     }
 }
