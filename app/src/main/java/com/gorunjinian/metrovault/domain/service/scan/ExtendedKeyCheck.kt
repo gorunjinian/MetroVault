@@ -64,7 +64,13 @@ enum class KeyIssue {
     ORIGIN,
 
     /** Its descriptor derives addresses outside the receive (0) and change (1) branches. */
-    BRANCH
+    BRANCH,
+
+    /**
+     * Its descriptor is a `tr(` that lets other keys or a script tree spend too, so it gives other
+     * addresses than this wallet's, which more than this wallet can spend from.
+     */
+    OTHER_SPEND_PATHS
 }
 
 data class KeyCheck(val key: ScannedExtendedKey, val ownership: KeyOwnership)
@@ -120,6 +126,7 @@ object ExtendedKeyChecker {
             if (origin != null && (origin.fingerprint != masterFingerprint || origin.path != foundAt)) add(KeyIssue.ORIGIN)
             val childPath = key.childPath
             if (childPath != null && childPath !in STANDARD_BRANCHES) add(KeyIssue.BRANCH)
+            if (key.otherSpendPaths) add(KeyIssue.OTHER_SPEND_PATHS)
         }
 
         /** The coin type in a BIP-44-style path decides; any other path is on the wallet's network. */

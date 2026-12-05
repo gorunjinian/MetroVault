@@ -35,6 +35,12 @@ sealed interface KeyAddresses {
 
     /** The serialized key holds no usable public key. */
     data object Unreadable : KeyAddresses
+
+    /**
+     * Its `tr(` descriptor lets other keys or a script tree spend too: its addresses depend on
+     * those, so they are not this key's BIP-86 ones.
+     */
+    data object OtherSpendPaths : KeyAddresses
 }
 
 object ScannedKeyAddresses {
@@ -48,6 +54,7 @@ object ScannedKeyAddresses {
             ?: return KeyAddresses.Unreadable
         if (data.size != EXTENDED_KEY_PAYLOAD_SIZE) return KeyAddresses.Unreadable
 
+        if (key.otherSpendPaths) return KeyAddresses.OtherSpendPaths
         val scriptType = when (val kind = addressKind(key, prefix)) {
             is Kind.SingleSig -> kind.scriptType
             Kind.Multisig -> return KeyAddresses.Multisig
