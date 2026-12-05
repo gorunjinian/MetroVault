@@ -151,6 +151,21 @@ class UserPreferencesRepository(context: Context) {
         }
     }
 
+    /**
+     * Turns biometrics on for [target] once its slot is stored, both settings in one synchronous
+     * write (see [BiometricTargetPreference.commitEnabled]). Blocks on storage: call it off the
+     * main thread, right after the slot.
+     *
+     * @return whether the settings were written
+     */
+    fun enableBiometrics(target: String): Boolean {
+        if (target !in listOf(BIOMETRIC_TARGET_MAIN, BIOMETRIC_TARGET_DECOY, BIOMETRIC_TARGET_DURESS)) return false
+        if (!BiometricTargetPreference.commitEnabled(prefs, KEY_BIOMETRICS_ENABLED, target)) return false
+        _biometricsEnabled.value = true
+        _biometricTarget.value = target
+        return true
+    }
+
     fun setAutoOpenSingleWalletMain(enabled: Boolean) =
         setAutoOpenSingleWallet(main = enabled, decoy = _autoOpenSingleWalletDecoy.value)
 
