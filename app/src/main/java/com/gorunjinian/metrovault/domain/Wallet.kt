@@ -32,6 +32,7 @@ import com.gorunjinian.metrovault.domain.service.multisig.BSMS
 import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeed
 import com.gorunjinian.metrovault.domain.service.multisig.MultisigAddressService
 import com.gorunjinian.metrovault.domain.service.multisig.MultisigChangeValidator
+import com.gorunjinian.metrovault.domain.service.psbt.MessageSigningShape
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtOutputClassifier
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtService
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtUtils
@@ -621,12 +622,20 @@ class   Wallet(context: Context) : WalletPassphrases {
      * @param cosignerSeed For a multisig wallet with [getCosignersToScan], the seed the user just
      *   scanned for one of them. Nothing is signed unless it proves to be one; the failure is then
      *   [WalletSigningService.SigningError.SEED_NOT_A_COSIGNER] or `SEED_KEY_MISMATCH`.
+     * @param messageSigning True only from Sign Message, which has checked the PSBT against the
+     *   address and message it shows. Otherwise a PSBT shaped like a BIP-322 message-signing request
+     *   is refused ([MessageSigningShape]), labelled as one or not.
      */
     fun signPsbt(
         psbtString: String,
         trustWitnessUtxo: Boolean = false,
-        cosignerSeed: CosignerSeed? = null
+        cosignerSeed: CosignerSeed? = null,
+        messageSigning: Boolean = false,
     ): PsbtSigningResult {
+        if (!messageSigning && PsbtUtils.parsePsbt(psbtString)?.let(MessageSigningShape::matches) == true) {
+            return PsbtSigningResult.Failure(WalletSigningService.SigningError.MESSAGE_SIGNING_REQUEST, MessageSigningShape.REFUSAL)
+        }
+
         // Check for stateless wallet first (no activeWalletId needed)
         val statelessState = statelessWalletManager.get()
         if (statelessState != null) {
@@ -724,6 +733,7 @@ class   Wallet(context: Context) : WalletPassphrases {
      * refused transaction never asks for a cosigner seed held off the phone.
      */
     fun signingBlockedReason(psbtString: String): String? {
+        if (PsbtUtils.parsePsbt(psbtString)?.let(MessageSigningShape::matches) == true) return MessageSigningShape.REFUSAL
         if (statelessWalletManager.get() != null) return null
         val metadata = activeWalletId?.let { secureStorage.loadWalletMetadata(it, isDecoyMode) } ?: return null
         return multisigGateFailure(metadata, psbtString)?.message
