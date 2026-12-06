@@ -2,6 +2,7 @@ package com.gorunjinian.metrovault.domain.service.bitcoin
 
 import com.gorunjinian.metrovault.data.model.DerivationPaths
 import com.gorunjinian.metrovault.domain.Wallet
+import com.gorunjinian.metrovault.domain.service.psbt.MessageSigningShape
 import com.gorunjinian.vaultovich.Bip322
 import com.gorunjinian.vaultovich.Block
 import com.gorunjinian.vaultovich.BlockHash
@@ -152,13 +153,25 @@ object WalletMessageSigner {
         }
         val parsed = (Psbt.read(psbtBytes) as? Either.Right)?.value
             ?: return Result.failure(Exception("Could not parse the scanned PSBT"))
+        return messagePsbtRequest(parsed, walletChainHash(wallet))
+    }
 
+    /**
+     * The request [psbt] makes, for [parseMessagePsbtRequest]. A PSBT without the message field is
+     * a transaction for Sign PSBT, unless it is shaped like a message-signing request
+     * ([MessageSigningShape]): Sign PSBT refuses that one, so the user is told what is missing
+     * rather than sent there.
+     */
+    internal fun messagePsbtRequest(psbt: Psbt, chainHash: BlockHash): Result<Bip322.MessagePsbtRequest> {
         val request = try {
-            Bip322.parseMessagePsbt(parsed, walletChainHash(wallet))
+            Bip322.parseMessagePsbt(psbt, chainHash)
         } catch (e: IllegalArgumentException) {
             return Result.failure(Exception(e.message ?: "Invalid message-signing PSBT"))
         } ?: return Result.failure(
-            Exception("The scanned PSBT is a transaction, not a message-signing request — use Sign PSBT instead.")
+            Exception(
+                if (MessageSigningShape.matches(psbt)) MessageSigningShape.NO_MESSAGE
+                else "The scanned PSBT is a transaction, not a message-signing request — use Sign PSBT instead."
+            )
         )
         return Result.success(request)
     }

@@ -48,15 +48,20 @@ class ScanPSBTViewModelTest {
     }
 
     @Test
-    fun aMessageSigningPsbtIsSentToSignMessage() {
+    fun aMessageSigningPsbtPointsToSignMessage() {
         // The review has no place for the message, so signing here would sign it unseen
         val messagePsbt = ScannedPayload.MessagePsbt("cHNidP8BAAoCAAAAAAAAAAAAAA==", OutputFormat.UR_LEGACY, emptySet())
         val viewModel = viewModel()
         viewModel.begin(null)
 
         assertFalse(viewModel.onScan(CompletedScan(messagePsbt, null)))
-        val stage = viewModel.uiState.value.stage as Stage.Scanning
-        assertTrue(stage.error, "Sign/Verify Message" in stage.error)
+        assertEquals(
+            Stage.Scanning(
+                "This QR code holds a message-signing request, not a transaction to sign. " +
+                    "Sign it from Sign/Verify Message, which shows you the message first."
+            ),
+            viewModel.uiState.value.stage
+        )
     }
 
     @Test

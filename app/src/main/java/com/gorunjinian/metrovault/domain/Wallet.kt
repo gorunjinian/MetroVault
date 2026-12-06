@@ -624,7 +624,7 @@ class   Wallet(context: Context) : WalletPassphrases {
      *   [WalletSigningService.SigningError.SEED_NOT_A_COSIGNER] or `SEED_KEY_MISMATCH`.
      * @param messageSigning True only from Sign Message, which has checked the PSBT against the
      *   address and message it shows. Otherwise a PSBT shaped like a BIP-322 message-signing request
-     *   is refused ([MessageSigningShape]), labelled as one or not.
+     *   is refused ([MessageSigningShape]), labeled as one or not.
      */
     fun signPsbt(
         psbtString: String,

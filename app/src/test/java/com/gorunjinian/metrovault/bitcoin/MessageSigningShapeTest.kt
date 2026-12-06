@@ -1,5 +1,6 @@
 package com.gorunjinian.metrovault.bitcoin
 
+import com.gorunjinian.metrovault.domain.service.bitcoin.WalletMessageSigner
 import com.gorunjinian.metrovault.domain.service.psbt.MessageSigningShape
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtSigner
 import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
@@ -62,10 +63,15 @@ class MessageSigningShapeTest {
 
     private val chain = Block.LivenetGenesisBlock.hash
     private val address = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"
-    private val message = "I authorise the transfer of my account to the bearer of this signature."
+    private val message = "I authorize the transfer of my account to the bearer of this signature."
 
-    private fun witnessInput(utxo: TxOut, key: Pair<PublicKey, KeyPathWithMaster>) = Input.WitnessInput.PartiallySignedWitnessInput(
-        utxo, null, null, emptyMap(), mapOf(key),
+    /** An input spending [utxo]: ours when it names [key], and carrying [previousTx] when given. */
+    private fun witnessInput(
+        utxo: TxOut,
+        key: Pair<PublicKey, KeyPathWithMaster>?,
+        previousTx: Transaction? = null,
+    ) = Input.WitnessInput.PartiallySignedWitnessInput(
+        utxo, previousTx, null, emptyMap(), listOfNotNull(key).toMap(),
         null, null, emptySet(), emptySet(), emptySet(), emptySet(), null, emptyMap(), null, emptyList()
     )
 
@@ -82,20 +88,23 @@ class MessageSigningShapeTest {
     }
 
     /** A message-signing PSBT for [message] to [address], as Sparrow writes it, with its message field or without. */
-    private fun messageRequest(labelled: Boolean, version: Long = 0): Psbt {
-        val toSpend = Bip322.toSpend(ByteVector(Script.write(Script.pay2wpkh(receiveKey.first))), message)
+    private fun messageRequest(labeled: Boolean, version: Long = 0): Psbt {
+        val toSpend = toSpend()
         val toSign = Bip322.toSign(toSpend).copy(version = version)
         val label = DataEntry(ByteVector(byteArrayOf(Bip322.PSBT_GLOBAL_GENERIC_SIGNED_MESSAGE)), ByteVector(message.encodeToByteArray()))
-        return psbt(toSign, listOf(witnessInput(toSpend.txOut[0], receiveKey)), if (labelled) listOf(label) else emptyList())
+        return psbt(toSign, listOf(witnessInput(toSpend.txOut[0], receiveKey)), if (labeled) listOf(label) else emptyList())
     }
+
+    /** BIP-322's virtual funding transaction for [message] to [address]. */
+    private fun toSpend() = Bip322.toSpend(ByteVector(Script.write(Script.pay2wpkh(receiveKey.first))), message)
 
     private fun sign(psbt: Psbt) = PsbtSigner.signParsedPsbt(
         psbt, master, accountKey, ScriptType.P2WPKH, isTestnet = false, accountPath = accountPath,
     )
 
     @Test
-    fun anUnlabelledMessageRequestIsRefusedBySignPsbt() {
-        val request = messageRequest(labelled = false)
+    fun anUnlabeledMessageRequestIsRefusedBySignPsbt() {
+        val request = messageRequest(labeled = false)
         assertNull("premise: without its label it reads as a transaction", Bip322.parseMessagePsbt(request, chain))
         // The signer itself would sign it, and the signature is a BIP-322 signature for the message
         val signed = sign(request)
@@ -108,15 +117,57 @@ class MessageSigningShapeTest {
     }
 
     @Test
-    fun aLabelledRequestOrOneWithAnotherVersionIsRefusedToo() {
-        assertTrue(MessageSigningShape.matches(messageRequest(labelled = true)))
+    fun aLabeledRequestOrOneWithAnotherVersionIsRefusedToo() {
+        assertTrue(MessageSigningShape.matches(messageRequest(labeled = true)))
         // BIP-322's full format allows another version: it still spends and pays nothing
-        assertTrue(MessageSigningShape.matches(messageRequest(labelled = false, version = 2)))
+        assertTrue(MessageSigningShape.matches(messageRequest(labeled = false, version = 2)))
+    }
+
+    @Test
+    fun aProofOfFundsRequestIsRefusedToo() {
+        // The full format may add inputs holding coins, as proof of funds; here a stranger's, with
+        // its previous transaction. The to_spend input still declares 0 sat: the signature commits
+        // to its amount, and a verifier takes that from to_spend
+        val toSpend = toSpend()
+        val coin = TxOut(Satoshi(10_000), Script.pay2wpkh(stranger))
+        val coinTx = Transaction(2, listOf(TxIn(OutPoint(TxId(ByteVector32.One), 0L), ByteVector.empty, 0L)), listOf(coin), 0)
+        val base = Bip322.toSign(toSpend)
+        val toSign = base.copy(version = 2, txIn = base.txIn + TxIn(OutPoint(coinTx.txid, 0L), ByteVector.empty, 0L))
+        val request = psbt(toSign, listOf(witnessInput(toSpend.txOut[0], receiveKey, toSpend), witnessInput(coin, null, coinTx)))
+
+        // Every input carries its previous transaction, so the signer signs ours without "Sign Anyway"
+        val signed = sign(request)
+        assertTrue("premise: the signer signs it: $signed", signed is Either.Right)
+        assertEquals(1, (signed as Either.Right).value.psbt.inputs[0].partialSigs.size)
+
+        assertTrue(MessageSigningShape.matches(request))
+    }
+
+    @Test
+    fun signMessageSaysWhatAnUnlabeledRequestLacks() {
+        // Sign PSBT refuses it, so sending the user there would send them straight back
+        val unlabeled = WalletMessageSigner.messagePsbtRequest(messageRequest(labeled = false), chain)
+        assertEquals(MessageSigningShape.NO_MESSAGE, unlabeled.exceptionOrNull()?.message)
+
+        val funding = TxIn(OutPoint(TxId(ByteVector32.Zeroes), 1L), ByteVector.empty, 0xfffffffdL)
+        val payment = Transaction(2, listOf(funding), listOf(TxOut(Satoshi(30_000), Script.pay2wpkh(stranger))), 0)
+        val transaction = WalletMessageSigner.messagePsbtRequest(
+            psbt(payment, listOf(witnessInput(TxOut(Satoshi(50_000), Script.pay2wpkh(receiveKey.first)), receiveKey))), chain
+        )
+        assertEquals(
+            "The scanned PSBT is a transaction, not a message-signing request — use Sign PSBT instead.",
+            transaction.exceptionOrNull()?.message
+        )
+
+        assertEquals(
+            Bip322.MessagePsbtRequest(address, message),
+            WalletMessageSigner.messagePsbtRequest(messageRequest(labeled = true), chain).getOrNull()
+        )
     }
 
     @Test
     fun signMessageStillSignsTheSameRequest() {
-        val request = messageRequest(labelled = true)
+        val request = messageRequest(labeled = true)
         val shown = Bip322.parseMessagePsbt(request, chain)
         assertEquals(Bip322.MessagePsbtRequest(address, message), shown)
 
