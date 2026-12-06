@@ -301,9 +301,15 @@ object ScanPayloadClassifier {
         }.toMap()
     }
 
-    private fun btcToSats(amount: String): Long? = runCatching {
-        BigDecimal(amount).movePointRight(8).longValueExact().takeIf { it > 0 }
-    }.getOrNull()
+    /**
+     * BIP-21 writes the amount in plain decimal BTC, so its shape is checked before [BigDecimal]
+     * sees it. An exponent such as `1e100000000` or a string of a million digits has no place in
+     * BIP-21, and refusing it here keeps the work small whatever `BigDecimal` the device has.
+     */
+    private fun btcToSats(amount: String): Long? {
+        if (!BIP21_AMOUNT.matches(amount)) return null
+        return runCatching { BigDecimal(amount).movePointRight(8).longValueExact().takeIf { it > 0 } }.getOrNull()
+    }
 
     // ==================== Seeds ====================
 
@@ -345,35 +351,44 @@ object ScanPayloadClassifier {
         MultisigDescriptorParser.detectFormat(trimmed)
             ?.let { ScannedPayload.MultisigSetup(trimmed, it, walletName) }
 
+    /**
+     * A bare key expression, or single-key descriptors one per line. A descriptor with anything
+     * besides its one key (a taproot script tree, a second key) is refused whole: those can spend
+     * too, so no key in it says what a watch-only wallet built from it would hold.
+     */
     private fun classifyExtendedKeys(trimmed: String): ScannedPayload? {
         // Text was checked already; a UR account's descriptors come straight here
         ScannedSecrets.privateKey(trimmed)?.let { return it }
-        val isDescriptor = SINGLE_SIG_SCRIPTS.keys.any { descriptorBody(trimmed).startsWith(it) }
-        val wholeKey = KEY_EXPRESSION.matchEntire(trimmed)
-        if (!isDescriptor && wholeKey == null) return null
+        KEY_EXPRESSION.matchEntire(trimmed)?.let { return extendedKeys(listOf(it to null), descriptor = null) }
 
-        val matches = wholeKey?.let { listOf(it) } ?: KEY_EXPRESSION.findAll(trimmed).toList()
-        if (matches.isEmpty()) return null
-        if (isDescriptor && !descriptorChecksumsMatch(trimmed)) {
+        val body = descriptorBody(trimmed)
+        if (SINGLE_SIG_SCRIPTS.keys.none { body.startsWith(it) } || !KEY_EXPRESSION.containsMatchIn(trimmed)) return null
+        if (!descriptorChecksumsMatch(trimmed)) {
             return ScannedPayload.Invalid(
                 InvalidKind.EXTENDED_KEY,
                 "This descriptor's checksum doesn't match its contents. It may have been altered or " +
                     "damaged on the way here; export it again."
             )
         }
-        val keys = matches.map { match ->
+        val keys = descriptorLines(trimmed).map { line -> singleKeyDescriptor(line) ?: return notSingleKey(line) }
+        return extendedKeys(keys, descriptor = trimmed)
+    }
+
+    /** Each key expression with the script of the descriptor it came in, if any. */
+    private fun extendedKeys(matches: List<Pair<MatchResult, ScriptType?>>, descriptor: String?): ScannedPayload {
+        val keys = matches.map { (match, script) ->
             scannedKey(
                 xpub = match.groupValues[3],
                 fingerprint = match.groupValues[1],
                 derivationPath = match.groupValues[2],
                 childPath = match.groupValues[4],
-                descriptorScript = if (isDescriptor) scriptWrapping(trimmed, match.range.first) else null
+                descriptorScript = script
             ) ?: return ScannedPayload.Invalid(
                 InvalidKind.EXTENDED_KEY,
                 "An extended public key in this QR code is damaged (its checksum doesn't match)."
             )
         }
-        return ScannedPayload.ExtendedKeys(keys, descriptor = trimmed.takeIf { isDescriptor })
+        return ScannedPayload.ExtendedKeys(keys, descriptor)
     }
 
     private fun hdKeysPayload(hdKeys: List<CryptoHDKey>, fallbackFingerprint: String?): ScannedPayload {
@@ -441,15 +456,30 @@ object ScanPayloadClassifier {
     }
 
     /**
-     * The address type of the single-sig descriptor that wraps the key starting at [keyStart]: the
-     * text between the start of its line and the key must be exactly one wrapper, so a key nested
-     * deeper (in a script tree, say) gets none.
+     * [line] as exactly one single-sig wrapper around one key expression: its script and the key.
+     * `tr(` with a script tree after its key, or a second key anywhere, isn't one.
      */
-    private fun scriptWrapping(text: String, keyStart: Int): ScriptType? {
-        val lineStart = text.lastIndexOf('\n', keyStart - 1) + 1
-        val prefix = text.substring(lineStart, keyStart).filterNot { it.isWhitespace() }.lowercase()
-        return SINGLE_SIG_SCRIPTS[prefix]
-    }
+    private fun singleKeyDescriptor(line: String): Pair<MatchResult, ScriptType>? =
+        SINGLE_SIG_SCRIPTS.firstNotNullOfOrNull { (wrapper, script) ->
+            // Every wrapper ends in '(' and every closer is ')', so the two never overlap
+            val closers = ")".repeat(wrapper.count { it == '(' })
+            if (line.startsWith(wrapper, ignoreCase = true) && line.endsWith(closers)) {
+                KEY_EXPRESSION.matchEntire(line.substring(wrapper.length, line.length - closers.length))?.let { it to script }
+            } else {
+                null
+            }
+        }
+
+    private fun notSingleKey(line: String) = ScannedPayload.Invalid(
+        InvalidKind.EXTENDED_KEY,
+        if (line.startsWith("tr(", ignoreCase = true) && ',' in line) {
+            "This taproot descriptor adds other keys or scripts to its own key, and they can spend too. " +
+                "MetroVault checks only single-key descriptors, so it can't check this one."
+        } else {
+            "This isn't a single-key descriptor. MetroVault checks only single-key descriptors, one per " +
+                "line, so it can't check this one."
+        }
+    )
 
     /**
      * BIP-380: every descriptor line's `#checksum`, when present, matches the text before it. The
@@ -472,6 +502,13 @@ object ScanPayloadClassifier {
         .substringBefore('#')
         .filterNot { it.isWhitespace() }
         .lowercase()
+
+    /** Each descriptor of an export, comment lines left out, without its checksum or whitespace. */
+    private fun descriptorLines(text: String): List<String> = text.lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && !it.startsWith("#") }
+        .map { line -> line.substringBefore('#').filterNot { it.isWhitespace() } }
+        .toList()
 
     // ==================== Transactions ====================
 
@@ -552,6 +589,13 @@ object ScanPayloadClassifier {
 
     private const val TAG = "ScanPayloadClassifier"
     private const val BIP21_SCHEME = "bitcoin:"
+
+    /**
+     * Decimal BTC as BIP-21's grammar allows it (`1`, `1.`, `.5`, `0.0015`). Eight digits on each
+     * side of the point hold every amount up to the 21 million coin supply, to the satoshi. `[0-9]`
+     * rather than `\d`, which matches every Unicode digit on Android's ICU-based regex.
+     */
+    private val BIP21_AMOUNT = Regex("""[0-9]{1,8}(\.[0-9]{0,8})?|\.[0-9]{1,8}""")
     private const val PSBT_BASE64_PREFIX = "cHNidP"
     private const val PSBT_HEX_PREFIX = "70736274ff"
     private val PSBT_MAGIC = byteArrayOf(0x70, 0x73, 0x62, 0x74, 0xff.toByte())

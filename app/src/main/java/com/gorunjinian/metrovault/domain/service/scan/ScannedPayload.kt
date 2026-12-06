@@ -85,7 +85,7 @@ sealed interface ScannedPayload {
 
     /**
      * Extended public keys from a coordinator or another signer: a bare xpub, a key expression,
-     * a single-sig descriptor, or a UR key/account record.
+     * single-key descriptors (one per line, nothing beside the key), or a UR key/account record.
      *
      * @property descriptor The descriptor text the keys came from, if any
      */
@@ -157,7 +157,7 @@ enum class InvalidKind {
     /** Seed words or a SeedQR that aren't a seed MetroVault can use, wherever they appear in the text. */
     SEED,
 
-    /** A damaged extended public key, or a descriptor whose checksum fails. */
+    /** A damaged extended public key, or a descriptor whose checksum fails or that holds more than one key. */
     EXTENDED_KEY,
 
     /** A private key anywhere in the text: extended (`xprv`) or a single key in WIF. */

@@ -1,7 +1,7 @@
 [versions]
 agp = "9.5.3"
-bbqr = "1.0.3"
-bcur-kotlin = "1.0.5"
+bbqr = "1.1.0"
+bcur-kotlin = "1.1.0"
 kotlin = "2.4.21"
 core-ktx = "1.19.1"
 appcompat = "1.8.0"

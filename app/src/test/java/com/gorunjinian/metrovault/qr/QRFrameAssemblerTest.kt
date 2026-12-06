@@ -276,4 +276,31 @@ class QRFrameAssemblerTest {
 
         assertEquals(FrameResult.Failed("This BBQr is too large."), results.last())
     }
+
+    /**
+     * A `p1/n` animation may have 9999 parts of a few thousand characters each, tens of millions of
+     * characters joined and then classified. A part that takes the text past 4 Mi characters ends
+     * the scan instead.
+     */
+    @Test
+    fun simplePartsPastFourMebicharactersAreRefused() {
+        val limit = 4 * 1024 * 1024
+        val assembler = QRFrameAssembler()
+
+        assertTrue(assembler.receive("p1/3 " + "A".repeat(limit / 2)) is FrameResult.Progress)
+        assertTrue(assembler.receive("p2/3 " + "B".repeat(limit / 2)) is FrameResult.Progress)
+
+        assertEquals(FrameResult.Failed("This QR code is too large."), assembler.receive("p3/3 C"))
+    }
+
+    @Test
+    fun simplePartsJoiningToExactlyTheLimitAreAccepted() {
+        val limit = 4 * 1024 * 1024
+        val assembler = QRFrameAssembler()
+        assembler.receive("p1/2 " + "A".repeat(limit - 1))
+
+        val text = (assembler.receive("p2/2 B") as FrameResult.Complete).payload.asText()
+
+        assertEquals(limit, text.text.length)
+    }
 }

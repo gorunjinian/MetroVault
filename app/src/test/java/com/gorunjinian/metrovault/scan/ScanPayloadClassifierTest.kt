@@ -322,6 +322,37 @@ class ScanPayloadClassifierTest {
         assertEquals("a+b", address.message)
     }
 
+    /** BIP-21's grammar: digits, an optional point and more digits, with either side possibly empty. */
+    @Test
+    fun bip21AmountsInPlainDecimalAreRead() {
+        fun sats(amount: String) = text("bitcoin:$mainnetAddress?amount=$amount").expect<ScannedPayload.Address>().amountSats
+
+        assertEquals(100_000_000L, sats("1"))
+        assertEquals(100_000_000L, sats("1."))
+        assertEquals(50_000_000L, sats(".5"))
+        assertEquals(1L, sats("0.00000001"))
+        assertEquals(2_100_000_000_000_000L, sats("21000000.00000000"))
+    }
+
+    /**
+     * Whatever followed `amount=` went straight to `BigDecimal`, so an exponent such as
+     * `1e100000000` or a long run of digits was parsed inside the scan. Anything but plain decimal
+     * BTC is now dropped unparsed, and the address is still read.
+     */
+    @Test
+    fun bip21AmountsThatAreNotPlainDecimalAreDropped() {
+        val amounts = listOf(
+            "1e100000000", "1E-3", "+1", "-1", "0x10", "1,5", ".", "", "0",
+            "0.000000001", "123456789", "1".repeat(100_000), "١" // ARABIC-INDIC DIGIT ONE
+        )
+        for (amount in amounts) {
+            val address = text("bitcoin:$mainnetAddress?amount=$amount").expect<ScannedPayload.Address>()
+
+            assertEquals(mainnetAddress, address.address)
+            assertNull("amount=${amount.take(20)}", address.amountSats)
+        }
+    }
+
     @Test
     fun bip21UriWithInvalidAddressIsRejected() {
         text("bitcoin:notanaddress?amount=1").expectInvalid(InvalidKind.ADDRESS)
@@ -564,6 +595,43 @@ class ScanPayloadClassifierTest {
         text("${withChecksum(descriptor)}\n$descriptor#$wrong").expectInvalid(InvalidKind.EXTENDED_KEY)
         // A path altered after the checksum was taken
         text(withChecksum(descriptor).replace("/<0;1>/*", "/2/*")).expectInvalid(InvalidKind.EXTENDED_KEY)
+    }
+
+    /**
+     * Issue #46: every key of a `tr(` line was checked on its own, so the open wallet's key read
+     * "Matches this wallet" even where another key or a script path can spend too. Only a line
+     * that is exactly one single-key descriptor is checked now.
+     */
+    @Test
+    fun aTaprootDescriptorWithMoreThanItsKeyIsRefused() {
+        val ours = "[$fingerprintHex/86h/0h/0h]${DeterministicWallet.publicKey(key("m/86'/0'/0'")).encode(DeterministicWallet.xpub)}"
+        val other = DeterministicWallet.publicKey(key("m/86'/0'/1'")).encode(DeterministicWallet.xpub)
+        val descriptors = listOf(
+            // Another internal key, with ours in a leaf
+            "tr($other/<0;1>/*,pk($ours/<0;1>/*))",
+            // Our internal key, with a script tree of other keys
+            "tr($ours/<0;1>/*,{pk($other/<0;1>/*),pk($other/<2;3>/*)})",
+            // A script tree with no extended key in it at all
+            "tr($ours/<0;1>/*,and_v(v:pk(79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798),older(144)))"
+        )
+        for (descriptor in descriptors) {
+            text(descriptor).expectInvalid(InvalidKind.EXTENDED_KEY)
+            text(withChecksum(descriptor)).expectInvalid(InvalidKind.EXTENDED_KEY)
+            // A good line in the same export doesn't save it
+            text("${withChecksum("tr($ours/<0;1>/*)")}\n${withChecksum(descriptor)}").expectInvalid(InvalidKind.EXTENDED_KEY)
+        }
+        // The key alone is still a key check
+        assertEquals(ScriptType.P2TR, text(withChecksum("tr($ours/<0;1>/*)")).expect<ScannedPayload.ExtendedKeys>().keys.single().descriptorScript)
+    }
+
+    @Test
+    fun aSingleKeyWrapperAroundMoreThanOneKeyIsRefused() {
+        val other = DeterministicWallet.publicKey(key("m/84'/0'/1'")).encode(DeterministicWallet.xpub)
+        listOf(
+            "wpkh($other/0/*,$accountXpub/0/*)",
+            "sh(wpkh($accountXpub/0/*),pk($other/0/*))",
+            "pkh($accountXpub/0/*)pkh($other/0/*)"
+        ).forEach { text(it).expectInvalid(InvalidKind.EXTENDED_KEY) }
     }
 
     @Test
