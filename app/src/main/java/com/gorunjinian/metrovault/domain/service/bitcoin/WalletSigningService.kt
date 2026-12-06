@@ -108,6 +108,8 @@ class WalletSigningService(
         WALLET_NOT_VERIFIED,
         /** A PSBT output claims to be our change but does not derive from the registered descriptor */
         CHANGE_OUTPUT_MISMATCH,
+        /** The PSBT is shaped like a BIP-322 message-signing request, which only Sign Message signs */
+        MESSAGE_SIGNING_REQUEST,
         /**
          * The scanned cosigner seed's fingerprint is none of the external cosigners'. With an
          * empty passphrase, the seed may still need one.

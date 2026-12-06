@@ -173,7 +173,9 @@ object WalletMessageSigner {
         val request = parseMessagePsbtRequest(wallet, psbtBase64).getOrElse { return Result.failure(it) }
         val chainHash = walletChainHash(wallet)
 
-        val signResult = wallet.signPsbt(psbtBase64)
+        // Exempt from Sign PSBT's refusal of message-signing requests: the request was just checked
+        // against the address and message shown
+        val signResult = wallet.signPsbt(psbtBase64, messageSigning = true)
         if (signResult !is Wallet.PsbtSigningResult.Success) {
             val message = (signResult as? Wallet.PsbtSigningResult.Failure)?.message
             return Result.failure(Exception(message ?: "Failed to sign the message PSBT"))
