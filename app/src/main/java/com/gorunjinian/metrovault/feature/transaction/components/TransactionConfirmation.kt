@@ -17,7 +17,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.gorunjinian.metrovault.data.model.PsbtDetails
-import com.gorunjinian.metrovault.domain.service.psbt.TransactionValidity
 
 /** Shown for a total past 21 million BTC, which no valid transaction has. */
 private const val OUT_OF_RANGE = "Out of range"
@@ -504,12 +503,12 @@ fun TransactionConfirmation(
             
             // ==================== TRANSACTION SUMMARY ====================
             // Sum of outputs leaving this wallet (excludes both change and receive self-spends).
-            // Summed as the signer sums amounts: null past 21 million BTC, where `sumOf` would wrap.
-            val netSent = TransactionValidity.moneyTotal(outputsWithType.filter { !it.isOurAddress }.map { it.output.value })
+            // Null when the amounts are out of range (see sendingTotal), and then shown as such
+            val netSent = sendingTotal(psbtDetails, outputsWithType)
             val feeRate = if (psbtDetails.fee != null && psbtDetails.virtualSize > 0) {
                 psbtDetails.fee.toDouble() / psbtDetails.virtualSize
             } else null
-            // Otherwise the fee is only what the PSBT declares, or unknown: shown in warning colours
+            // Otherwise the fee is only what the PSBT declares, or unknown: shown in warning colors
             val feeVerified = psbtDetails.fee != null && psbtDetails.feeVerified
             
             Card(
@@ -682,8 +681,8 @@ fun TransactionConfirmation(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    // Not when the fee is unverified: then it is what to check, not a reassurance
-                    if (netSent == 0L && feeVerified) {
+                    // Not for an unverified fee, which is what to check, nor a fee of 0 (see isSelfSend)
+                    if (isSelfSend(psbtDetails, netSent)) {
                         Text(
                             text = "Self-Send — only the fee leaves your wallet",
                             style = MaterialTheme.typography.bodySmall,

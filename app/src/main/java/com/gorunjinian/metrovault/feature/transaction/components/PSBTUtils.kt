@@ -1,8 +1,10 @@
 package com.gorunjinian.metrovault.feature.transaction.components
 
 import android.annotation.SuppressLint
+import com.gorunjinian.metrovault.data.model.PsbtDetails
 import com.gorunjinian.metrovault.data.model.PsbtOutput
 import com.gorunjinian.metrovault.data.model.PsbtOutputOwnership
+import com.gorunjinian.metrovault.domain.service.psbt.TransactionValidity
 
 /**
  * Format satoshis to the specified unit with comma separators for thousands
@@ -43,4 +45,26 @@ data class OutputWithType(
                 OutputWithType(output, isOurAddress = false, isChangeAddress = false, claimMismatch = true)
         }
     }
+}
+
+/**
+ * What the review shows as "Sending": the [outputs] that leave the wallet (neither change nor a
+ * receive address of ours), summed as the signer sums amounts. Null past 21 million BTC, where
+ * `sumOf` would wrap, and whenever [details]' amounts are out of range at all: the inputs, or our
+ * own outputs, may be what overflows, and an ordinary "Sending" and total beside them would make
+ * an impossible transaction look normal.
+ */
+internal fun sendingTotal(details: PsbtDetails, outputs: List<OutputWithType>): Long? =
+    TransactionValidity.moneyTotal(outputs.filter { !it.isOurAddress }.map { it.output.value })
+        ?.takeIf { details.amountsInRange }
+
+/**
+ * Whether the review says only the fee leaves the wallet: nothing is [sent][sendingTotal], and the
+ * fee is known and verified. Not when it is unverified, since it is then what to check rather than
+ * a reassurance, nor when it is 0: a real self-send pays one, and what moves nothing at all (a
+ * message-signing request) is no self-send.
+ */
+internal fun isSelfSend(details: PsbtDetails, sending: Long?): Boolean {
+    val fee = details.fee ?: return false
+    return sending == 0L && details.feeVerified && fee > 0
 }
