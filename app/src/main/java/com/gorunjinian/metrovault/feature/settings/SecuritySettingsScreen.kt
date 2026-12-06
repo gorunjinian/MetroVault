@@ -714,16 +714,15 @@ fun SecuritySettingsScreen(
                                     // The slot holds a random token: a successful
                                     // biometric decrypt of it is the trigger.
                                     val token = ByteArray(32).also { SecureRandom().nextBytes(it) }
-                                    // Replaces the previous target's slot and keys
+                                    // Replaces the previous target's slot and keys. The settings
+                                    // follow at once, committed, so the two always agree.
                                     biometricPasswordManager.storeEncryptedPassword(
                                         Base64.encodeToString(token, Base64.NO_WRAP),
                                         target,
                                         cryptoObject.cipher!!
-                                    )
+                                    ) && userPreferencesRepository.enableBiometrics(target)
                                 }
                                 if (success) {
-                                    userPreferencesRepository.setBiometricsEnabled(true)
-                                    userPreferencesRepository.setBiometricTarget(target)
                                     android.widget.Toast.makeText(context, "Biometric duress wipe enabled", android.widget.Toast.LENGTH_SHORT).show()
                                 } else {
                                     android.widget.Toast.makeText(context, "Failed to enable biometric duress wipe", android.widget.Toast.LENGTH_SHORT).show()
@@ -799,18 +798,17 @@ fun SecuritySettingsScreen(
                                     scope.launch {
                                         val success = withContext(kotlinx.coroutines.Dispatchers.IO) {
                                             // Only one target is ever active: this
-                                            // replaces the previous target's slot and keys
+                                            // replaces the previous target's slot and keys.
+                                            // The settings follow at once, committed, so the
+                                            // two always agree.
                                             biometricPasswordManager.storeEncryptedPassword(
                                                 enteredPassword,
                                                 targetMode,
                                                 cryptoObject.cipher!!
-                                            )
+                                            ) && userPreferencesRepository.enableBiometrics(targetMode)
                                         }
 
                                         if (success) {
-                                            userPreferencesRepository.setBiometricsEnabled(true)
-                                            userPreferencesRepository.setBiometricTarget(targetMode)
-
                                             val successMsg = if (wallet.isDecoyMode) {
                                                 "Biometric unlock enabled"
                                             } else {
