@@ -32,17 +32,21 @@ resolved from Maven Central. Only `secp256k1-kmp-jni-android` carries a `.so` th
 
 ## 2. The secp256k1 dependency (pinned & verified)
 
-- MetroVault depends on `fr.acinq.secp256k1:secp256k1-kmp-jni-android:0.24.0`
-  (`gradle/libs.versions.toml` → `secp256k1 = "0.24.0"`).
+- MetroVault depends on `fr.acinq.secp256k1:secp256k1-kmp-jni-android:0.25.0`
+  (`gradle/libs.versions.toml` → `secp256k1 = "0.25.0"`). That line is the single source of
+  truth: the release CI builds the matching tag from it, and `.github/fdroid_mr.py` writes the
+  matching recipe entry (§5).
 - Upstream: https://github.com/ACINQ/secp256k1-kmp — **Apache-2.0**.
-- Release tag **`v0.24.0`** → commit `e9d5c95f85bd326f3f6a5d4fd075ec11510de472`
-  (latest release; the tag's `build.gradle.kts` declares `version = "0.24.0"`, so building
-  the tag reproduces the exact `0.24.0` artifact MetroVault already uses).
+- Release tag **`v0.25.0`** → commit `f354aff47dfe35a24c3639f88d0f7d86eef47c51`
+  (the tag's `build.gradle.kts` declares `version = "0.25.0"`, so building the tag reproduces
+  the exact `0.25.0` artifact MetroVault uses).
 - Bundled C library: **bitcoin-core/secp256k1** (**MIT**), included as a git submodule at
-  `native/secp256k1`, pinned at tag `v0.24.0` to commit
-  `6e2c8bc4ecdc6e71dbe7a368f360d8d453ce435d` (= upstream release **v0.8.0**).
-- Toolchain pinned by the upstream build files:
-  - **Android NDK 28.2.13676358** (= release **r28c**)
+  `native/secp256k1`, pinned at tag `v0.25.0` to commit
+  `a0e2e23a71bf2aaae910f81cb2bd8aa0ae49d544`. Unlike the earlier pins this is **not a tagged
+  libsecp256k1 release**: it is upstream master from 2026-11-16, 120 commits after **v0.8.0**
+  (v0.24.0 pinned v0.8.0 itself, `6e2c8bc`).
+- Toolchain pinned by the upstream build files (`jni/android/build.gradle.kts`):
+  - **Android NDK 30.0.16248370** (= release **r30**; v0.24.0 used 28.2.13676358 = r28c)
   - **CMake 3.31.5**
 
 ### Compact precomputed tables
@@ -66,7 +70,8 @@ sustained block validation (Bitcoin Core), not a signing device.
 The native build is fully driven by ACINQ's Gradle setup — no manual shell steps are needed:
 
 1. `:jni:android` (`jni/android/build.gradle.kts`) declares an `externalNativeBuild` CMake
-   project (`jni/android/src/main/CMakeLists.txt`) and `ndkVersion = "28.2.13676358"`.
+   project (`jni/android/src/main/CMakeLists.txt`), its CMake `version` and the `ndkVersion`
+   it builds with.
 2. Its CMake configure task `dependsOn(":native:buildSecp256k1Android")`, which registers one
    `build-android.sh` invocation per ABI — **arm64-v8a, armeabi-v7a, x86, x86_64** — each
    compiling `bitcoin-core/secp256k1` into a static `libsecp256k1.a`.
@@ -82,8 +87,8 @@ The native build is fully driven by ACINQ's Gradle setup — no manual shell ste
 ```bash
 git clone --recursive https://github.com/ACINQ/secp256k1-kmp.git
 cd secp256k1-kmp
-git checkout v0.24.0
-git submodule update --init --recursive    # bitcoin-core/secp256k1 @ 6e2c8bc (v0.8.0)
+git checkout v0.25.0
+git submodule update --init --recursive    # bitcoin-core/secp256k1 @ a0e2e23
 
 # For a byte-reproducible .so, drop the path-derived GNU build-id (see §5):
 echo 'target_link_options( secp256k1-jni PRIVATE -Wl,--build-id=none )' \
@@ -93,12 +98,12 @@ echo 'target_link_options( secp256k1-jni PRIVATE -Wl,--build-id=none )' \
 sed -i 's/-DBUILD_SHARED_LIBS=OFF/-DBUILD_SHARED_LIBS=OFF -DSECP256K1_ECMULT_WINDOW_SIZE=4 -DSECP256K1_ECMULT_GEN_KB=2/' \
   native/build.gradle.kts
 
-# Requires: JDK 17, Android SDK, NDK r28c (28.2.13676358), CMake 3.31.5, bash
+# Requires: JDK 17, Android SDK, NDK r30 (30.0.16248370), CMake 3.31.5, bash
 ./gradlew :jni:android:publishToMavenLocal
-# -> installs fr.acinq.secp256k1:secp256k1-kmp-jni-android:0.24.0 into ~/.m2
+# -> installs fr.acinq.secp256k1:secp256k1-kmp-jni-android:0.25.0 into ~/.m2
 ```
 
-MetroVault then resolves the locally-built artifact (identical coordinates `…:0.24.0`) instead
+MetroVault then resolves the locally-built artifact (identical coordinates `…:0.25.0`) instead
 of the Maven Central one, by prepending `mavenLocal()` to the repositories.
 
 ---
@@ -133,9 +138,9 @@ Repo: https://github.com/gorunjinian/MetroVault.git
 Binaries: https://github.com/gorunjinian/MetroVault/releases/download/v%v/MetroVault-%v-release.apk
 
 Builds:
-  - versionName: 3.9.5
-    versionCode: 8
-    commit: 78d66b5f70039d608349e451699e92ffedd7fab7
+  - versionName: 4.1.0
+    versionCode: 10
+    commit: <full hash of the commit v4.1.0 points to>
     subdir: app
     sudo:
       - apt-get update
@@ -143,7 +148,7 @@ Builds:
     gradle:
       - yes
     srclibs:
-      - Secp256k1Kmp@v0.24.0
+      - Secp256k1Kmp@v0.25.0
     prebuild:
       - sed -i -e '/foojay/d' ../settings.gradle.kts
       - echo 'target_link_options( secp256k1-jni PRIVATE -Wl,--build-id=none )' >> $$Secp256k1Kmp$$/jni/android/src/main/CMakeLists.txt
@@ -154,19 +159,23 @@ Builds:
       - pushd $$Secp256k1Kmp$$
       - gradle :jni:android:publishToMavenLocal
       - popd
-    ndk: r28c
+    ndk: 30.0.16248370
 
 AllowedAPKSigningKeys: 1245554ceb17cea21e9912af7bf60d38d716f5884d4b3664e5338462cc76fd03
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags ^v[0-9.]+$
-CurrentVersion: 3.9.5
-CurrentVersionCode: 8
+CurrentVersion: 4.1.0
+CurrentVersionCode: 10
 ```
 
-> The live fdroiddata file keeps the earlier `Builds` entries (versionCodes 5–7, on
-> `Secp256k1Kmp@v0.23.0` without the table sed) above this one — historical blocks are never
-> rewritten. Only the sample block for the current release is shown here.
+> The entry shown is the one `.github/fdroid_mr.py` writes for v4.1.0, the first release on
+> secp256k1-kmp 0.25.0 (the `commit:` placeholder becomes the tag's full hash). The live
+> fdroiddata file keeps the earlier `Builds` entries above it: versionCodes 5–7 on
+> `Secp256k1Kmp@v0.23.0` without the table sed, 8–9 on `@v0.24.0` with `ndk: r28c`.
+> Historical entries are never rewritten. `ndk:` takes a release name (`r28c`) or a revision
+> (`30.0.16248370`), and fdroidserver installs either. The script copies upstream's
+> `ndkVersion` revision as is, so it needs no table of release names.
 
 > Shown unwrapped for readability. The committed file is **`rewritemeta`-canonical**: the long
 > `Binaries` URL, the `echo` line and the table-size `sed` line are folded onto continuation
@@ -224,13 +233,53 @@ Notes:
   `Tags`/`Version` auto-update. For each release, keep `changelogs/<versionCode>.txt` aligned
   with that release's `versionCode`.
 - With `AutoUpdateMode: Version`, fdroidbot copies this `Builds` entry forward for each new tag,
-  bumping only `versionName`/`versionCode`/`commit`. Edit it by hand only when a build input
-  changes — the `Secp256k1Kmp@v0.24.0` pin, the NDK (`r28c`), or the prebuild/build steps.
-  The v3.9.5 release is exactly such a case: the srclib moved to `@v0.24.0` and the
-  table-size sed joined `prebuild`, so its build block had to be added by hand (an MR), not
-  left to fdroidbot's copy-forward. If fdroidbot has already opened its copy-forward MR for
-  the tag, the hand-written MR supersedes it — the copied block (old srclib pin, no table sed)
-  would build but fail the `Binaries` reproducibility comparison.
+  bumping only `versionName`/`versionCode`/`commit`. That is wrong whenever a build input
+  changes: the `Secp256k1Kmp@v…` pin, the NDK, CMake, or the prebuild/build steps. The copied
+  entry would build but fail the `Binaries` reproducibility comparison. A secp256k1-kmp bump
+  (which brings the NDK and CMake with it) is handled automatically, as described below. A
+  change to the prebuild/build steps still needs a hand-written MR, as v3.9.5's table-size sed
+  did (!47785).
+
+### Automated MR for secp256k1-kmp bumps
+
+The `fdroid-mr` job in `.github/workflows/build.yml` runs after every tag's release job and
+calls `.github/fdroid_mr.py <tag>`:
+
+1. It reads `versionName`, `versionCode` and the secp256k1 version from the tagged commit
+   (`app/build.gradle.kts`, `gradle/libs.versions.toml`), plus the tag's full commit hash.
+2. It reads the live recipe from `fdroid/fdroiddata` master. If the newest entry already pins
+   `Secp256k1Kmp@v<that version>`, it stops there, since fdroidbot's copy-forward is right.
+3. Otherwise it reads `ndkVersion` and the CMake `version` from secp256k1-kmp's
+   `jni/android/build.gradle.kts` at the new tag. It also checks that the two source patches
+   still find what they patch (`-DBUILD_SHARED_LIBS=OFF` exactly once, a `secp256k1-jni`
+   target) and stops if they don't.
+4. It copies the newest entry, replaces versionName, versionCode, commit, the srclib pin,
+   `ndk:` and `sdkmanager "cmake;…"`, and updates `CurrentVersion`/`CurrentVersionCode`. If an
+   entry for this versionCode already exists (fdroidbot's copy got merged), it fixes that
+   entry in place instead of adding one. Each field must match exactly once, or the script
+   refuses. Because only values change, the result stays `rewritemeta`-canonical.
+5. It waits for the `Binaries` APK to be downloadable, then commits to branch
+   `metrovault-<versionName>` on the fork (based on upstream master, through GitLab's API with
+   no clone) and opens a ready MR, `Update MetroVault to <name> (<code>)`, against
+   `fdroid/fdroiddata`. If that MR is already open it does nothing, and a run that failed before
+   opening the MR reuses the branch if it holds the same change.
+
+It needs the repository secret **`GITLAB_TOKEN`**: a GitLab personal access token with the
+`api` scope, from the account that owns the `gorunjinian/fdroiddata` fork. GitLab caps token
+lifetime at a year; an expired token fails the job with a message saying so, and only the MR
+step depends on it. `FDROIDDATA_FORK` overrides the fork path.
+
+To see what it would do without touching GitLab (no token needed):
+
+```bash
+python .github/fdroid_mr.py v4.1.0 --dry-run
+```
+
+The release CI (`.github/reproducible-build.sh`) reads the same inputs: it clones
+`v<secp256k1 from the catalog>` and installs the NDK and CMake that tag pins. Bumping
+`secp256k1` in `gradle/libs.versions.toml` is therefore the only edit a secp256k1-kmp upgrade
+needs on either side, unless upstream changes what the patches key on, in which case both
+scripts stop with an error rather than ship a different build.
 
 ---
 
@@ -240,7 +289,7 @@ The fdroiddata build job runs in `registry.gitlab.com/fdroid/fdroiddata:buildser
 (debian trixie). It provides the JDK, `sdkmanager`, the NDK, and gradle — but **not** `cmake`,
 `make`, `ninja`, or `g++`, so the recipe installs them (`sudo: apt-get install make g++ cmake`
 plus `sdkmanager "cmake;3.31.5"` for the SDK CMake AGP requires). `sudo` is available
-(NOPASSWD). NDK `r28c` (28.2.13676358) is provided via the recipe's `ndk:` field. Build steps
+(NOPASSWD). The NDK secp256k1-kmp pins is installed through the recipe's `ndk:` field. Build steps
 invoke F-Droid's `gradle` wrapper, not the project's `./gradlew`.
 
 Build-step ordering in fdroiddata is `prebuild` → **scanner** → `build` → the app's gradle

@@ -46,3 +46,24 @@ jobs:
         with:
           files: app/build/outputs/apk/release/*.apk
           generate_release_notes: true
+
+  # fdroidbot copies the newest fdroiddata build entry forward for each tag, which
+  # is wrong when the tag moves to another secp256k1-kmp version (the srclib pin,
+  # and with it the NDK, must change). For those tags this opens the fdroiddata MR
+  # with the right entry; for any other tag it does nothing. It runs after the
+  # release exists because F-Droid's pipeline compares its build to that APK.
+  fdroid-mr:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Open fdroiddata MR if secp256k1-kmp changed
+        env:
+          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+        run: python3 .github/fdroid_mr.py "$GITHUB_REF_NAME"
