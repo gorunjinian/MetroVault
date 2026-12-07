@@ -108,6 +108,11 @@ class WalletSigningService(
         WALLET_NOT_VERIFIED,
         /** A PSBT output claims to be our change but does not derive from the registered descriptor */
         CHANGE_OUTPUT_MISMATCH,
+        /**
+         * A multisig PSBT output derives from the registered descriptor, but at an address index
+         * past `AddressIndexBound.ADDRESS_INDEX_LIMIT`, where no wallet would find the coins
+         */
+        OUTPUT_AT_UNTRACKED_INDEX,
         /** The PSBT is shaped like a BIP-322 message-signing request, which only Sign Message signs */
         MESSAGE_SIGNING_REQUEST,
         /**

@@ -48,8 +48,8 @@ class AddressStartIndexTest {
 
     @Test
     fun `the furthest batch the user can jump to still counts as the wallet's`() {
-        // The review screen flags outputs from ADDRESS_INDEX_LIMIT up as not the wallet's, so the
-        // list must not open on an address at or past it
+        // The review screen flags outputs from ADDRESS_INDEX_LIMIT up as UNTRACKED and multisig
+        // signing refuses them, so the list must not open on an address at or past it
         val furthestEnd = AddressStartIndex.batchStart(AddressStartIndex.MAX) + AddressStartIndex.BATCH_SIZE
         assertTrue(furthestEnd <= AddressIndexBound.ADDRESS_INDEX_LIMIT)
     }

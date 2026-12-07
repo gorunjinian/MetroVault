@@ -21,9 +21,9 @@ import com.gorunjinian.vaultovich.verifyOutput
  * claimed path must sit under that cosigner's account path, every cosigner must be derived at the
  * same `branch/index`, and the full `k-of-n` script rebuilt from the xpubs we hold must equal the
  * output's real scriptPubKey. Any [OutputOwnership.Mismatch] is treated as tampering and signing is
- * refused. The PSBT-declared index is used directly (no gap-limit scan), so an index at or past
- * [AddressIndexBound.ADDRESS_INDEX_LIMIT], where the coordinator would never find the change, is
- * refused as well.
+ * refused. The PSBT-declared index is used directly (no gap-limit scan), so an output that does
+ * derive from the descriptor, but at an index at or past [AddressIndexBound.ADDRESS_INDEX_LIMIT]
+ * where the coordinator would never find it, is refused as well, as [Result.UntrackedIndex].
  *
  * Outputs with no our-fingerprint hints are intentionally left alone: they correctly appear as
  * external recipients (money visibly leaving) and are not the concern here.
@@ -36,6 +36,11 @@ class MultisigChangeValidator(
         object Valid : Result
         /** Output at [outputIndex] claims to be ours but does not derive from the registered descriptor. */
         data class Mismatch(val outputIndex: Int) : Result
+        /**
+         * Output at [outputIndex] derives from the registered descriptor, but at an address index at
+         * or past [AddressIndexBound.ADDRESS_INDEX_LIMIT], where no wallet would find the coins.
+         */
+        data class UntrackedIndex(val outputIndex: Int) : Result
     }
 
     /**
@@ -64,7 +69,11 @@ class MultisigChangeValidator(
                 continue
             }
 
-            val ownership = AddressIndexBound.check(psbt.verifyOutput(i, account))
+            val ownership = psbt.verifyOutput(i, account)
+            if (AddressIndexBound.isPastLimit(ownership)) {
+                AppLog.e(TAG) { "Change validation failed at output $i: address index at or past the limit" }
+                return Result.UntrackedIndex(i)
+            }
             if (ownership is OutputOwnership.Mismatch) {
                 AppLog.e(TAG) { "Change validation failed at output $i: ${ownership.reason}" }
                 return Result.Mismatch(i)

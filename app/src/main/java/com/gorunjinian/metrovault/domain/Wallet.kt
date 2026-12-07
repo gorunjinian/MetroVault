@@ -703,9 +703,9 @@ class   Wallet(context: Context) : WalletPassphrases {
 
     /**
      * The multisig signing gates, a security boundary run before any signature is produced: the
-     * wallet must be explicitly verified/registered, and no output may deceptively claim to be
-     * its change while pointing elsewhere. Null when [metadata] may sign [psbtString], and for any
-     * wallet that isn't multisig.
+     * wallet must be explicitly verified/registered, no output may deceptively claim to be its
+     * change while pointing elsewhere, and none may pay it at an address index no wallet tracks.
+     * Null when [metadata] may sign [psbtString], and for any wallet that isn't multisig.
      */
     private fun multisigGateFailure(metadata: WalletMetadata, psbtString: String): PsbtSigningResult.Failure? {
         if (!metadata.isMultisig) return null
@@ -716,15 +716,20 @@ class   Wallet(context: Context) : WalletPassphrases {
             )
         }
         val config = metadata.multisigConfig ?: return null
-        val validation = multisigChangeValidator.validate(psbtString, config)
-        if (validation is MultisigChangeValidator.Result.Mismatch) {
-            return PsbtSigningResult.Failure(
+        return when (val validation = multisigChangeValidator.validate(psbtString, config)) {
+            MultisigChangeValidator.Result.Valid -> null
+            is MultisigChangeValidator.Result.Mismatch -> PsbtSigningResult.Failure(
                 WalletSigningService.SigningError.CHANGE_OUTPUT_MISMATCH,
                 "Output #${validation.outputIndex} claims to be your change but does not match this " +
                     "wallet's registered descriptor. Signing refused."
             )
+            // Worded like the review's UNTRACKED note on the same output, which it appears beside
+            is MultisigChangeValidator.Result.UntrackedIndex -> PsbtSigningResult.Failure(
+                WalletSigningService.SigningError.OUTPUT_AT_UNTRACKED_INDEX,
+                "Output #${validation.outputIndex} pays this wallet, but at an address index the app " +
+                    "does not track, so your wallets may never find these coins. Signing refused."
+            )
         }
-        return null
     }
 
     /**

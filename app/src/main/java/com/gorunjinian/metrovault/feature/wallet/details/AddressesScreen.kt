@@ -41,8 +41,8 @@ private data class AddressWindow(
     val isLoaded: Boolean get() = addresses.isNotEmpty()
 
     /**
-     * Whether "Show More" has anything left to load. The list ends where outputs stop counting as
-     * the wallet's on the review screen, so it never offers an address the review would flag.
+     * Whether "Show More" has anything left to load. The list ends where the review screen starts
+     * flagging the wallet's outputs as UNTRACKED, so it never offers an address the review would flag.
      */
     val canLoadMore: Boolean get() = isLoaded && loadedEnd < AddressIndexBound.ADDRESS_INDEX_LIMIT
 
