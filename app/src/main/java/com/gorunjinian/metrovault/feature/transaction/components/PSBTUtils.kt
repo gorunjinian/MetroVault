@@ -30,12 +30,15 @@ fun formatAmount(satoshis: Long, showInSats: Boolean): String {
  *
  * @property claimMismatch the PSBT claims this output for the wallet but its script does not
  *   derive from the wallet's keys; it is counted as sent and flagged
+ * @property untrackedIndex the output pays the wallet, but at an address index no wallet scans;
+ *   it is counted as sent and flagged
  */
 data class OutputWithType(
     val output: PsbtOutput,
     val isOurAddress: Boolean,
     val isChangeAddress: Boolean?,
-    val claimMismatch: Boolean = false
+    val claimMismatch: Boolean = false,
+    val untrackedIndex: Boolean = false
 ) {
     companion object {
         fun of(output: PsbtOutput, ownership: PsbtOutputOwnership): OutputWithType = when (ownership) {
@@ -43,6 +46,9 @@ data class OutputWithType(
             PsbtOutputOwnership.External -> OutputWithType(output, isOurAddress = false, isChangeAddress = false)
             PsbtOutputOwnership.ClaimMismatch ->
                 OutputWithType(output, isOurAddress = false, isChangeAddress = false, claimMismatch = true)
+            // Counted in "Sending": coins no wallet will find are as good as gone until searched for
+            PsbtOutputOwnership.UntrackedIndex ->
+                OutputWithType(output, isOurAddress = false, isChangeAddress = false, untrackedIndex = true)
         }
     }
 }
