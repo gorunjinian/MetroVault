@@ -1,4 +1,4 @@
-package com.gorunjinian.metrovault.feature.wallet.details
+package com.gorunjinian.metrovault.domain.service.bitcoin
 
 import com.gorunjinian.metrovault.domain.service.scan.InvalidKind
 import com.gorunjinian.metrovault.domain.service.scan.ScannedSecrets
@@ -9,6 +9,9 @@ import com.gorunjinian.metrovault.domain.service.scan.ScannedSecrets
  * the one inside a BIP-322 message-signing PSBT, which is recognized as a PSBT first, and one typed
  * or pasted into the field. A signed message is meant to be shared, and the secret would be shared
  * with it.
+ *
+ * [WalletMessageSigner] asks it in every signing entry, and when it reads a message PSBT's request,
+ * so a message is checked however it got into the field, off the main thread.
  */
 internal object MessageSecretCheck {
 

@@ -53,6 +53,7 @@ object WalletMessageSigner {
         format: MessageSigning.SignatureFormat,
         isSilentPayment: Boolean,
     ): Result<String> {
+        refuseSecret(message)?.let { return it }
         if (isSilentPayment) {
             return Result.failure(
                 Exception(
@@ -86,10 +87,15 @@ object WalletMessageSigner {
         message: String,
         format: MessageSigning.SignatureFormat,
     ): Result<String> {
+        refuseSecret(message)?.let { return it }
         val resolved = resolveRequest(wallet, request)
             ?: return Result.failure(Exception("This wallet has no key to sign with at ${request.displayPath}"))
         return sign(resolved.address, message, resolved.privateKey, format)
     }
+
+    /** A failure saying why [message] is not signed, if it holds a secret ([MessageSecretCheck]). */
+    private fun refuseSecret(message: String): Result<Nothing>? =
+        MessageSecretCheck.refusal(message)?.let { Result.failure(Exception(it)) }
 
     private fun resolveRequest(wallet: Wallet, request: SignMessageRequest): SignMessageRequest.ResolvedKey? {
         return try {
@@ -160,7 +166,9 @@ object WalletMessageSigner {
      * The request [psbt] makes, for [parseMessagePsbtRequest]. A PSBT without the message field is
      * a transaction for Sign PSBT, unless it is shaped like a message-signing request
      * ([MessageSigningShape]): Sign PSBT refuses that one, so the user is told what is missing
-     * rather than sent there.
+     * rather than sent there. A request whose message holds a secret ([MessageSecretCheck]) is
+     * refused too: the scanner never looks inside a PSBT, so this is where its message is checked,
+     * both before it is shown and when [signMessagePsbt] reads it again.
      */
     internal fun messagePsbtRequest(psbt: Psbt, chainHash: BlockHash): Result<Bip322.MessagePsbtRequest> {
         val request = try {
@@ -173,6 +181,7 @@ object WalletMessageSigner {
                 else "The scanned PSBT is a transaction, not a message-signing request — use Sign PSBT instead."
             )
         )
+        refuseSecret(request.message)?.let { return it }
         return Result.success(request)
     }
 

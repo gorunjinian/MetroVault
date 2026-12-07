@@ -249,23 +249,18 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
                 val result = withContext(Dispatchers.Default) {
                     WalletMessageSigner.parseMessagePsbtRequest(wallet, psbtBase64)
                 }
+                // Refused, rather than shown, when its message holds a secret (MessageSecretCheck)
                 result.fold(
                     onSuccess = { request ->
-                        // The scanner never looked inside the PSBT, so its message is checked here
-                        val secret = MessageSecretCheck.refusal(request.message)
                         _uiState.update {
-                            if (secret != null) {
-                                it.copy(errorMessage = secret)
-                            } else {
-                                it.copy(
-                                    addressInput = request.address,
-                                    messageInput = request.message,
-                                    signatureInput = "",
-                                    signatureFormat = MessageSigning.SignatureFormat.BIP322,
-                                    pendingMessagePsbt = psbtBase64,
-                                    pendingSignRequest = null
-                                )
-                            }
+                            it.copy(
+                                addressInput = request.address,
+                                messageInput = request.message,
+                                signatureInput = "",
+                                signatureFormat = MessageSigning.SignatureFormat.BIP322,
+                                pendingMessagePsbt = psbtBase64,
+                                pendingSignRequest = null
+                            )
                         }
                     },
                     onFailure = { error ->
@@ -336,11 +331,8 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
             _uiState.update { it.copy(isProcessing = true, errorMessage = "", successMessage = "") }
             try {
                 if (state.canSign && !verifyOnly) {
-                    // However the message got into the field, a secret in it is not signed
-                    MessageSecretCheck.refusal(state.messageInput)?.let { reason ->
-                        _uiState.update { it.copy(errorMessage = reason) }
-                        return@launch
-                    }
+                    // Each WalletMessageSigner call below refuses a message that holds a secret,
+                    // however it got into the field (MessageSecretCheck)
                     val pending = state.pendingMessagePsbt
                     if (pending != null) {
                         // A scanned message-signing PSBT: sign it and show the signed PSBT QR.

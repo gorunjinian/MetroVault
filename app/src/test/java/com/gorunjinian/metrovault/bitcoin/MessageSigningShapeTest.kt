@@ -87,16 +87,16 @@ class MessageSigningShapeTest {
         return (read as Either.Right).value
     }
 
-    /** A message-signing PSBT for [message] to [address], as Sparrow writes it, with its message field or without. */
-    private fun messageRequest(labeled: Boolean, version: Long = 0): Psbt {
-        val toSpend = toSpend()
+    /** A message-signing PSBT for [text] to [address], as Sparrow writes it, with its message field or without. */
+    private fun messageRequest(labeled: Boolean, version: Long = 0, text: String = message): Psbt {
+        val toSpend = toSpend(text)
         val toSign = Bip322.toSign(toSpend).copy(version = version)
-        val label = DataEntry(ByteVector(byteArrayOf(Bip322.PSBT_GLOBAL_GENERIC_SIGNED_MESSAGE)), ByteVector(message.encodeToByteArray()))
+        val label = DataEntry(ByteVector(byteArrayOf(Bip322.PSBT_GLOBAL_GENERIC_SIGNED_MESSAGE)), ByteVector(text.encodeToByteArray()))
         return psbt(toSign, listOf(witnessInput(toSpend.txOut[0], receiveKey)), if (labeled) listOf(label) else emptyList())
     }
 
-    /** BIP-322's virtual funding transaction for [message] to [address]. */
-    private fun toSpend() = Bip322.toSpend(ByteVector(Script.write(Script.pay2wpkh(receiveKey.first))), message)
+    /** BIP-322's virtual funding transaction for [text] to [address]. */
+    private fun toSpend(text: String = message) = Bip322.toSpend(ByteVector(Script.write(Script.pay2wpkh(receiveKey.first))), text)
 
     private fun sign(psbt: Psbt) = PsbtSigner.signParsedPsbt(
         psbt, master, accountKey, ScriptType.P2WPKH, isTestnet = false, accountPath = accountPath,
@@ -163,6 +163,19 @@ class MessageSigningShapeTest {
             Bip322.MessagePsbtRequest(address, message),
             WalletMessageSigner.messagePsbtRequest(messageRequest(labeled = true), chain).getOrNull()
         )
+    }
+
+    @Test
+    fun signMessageRefusesARequestWhoseMessageHoldsASecret() {
+        // The scanner never looks inside a PSBT, so this is the only check its message gets (#36).
+        // Staging and signing both read the request through messagePsbtRequest.
+        val seed = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+        val text = "Proof of backup: $seed"
+        val request = messageRequest(labeled = true, text = text)
+        assertEquals("premise: a valid request", Bip322.MessagePsbtRequest(address, text), Bip322.parseMessagePsbt(request, chain))
+
+        val refused = WalletMessageSigner.messagePsbtRequest(request, chain).exceptionOrNull()?.message
+        assertTrue("expected the seed-words refusal, got $refused", refused?.startsWith("This message holds what look like seed words") == true)
     }
 
     @Test

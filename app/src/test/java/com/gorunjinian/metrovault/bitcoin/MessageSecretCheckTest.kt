@@ -1,5 +1,6 @@
-package com.gorunjinian.metrovault.feature.wallet.details
+package com.gorunjinian.metrovault.bitcoin
 
+import com.gorunjinian.metrovault.domain.service.bitcoin.MessageSecretCheck
 import com.gorunjinian.vaultovich.Base58
 import com.gorunjinian.vaultovich.Base58Check
 import com.gorunjinian.vaultovich.DeterministicWallet
