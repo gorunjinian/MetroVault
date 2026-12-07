@@ -35,6 +35,8 @@ class PsbtService {
      * @param isTestnet Whether this is a testnet wallet
      * @param trustWitnessUtxo The user's override for multi-input segwit v0 spends that omit their
      *   previous transactions; see [PsbtSigner.signParsedPsbt]
+     * @param acceptNothingToSign Report a PSBT that has nothing of this wallet's to sign or refuse
+     *   as a success, unchanged; see [PsbtSigner.signParsedPsbt]
      * @return the signed PSBT and diagnostics, or the per-input refusals that prevented signing
      */
     fun signPsbt(
@@ -45,8 +47,10 @@ class PsbtService {
         isTestnet: Boolean = false,
         accountPath: KeyPath,
         trustWitnessUtxo: Boolean = false,
+        acceptNothingToSign: Boolean = false,
     ): Either<List<InputSigningRefusal>, SigningResult> = PsbtSigner.signPsbt(
-        psbtBase64, masterPrivateKey, accountPrivateKey, scriptType, isTestnet, accountPath, trustWitnessUtxo
+        psbtBase64, masterPrivateKey, accountPrivateKey, scriptType, isTestnet, accountPath, trustWitnessUtxo,
+        acceptNothingToSign
     )
 
     /**
