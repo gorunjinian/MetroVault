@@ -716,15 +716,19 @@ class   Wallet(context: Context) : WalletPassphrases {
             )
         }
         val config = metadata.multisigConfig ?: return null
-        val validation = multisigChangeValidator.validate(psbtString, config)
-        if (validation is MultisigChangeValidator.Result.Mismatch) {
-            return PsbtSigningResult.Failure(
+        return when (val validation = multisigChangeValidator.validate(psbtString, config)) {
+            is MultisigChangeValidator.Result.Mismatch -> PsbtSigningResult.Failure(
                 WalletSigningService.SigningError.CHANGE_OUTPUT_MISMATCH,
                 "Output #${validation.outputIndex} claims to be your change but does not match this " +
                     "wallet's registered descriptor. Signing refused."
             )
+            is MultisigChangeValidator.Result.GlobalXpubMismatch -> PsbtSigningResult.Failure(
+                WalletSigningService.SigningError.GLOBAL_XPUB_MISMATCH,
+                "This PSBT lists a key for cosigner ${validation.fingerprint.uppercase()} that is not the " +
+                    "one this wallet registered for it. It was made for another setup or altered. Signing refused."
+            )
+            MultisigChangeValidator.Result.Valid -> null
         }
-        return null
     }
 
     /**
