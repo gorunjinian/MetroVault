@@ -109,9 +109,10 @@ class SilentPaymentAnalyzerDisplayTest {
     }
 
     @Test
-    fun withoutContextShowsNominalOnly() {
+    fun withoutContextShowsNoSilentPaymentAddress() {
+        // A multisig wallet derives nothing, so an sp1q… label would vouch for the PSBT's own script
         val result = PsbtAnalyzer.resolveSilentPaymentsForDisplay(spPsbt(), isTestnet = true, chainHash, context = null)
-        assertEquals(recipient.encode(isTestnet = true), result.nominalByIndex[0])
+        assertTrue(result.nominalByIndex.isEmpty())
         assertTrue(result.resolutions.isEmpty())
         // Without keys we cannot derive the real output; the placeholder script is left in place.
         assertEquals(spPsbt().global.tx.txOut[0].publicKeyScript, result.effectiveTx.txOut[0].publicKeyScript)

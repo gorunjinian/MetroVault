@@ -256,6 +256,12 @@ internal object PsbtAnalyzer {
      * so when [context] is present we run [SilentPaymentSender.resolve] and report the spliced tx.
      * If resolution fails, we degrade gracefully to nominal-only (the signing path surfaces the
      * actual error when the user attempts to sign).
+     *
+     * Without [context] (a multisig wallet, which can't send silent payments) nothing on this
+     * device derives the outputs' scripts, so no `sp1q…` address is shown: beside the PSBT's own
+     * script it would vouch for an output nothing checked. They show as ordinary payments, and the
+     * fields are not parsed, so a malformed one still lets the review open and show the signing
+     * gate's refusal.
      */
     internal fun resolveSilentPaymentsForDisplay(
         psbt: Psbt,
@@ -263,6 +269,7 @@ internal object PsbtAnalyzer {
         chainHash: BlockHash,
         context: SilentPaymentDisplayContext?,
     ): SilentPaymentDisplayResult {
+        if (context == null) return SilentPaymentDisplayResult(psbt.global.tx, emptyMap(), emptyList())
         val spOutputs = psbt.outputs.mapIndexedNotNull { idx, output ->
             output.silentPaymentInfo?.let { idx to it }
         }
@@ -272,24 +279,22 @@ internal object PsbtAnalyzer {
 
         val nominalByIndex = spOutputs.associate { (idx, info) -> idx to info.encode(isTestnet) }
 
-        if (context != null) {
-            val resolved = SilentPaymentSender.resolve(
-                psbt, context.masterPrivateKey, context.accountPrivateKey, context.scriptType, isTestnet,
-                context.spendPrivateKey
-            )
-            if (resolved is Either.Right) {
-                val resolvedTx = resolved.value.global.tx
-                val resolutions = spOutputs.mapIndexed { k, (idx, info) ->
-                    SilentPaymentResolution(
-                        outputIndex = idx,
-                        recipient = SilentPaymentRecipient(info.scanPubKey, info.spendPubKey, nominalByIndex.getValue(idx), k),
-                        derivedOutputAddress = PsbtUtils.extractAddressFromOutput(resolvedTx.txOut[idx], chainHash),
-                    )
-                }
-                return SilentPaymentDisplayResult(resolvedTx, nominalByIndex, resolutions)
+        val resolved = SilentPaymentSender.resolve(
+            psbt, context.masterPrivateKey, context.accountPrivateKey, context.scriptType, isTestnet,
+            context.spendPrivateKey
+        )
+        if (resolved is Either.Right) {
+            val resolvedTx = resolved.value.global.tx
+            val resolutions = spOutputs.mapIndexed { k, (idx, info) ->
+                SilentPaymentResolution(
+                    outputIndex = idx,
+                    recipient = SilentPaymentRecipient(info.scanPubKey, info.spendPubKey, nominalByIndex.getValue(idx), k),
+                    derivedOutputAddress = PsbtUtils.extractAddressFromOutput(resolvedTx.txOut[idx], chainHash),
+                )
             }
-            AppLog.w(TAG) { "Silent payment display resolution failed; showing nominal address only" }
+            return SilentPaymentDisplayResult(resolvedTx, nominalByIndex, resolutions)
         }
+        AppLog.w(TAG) { "Silent payment display resolution failed; showing nominal address only" }
 
         return SilentPaymentDisplayResult(psbt.global.tx, nominalByIndex, emptyList())
     }

@@ -704,7 +704,8 @@ class   Wallet(context: Context) : WalletPassphrases {
     /**
      * The multisig signing gates, a security boundary run before any signature is produced: the
      * wallet must be explicitly verified/registered, no output may deceptively claim to be its
-     * change while pointing elsewhere, and none may pay it at an address index no wallet tracks.
+     * change while pointing elsewhere, none may pay it at an address index no wallet tracks, and
+     * none may pay a silent-payment address, whose script only a single-sig wallet derives.
      * Null when [metadata] may sign [psbtString], and for any wallet that isn't multisig.
      */
     private fun multisigGateFailure(metadata: WalletMetadata, psbtString: String): PsbtSigningResult.Failure? {
@@ -718,6 +719,12 @@ class   Wallet(context: Context) : WalletPassphrases {
         val config = metadata.multisigConfig ?: return null
         return when (val validation = multisigChangeValidator.validate(psbtString, config)) {
             MultisigChangeValidator.Result.Valid -> null
+            is MultisigChangeValidator.Result.SilentPaymentOutput -> PsbtSigningResult.Failure(
+                WalletSigningService.SigningError.SILENT_PAYMENT_REJECTED,
+                "Output #${validation.outputIndex} pays a silent-payment address. Silent payments are " +
+                    "sent from single-sig wallets only: a multisig wallet can't derive or check that " +
+                    "output's script. Signing refused."
+            )
             is MultisigChangeValidator.Result.Mismatch -> PsbtSigningResult.Failure(
                 WalletSigningService.SigningError.CHANGE_OUTPUT_MISMATCH,
                 "Output #${validation.outputIndex} claims to be your change but does not match this " +
@@ -752,8 +759,8 @@ class   Wallet(context: Context) : WalletPassphrases {
     /**
      * Builds the context that lets PSBT analysis resolve silent-payment recipient outputs to their
      * derived `bc1p…` addresses (Option A). Only single-sig / stateless wallets are supported —
-     * collaborative multisig silent-payment sending is out of scope — and we degrade to showing the
-     * nominal `sp1q…` only when the keys aren't available.
+     * collaborative multisig silent-payment sending is out of scope. Without it, the review shows
+     * no `sp1q…` address, since nothing derives the output's script.
      */
     private fun buildSilentPaymentDisplayContext(): SilentPaymentDisplayContext? {
         val state = statelessWalletManager.get() ?: getActiveWalletState() ?: return null
