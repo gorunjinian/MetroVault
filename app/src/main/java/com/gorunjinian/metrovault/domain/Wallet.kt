@@ -201,15 +201,15 @@ class   Wallet(context: Context) : WalletPassphrases {
      * Creates a wallet from mnemonic in the current vault. See [WalletCreationManager.createWallet]
      * for the security model around the stored seed and the passphrase.
      *
-     * @param savePassphraseLocally If false, only base seed (without passphrase) is saved,
-     *        and hasPassphrase is set to require re-entry on open
+     * @param savePassphraseLocally If false (the default, as in both wizards), only base seed
+     *        (without passphrase) is saved, and hasPassphrase is set to require re-entry on open
      */
     suspend fun createWallet(
         name: String,
         mnemonic: List<String>,
         derivationPath: String,
         passphrase: String = "",
-        savePassphraseLocally: Boolean = true,
+        savePassphraseLocally: Boolean = false,
         accountNumber: Int = 0
     ): WalletCreationResult = creationManager.createWallet(
         name, mnemonic, derivationPath, passphrase, savePassphraseLocally, accountNumber, isDecoyMode
