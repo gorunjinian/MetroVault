@@ -96,4 +96,24 @@ sealed class SilentPaymentError {
             "A signing key does not match the input it spends."
         }
     }
+
+    /**
+     * A silent-payment output also carries BIP-32 or taproot key derivations, as an output to the
+     * wallet's own address does. Its script is derived from the recipient's keys when it is signed,
+     * so derivations can't describe it, and an output that claims to be both is refused.
+     */
+    data class OutputHasKeyDerivations(val outputIndex: Int) : SilentPaymentError() {
+        override val message = "Output #$outputIndex pays a silent-payment address but also lists key " +
+            "derivations, as an output to your own address would. Signing refused."
+    }
+
+    /**
+     * A silent-payment output already has a script, and it is not the one derived for it here.
+     * BIP-375: a `PSBT_OUT_SCRIPT` next to `PSBT_OUT_SP_V0_INFO` is the computed output script, so it
+     * is checked, never replaced.
+     */
+    data class OutputScriptMismatch(val outputIndex: Int) : SilentPaymentError() {
+        override val message = "Output #$outputIndex pays a silent-payment address, but the script it " +
+            "already has is not the one this wallet derives for that address. Signing refused."
+    }
 }
