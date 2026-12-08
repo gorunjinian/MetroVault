@@ -116,6 +116,37 @@ class PsbtAnalyzerSingleSigCountTest {
     }
 
     @Test
+    fun aKeyPathSignatureCountsOnlyOnATaprootOutput() {
+        // PSBT_IN_TAP_KEY_SIG is read from any witness input, checked only for its length
+        val keyPathSig = ByteVector(ByteArray(64) { 1 })
+        val p2wpkh = Script.pay2wpkh(ours)
+        assertEquals(
+            "a key-path signature made a P2WPKH input read as signed",
+            0, count(witnessInput(p2wpkh, emptyList(), taprootKeySignature = keyPathSig))
+        )
+        assertEquals(1, count(witnessInput(p2wpkh, listOf(ours), taprootKeySignature = keyPathSig)))
+
+        val redeemScript = Script.pay2wpkh(ours)
+        assertEquals(0, count(witnessInput(Script.pay2sh(redeemScript), emptyList(), redeemScript, keyPathSig)))
+
+        val witnessScript = Script.pay2pkh(ours)
+        val p2wsh = Script.pay2wsh(witnessScript)
+        assertEquals(0, count(witnessInput(p2wsh, emptyList(), taprootKeySignature = keyPathSig, witnessScript = witnessScript)))
+        assertEquals(1, count(witnessInput(p2wsh, listOf(ours), taprootKeySignature = keyPathSig, witnessScript = witnessScript)))
+    }
+
+    @Test
+    fun aP2wshInputWithOnlyItsPreviousTransactionCountsNone() {
+        // With PSBT_IN_NON_WITNESS_UTXO alone the input is read as a non-witness input, which keeps no
+        // witness script, so the keys the output commits to are unknown. A stranger's signature made
+        // a 2-of-2 read as a signed 1-of-1.
+        val multisig = Script.createMultiSigMofN(2, listOf(ours, stranger))
+        assertEquals(0, count(legacyInput(Script.pay2wsh(multisig), listOf(stranger))))
+        assertEquals(0, count(legacyInput(Script.pay2wsh(multisig), listOf(ours, stranger))))
+        assertEquals(0, count(legacyInput(Script.pay2wsh(Script.pay2pkh(ours)), listOf(ours))))
+    }
+
+    @Test
     fun aFinalizedInputCountsOnlyWithItsFinalWitness() {
         fun finalized(witness: ScriptWitness) = Input.WitnessInput.FinalizedWitnessInput(
             TxOut(Satoshi(100_000), Script.pay2wpkh(ours)), null, witness, null,

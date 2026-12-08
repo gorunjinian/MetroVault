@@ -50,13 +50,6 @@ class PsbtService {
     )
 
     /**
-     * Checks if a PSBT is fully signed.
-     */
-    @Suppress("unused") // Public API for future use/testing
-    fun isPsbtFullySigned(psbtBase64: String): Boolean =
-        PsbtAnalyzer.isPsbtFullySigned(psbtBase64)
-
-    /**
      * Checks if a PSBT can be finalized (has all required signatures).
      * A PSBT is finalizable if all inputs meet one of these criteria:
      * - Single-sig: exactly 1 partial signature (or taproot key sig)
