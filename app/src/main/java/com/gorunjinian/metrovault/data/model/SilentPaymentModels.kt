@@ -88,12 +88,13 @@ sealed class SilentPaymentError {
     }
 
     /**
-     * An input this wallet does not sign and add to the sum: finalized already, or of a kind it has
-     * no key for. MetroVault sends a silent payment only as the sole signer.
+     * An input this wallet does not sign and add to the sum: finalized already, of a kind it has no
+     * key for, or with a script that only looks like a standard one (BIP-352 receivers skip it).
+     * MetroVault sends a silent payment only as the sole signer.
      */
     data class InputNotOurs(val outpoint: String) : SilentPaymentError() {
-        override val message = "Input $outpoint is already finalized, or is not one this wallet signs. " +
-            "A silent payment can only spend this wallet's own coins."
+        override val message = "Input $outpoint is already finalized, has a non-standard script, or is " +
+            "not one this wallet signs. A silent payment can only spend this wallet's own coins."
     }
 
     /** BIP-374 DLEQ proof generation failed (statistically negligible for honest inputs). */

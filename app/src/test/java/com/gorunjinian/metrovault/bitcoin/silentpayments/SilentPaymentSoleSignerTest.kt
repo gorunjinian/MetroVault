@@ -186,4 +186,97 @@ class SilentPaymentSoleSignerTest {
         val allTaproot = resolve(psbt(taproot))
         assertTrue("all taproot: expected Right, got $allTaproot", allTaproot is Either.Right)
     }
+
+    // ========== Scripts that only look standard ==========
+    // vaultovich classifies a script by how many bytes a push carries, not by the opcode that pushes
+    // them, so these read as P2WPKH, P2PKH, P2SH-P2WPKH and P2TR with the wallet's own keys. BIP-352
+    // receivers match the exact templates and skip them, so their keys must not enter the sum.
+
+    /** [hex] bytes, then [bytes], then [suffix] bytes. */
+    private fun script(hex: String, bytes: ByteArray, suffix: String = "") =
+        ByteVector(ByteVector(hex).toByteArray() + bytes + ByteVector(suffix).toByteArray())
+
+    @Test
+    fun anInputWhoseScriptOnlyLooksLikeP2wpkhIsRefused() {
+        // OP_0 OP_PUSHDATA1 0x14 <hash160 of a wallet key>: not a witness program (BIP-141 takes only a
+        // direct push), with its previous transaction and the key's derivation
+        val coin = Coin(script("004c14", key(1).publicKey.hash160()), 30_000, 20)
+        assertEquals(
+            SilentPaymentError.InputNotOurs(coin.outPoint.toString()),
+            refusal(resolve(psbt(listOf(walletInput(ours, 0) to ours.outPoint, walletInput(coin, 1) to coin.outPoint))))
+        )
+    }
+
+    @Test
+    fun anInputWhoseScriptOnlyLooksLikeP2pkhIsRefused() {
+        val coin = Coin(script("76a94c14", key(1).publicKey.hash160(), "88ac"), 30_000, 21)
+        val input = Input.NonWitnessInput.PartiallySignedNonWitnessInput(
+            coin.prevTx, 0, null, emptyMap(),
+            mapOf(key(1).publicKey to KeyPathWithMaster(fingerprint, KeyPath("m/84'/1'/0'/0/1"))),
+            null, emptySet(), emptySet(), emptySet(), emptySet(), emptyList()
+        )
+        assertEquals(
+            SilentPaymentError.InputNotOurs(coin.outPoint.toString()),
+            refusal(resolve(psbt(listOf(walletInput(ours, 0) to ours.outPoint, input to coin.outPoint))))
+        )
+    }
+
+    @Test
+    fun aP2shInputWhoseRedeemScriptOnlyLooksLikeP2wpkhIsRefused() {
+        // The P2SH script is the standard one for this redeem script, but the redeem script is not a
+        // witness program, so receivers don't count the input as P2SH-P2WPKH
+        val redeem = Script.parse(script("004c14", key(1).publicKey.hash160()))
+        val coin = Coin(Script.write(Script.pay2sh(redeem)).byteVector(), 30_000, 22)
+        val input = Input.WitnessInput.PartiallySignedWitnessInput(
+            coin.txOut, coin.prevTx, null, emptyMap(),
+            mapOf(key(1).publicKey to KeyPathWithMaster(fingerprint, KeyPath("m/84'/1'/0'/0/1"))),
+            redeem, null, emptySet(), emptySet(), emptySet(), emptySet(), null, emptyMap(), null, emptyList()
+        )
+        assertEquals(
+            SilentPaymentError.InputNotOurs(coin.outPoint.toString()),
+            refusal(resolve(psbt(listOf(walletInput(ours, 0) to ours.outPoint, input to coin.outPoint))))
+        )
+    }
+
+    @Test
+    fun anInputWhoseScriptOnlyLooksLikeP2trIsRefused() {
+        // OP_1 OP_PUSHDATA1 0x20 <the wallet's taproot output key>. Every input reads as taproot, so
+        // no previous transactions are asked for
+        val inputs = (0..1).map { i ->
+            val internal = taprootKey(i).publicKey.xOnly()
+            val outputKey = internal.outputKey(Crypto.TaprootTweak.NoScriptTweak).first
+            val spk = if (i == 0) Script.write(Script.pay2tr(outputKey)).byteVector() else script("514c20", outputKey.value.toByteArray())
+            val coin = Coin(spk, 30_000, 23 + i)
+            Input.WitnessInput.PartiallySignedWitnessInput(
+                coin.txOut, null, null, emptyMap(), emptyMap(), null, null, emptySet(), emptySet(), emptySet(), emptySet(), null,
+                mapOf(internal to TaprootBip32DerivationPath(emptyList(), fingerprint, KeyPath("m/86'/1'/0'/0/$i"))), internal, emptyList()
+            ) to coin.outPoint
+        }
+        assertEquals(SilentPaymentError.InputNotOurs(inputs[1].second.toString()), refusal(resolve(psbt(inputs))))
+    }
+
+    @Test
+    fun theStandardScriptOfEachKindStillEntersTheSum() {
+        val p2pkh = Coin(Script.write(Script.pay2pkh(key(1).publicKey)).byteVector(), 30_000, 25)
+        val p2pkhInput = Input.NonWitnessInput.PartiallySignedNonWitnessInput(
+            p2pkh.prevTx, 0, null, emptyMap(),
+            mapOf(key(1).publicKey to KeyPathWithMaster(fingerprint, KeyPath("m/84'/1'/0'/0/1"))),
+            null, emptySet(), emptySet(), emptySet(), emptySet(), emptyList()
+        )
+        val redeem = Script.pay2wpkh(key(2).publicKey)
+        val p2sh = Coin(Script.write(Script.pay2sh(redeem)).byteVector(), 30_000, 26)
+        val p2shInput = Input.WitnessInput.PartiallySignedWitnessInput(
+            p2sh.txOut, p2sh.prevTx, null, emptyMap(),
+            mapOf(key(2).publicKey to KeyPathWithMaster(fingerprint, KeyPath("m/84'/1'/0'/0/2"))),
+            redeem, null, emptySet(), emptySet(), emptySet(), emptySet(), null, emptyMap(), null, emptyList()
+        )
+        val result = resolve(psbt(listOf(walletInput(ours, 0) to ours.outPoint, p2pkhInput to p2pkh.outPoint, p2shInput to p2sh.outPoint)))
+        assertTrue("expected Right, got $result", result is Either.Right)
+        val expected = SilentPayments.deriveOutputs(
+            listOf(0, 1, 2).map { EligibleInputKey(key(it).privateKey, false) },
+            listOf(ours.outPoint, p2pkh.outPoint, p2sh.outPoint),
+            listOf(RecipientKeys(recipient.scanPubKey, recipient.spendPubKey))
+        ).single().let { Script.write(Script.pay2tr(it.outputKey)).byteVector() }
+        assertEquals(expected, (result as Either.Right).value.global.tx.txOut[0].publicKeyScript)
+    }
 }
