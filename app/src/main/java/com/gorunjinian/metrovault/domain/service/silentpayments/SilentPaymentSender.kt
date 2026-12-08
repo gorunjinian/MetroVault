@@ -3,11 +3,13 @@ package com.gorunjinian.metrovault.domain.service.silentpayments
 import com.gorunjinian.metrovault.core.logging.AppLog
 import com.gorunjinian.vaultovich.ScriptType
 import com.gorunjinian.metrovault.data.model.SilentPaymentError
+import com.gorunjinian.metrovault.domain.service.psbt.FeeVerification
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtKeyResolver
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtUtils
 import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
 import com.gorunjinian.vaultovich.DataEntry
 import com.gorunjinian.vaultovich.DeterministicWallet
+import com.gorunjinian.vaultovich.Input
 import com.gorunjinian.vaultovich.PrivateKey
 import com.gorunjinian.vaultovich.Psbt
 import com.gorunjinian.vaultovich.Script
@@ -38,8 +40,8 @@ import java.security.SecureRandom
  * to sign. It is invoked from `WalletSigningService` *before* signing, because the output scripts
  * are committed to in every input's sighash.
  *
- * MetroVault is always the sole signer, so all eligible inputs must resolve to keys we control;
- * if one doesn't, we fail rather than produce an output the recipient can't find.
+ * MetroVault is always the sole signer, so every input must be one it signs, with a key it adds to
+ * the sum; if one isn't, we fail rather than produce an output the recipient can't find.
  */
 internal object SilentPaymentSender {
     private const val TAG = "SilentPaymentSender"
@@ -82,28 +84,52 @@ internal object SilentPaymentSender {
             return Either.Left(SilentPaymentError.SighashAnyoneCanPayForbidden)
         }
 
-        // 3. Reject inputs spending SegWit v>1 outputs (BIP-352 ineligible).
-        for (input in psbt.inputs) {
-            val scriptPubKey = PsbtUtils.getInputScriptPubKey(input) ?: continue
+        // 3. Receivers derive the shared secret from the inputs of the transaction as broadcast, so
+        // the sum below must be over every one of them, with the script each really spends. Each
+        // input must show the output it spends, and prove it with its previous transaction, unless
+        // there is one input or all are taproot (FeeVerification: then every signature of ours
+        // commits to every input's script). That is what PsbtSigner asks for before a signature
+        // leaves; "Sign Anyway" waives it there, but a silent payment can't be sent without it.
+        // None may spend a SegWit v>1 output (BIP-352 ineligible; BIP-375: the signer must fail).
+        fun outpointOf(index: Int) = psbt.global.tx.txIn[index].outPoint.toString()
+        val scriptPubKeys = psbt.inputs.mapIndexed { index, input ->
+            PsbtUtils.getInputScriptPubKey(input) ?: return Either.Left(SilentPaymentError.InputScriptUnproven(outpointOf(index)))
+        }
+        FeeVerification.missingPreviousTransactions(psbt, psbt.inputs.indices.toList(), emptyList()).firstOrNull()?.let {
+            return Either.Left(SilentPaymentError.InputScriptUnproven(outpointOf(it.inputIndex)))
+        }
+        for (scriptPubKey in scriptPubKeys) {
             val witnessVersion = Script.getWitnessVersion(scriptPubKey)
             if (witnessVersion != null && witnessVersion > 1) {
                 return Either.Left(SilentPaymentError.UnsupportedSegwitVersion(witnessVersion))
             }
         }
 
-        // 4-6. Classify inputs, resolve their private keys, collect the eligible ones.
+        // 4-6. Classify inputs, resolve their private keys, collect the eligible ones. As the sole
+        // signer, MetroVault refuses any input it does not sign and add to the sum itself: one it
+        // skipped could still be one a receiver counts, such as a P2WPKH coin declared as something
+        // else, or a finalized P2SH-P2WPKH input whose redeem script is only in its scriptSig.
         val walletFingerprint = BitcoinUtils.computeFingerprintLong(masterPrivateKey.publicKey)
         val addressLookup by lazy { PsbtKeyResolver.buildAddressLookup(accountPrivateKey, scriptType) }
         val eligibleKeys = mutableListOf<EligibleInputKey>()
+        val kinds = psbt.inputs.mapIndexed { index, input ->
+            val redeemScript = input.redeemScript?.let { Script.write(it).byteVector() }
+            SilentPaymentInputs.classify(scriptPubKeys[index], redeemScript, input.scriptWitness?.stack)
+        }
+        if (kinds.all { it == SpInputKind.INELIGIBLE }) return Either.Left(SilentPaymentError.NoEligibleInputs)
 
         psbt.inputs.forEachIndexed { index, input ->
-            val scriptPubKey = PsbtUtils.getInputScriptPubKey(input) ?: return@forEachIndexed
+            val scriptPubKey = scriptPubKeys[index]
             val redeemScript = input.redeemScript?.let { Script.write(it).byteVector() }
             val witnessStack = input.scriptWitness?.stack
-            val kind = SilentPaymentInputs.classify(scriptPubKey, redeemScript, witnessStack)
-            if (kind == SpInputKind.INELIGIBLE) return@forEachIndexed
+            val kind = kinds[index]
             val outPoint = psbt.global.tx.txIn[index].outPoint
             val outpoint = outPoint.toString()
+            val finalized = input is Input.WitnessInput.FinalizedWitnessInput || input is Input.NonWitnessInput.FinalizedNonWitnessInput
+            if (finalized || kind == SpInputKind.INELIGIBLE) {
+                AppLog.w(TAG) { "Input $index is finalized or not one this wallet signs" }
+                return Either.Left(SilentPaymentError.InputNotOurs(outpoint))
+            }
 
             // The key BIP-352 sums for this input. For a P2TR input that is the private key of the
             // taproot *output* key, never the BIP-86 internal key: a sum over the internal key
@@ -140,8 +166,9 @@ internal object SilentPaymentSender {
                 if (kind == SpInputKind.P2TR) SilentPayments.taprootOutputPrivateKey(resolved.privateKey) else resolved.privateKey
             }
 
-            // Prove the key against the script it spends before it enters the sum. The library also
-            // drops the inputs BIP-352 receivers skip (key hashes over the uncompressed encoding).
+            // Prove the key against the script it spends before it enters the sum. The library
+            // returns null for the inputs BIP-352 receivers skip (key hashes over the uncompressed
+            // encoding), which this wallet never makes.
             val spent = SilentPayments.SpentInput(outPoint, inputKey, scriptPubKey, redeemScript, witnessStack)
             val eligible = try {
                 SilentPayments.eligibleKey(spent)
@@ -149,7 +176,8 @@ internal object SilentPaymentSender {
                 AppLog.w(TAG) { "Input $index: ${e.message}" }
                 return Either.Left(mapMathError(e, outpoint))
             }
-            if (eligible != null) eligibleKeys.add(eligible)
+            if (eligible == null) return Either.Left(SilentPaymentError.InputNotOurs(outpoint))
+            eligibleKeys.add(eligible)
         }
 
         if (eligibleKeys.isEmpty()) return Either.Left(SilentPaymentError.NoEligibleInputs)
