@@ -88,6 +88,7 @@ fun HomeScreen(
 
     // FIX: Observe loading state for UI feedback (Bug #3 & #4)
     val isLoading by wallet.isLoading.collectAsState()
+    val storedPassphraseNotices by wallet.storedPassphraseNotices.collectAsState()
     
     // Edit mode state for wallet list
     var isEditMode by remember { mutableStateOf(false) }
@@ -723,6 +724,21 @@ fun HomeScreen(
             dismissButton = {
                 TextButton(onClick = { showCreateDialog = false }) {
                     Text("Cancel")
+                }
+            }
+        )
+    }
+
+    // A wallet that asks for its passphrase on a key whose full seed another wallet saves (left
+    // by an older version): said once per key, after unlock. Nothing is changed for the user
+    storedPassphraseNotices.firstOrNull()?.let { notice ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Passphrase Stored on Device") },
+            text = { Text(notice.notice()) },
+            confirmButton = {
+                TextButton(onClick = { scope.launch { wallet.storedPassphraseNoticeShown(notice) } }) {
+                    Text("OK")
                 }
             }
         )

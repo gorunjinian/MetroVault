@@ -92,7 +92,9 @@ class PassphraseManager(
          * the WalletKeys migration merged such wallets the same way. Null otherwise.
          *
          * Nothing is changed automatically: the wallets that save the passphrase may be the only
-         * place it is still known. No wallet may join the key until one side is removed.
+         * place it is still known. The user is told once, after unlock
+         * ([StoredPassphraseConflict.notice]), and no wallet may join the key until one side is
+         * removed.
          */
         internal fun storedPassphraseConflict(
             keyId: String,
@@ -105,6 +107,19 @@ class PassphraseManager(
             val saving = onKey.filter { it.isMultisig || !it.hasPassphrase }
             return if (asking.isEmpty() || saving.isEmpty()) null else StoredPassphraseConflict(keyId, asking, saving)
         }
+
+        /**
+         * Every key of [wallets] that is a [storedPassphraseConflict], given whether a key holds
+         * its full seed. [keyHoldsFullSeed] is asked only about keys that have both kinds of wallet.
+         */
+        internal fun storedPassphraseConflicts(
+            wallets: List<WalletMetadata>,
+            keyHoldsFullSeed: (String) -> Boolean
+        ): List<StoredPassphraseConflict> =
+            wallets.flatMap { it.keyIds }.distinct().mapNotNull { keyId ->
+                storedPassphraseConflict(keyId, wallets, keyHoldsFullSeed = true)
+                    ?.takeIf { keyHoldsFullSeed(keyId) }
+            }
 
         /** Wallet names with their derivation paths, since wallets often keep the wizards' default names. */
         internal fun namesOf(wallets: List<WalletMetadata>): String =
@@ -119,7 +134,22 @@ class PassphraseManager(
         val keyId: String,
         val asking: List<WalletMetadata>,
         val saving: List<WalletMetadata>
-    )
+    ) {
+        /** What the user is told about this key, once (Home, after unlock). */
+        fun notice(): String {
+            val oneAsks = asking.size == 1
+            val oneSaves = saving.size == 1
+            return "${namesOf(asking)} ${if (oneAsks) "asks for its" else "ask for their"} passphrase, " +
+                "but the passphrase is stored on this device: ${namesOf(saving)} " +
+                "${if (oneSaves) "uses" else "use"} the same seed and passphrase without asking, and " +
+                "wallets with the same seed and passphrase share one stored seed. Anyone who can " +
+                "unlock the app can open ${if (oneSaves) "it" else "them"} without the passphrase.\n\n" +
+                "To take the passphrase off the device, remove ${namesOf(saving)}. " +
+                "${namesOf(asking)} ${if (oneAsks) "keeps" else "keep"} asking for it. A copy stored " +
+                "before may remain in the device's memory: if that matters, move the funds to a new " +
+                "passphrase.\n\nThis notice is shown once."
+        }
+    }
 
     /** Session seeds, keyed by keyId (works for both single-sig and multi-sig) */
     private val sessionSeeds = SecureSeedCache()
@@ -210,6 +240,20 @@ class PassphraseManager(
         } catch (e: Exception) {
             AppLog.e(TAG, e) { "Failed to drop unneeded passphrase: ${e.message}" }
         }
+    }
+
+    /**
+     * The keys of this vault whose wallets disagree about the passphrase
+     * ([storedPassphraseConflict]), for the notice shown after unlock. Empty when there is none
+     * or the check fails: it changes nothing, so a failure costs only the notice.
+     */
+    fun findStoredPassphraseConflicts(isDecoyMode: Boolean): List<StoredPassphraseConflict> = try {
+        storedPassphraseConflicts(secureStorage.loadAllWalletMetadata(isDecoyMode)) { keyId ->
+            loadKeyOrNull(keyId, isDecoyMode)?.let { storedSeedMatches(it, it.fingerprint) } == true
+        }
+    } catch (e: Exception) {
+        AppLog.e(TAG, e) { "Failed to check stored passphrases: ${e.message}" }
+        emptyList()
     }
 
     /**

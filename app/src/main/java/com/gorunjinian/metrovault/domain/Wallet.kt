@@ -67,6 +67,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
@@ -128,6 +129,12 @@ class   Wallet(context: Context) : WalletPassphrases {
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
+    // Keys whose passphrase is stored although a wallet on them asks for it, found at login and
+    // not shown yet (PassphraseManager.findStoredPassphraseConflicts). Home shows each once.
+    private val _storedPassphraseNotices = MutableStateFlow<List<PassphraseManager.StoredPassphraseConflict>>(emptyList())
+    val storedPassphraseNotices: StateFlow<List<PassphraseManager.StoredPassphraseConflict>> =
+        _storedPassphraseNotices.asStateFlow()
+
     private var activeWalletId: String? = null
 
     // isDecoyMode now delegated to sessionManager
@@ -158,12 +165,26 @@ class   Wallet(context: Context) : WalletPassphrases {
      */
     suspend fun setSession(isDecoy: Boolean) {
         sessionManager.setSession(isDecoy)
+        _storedPassphraseNotices.value = withContext(Dispatchers.IO) {
+            passphraseManager.findStoredPassphraseConflicts(isDecoy)
+                .filterNot { secureStorage.storedPassphraseNoticeShown(it.keyId, isDecoy) }
+        }
+    }
+
+    /** Home has shown [conflict]'s notice; it isn't shown again. */
+    suspend fun storedPassphraseNoticeShown(conflict: PassphraseManager.StoredPassphraseConflict) {
+        val isDecoy = isDecoyMode
+        withContext(Dispatchers.IO) {
+            secureStorage.markStoredPassphraseNoticeShown(conflict.keyId, isDecoy)
+        }
+        _storedPassphraseNotices.update { notices -> notices.filterNot { it.keyId == conflict.keyId } }
     }
 
     /**
      * Clears the session and all sensitive data.
      */
     fun clearSession() {
+        _storedPassphraseNotices.value = emptyList()
         sessionManager.clearSession { unloadAllWallets() }
     }
 

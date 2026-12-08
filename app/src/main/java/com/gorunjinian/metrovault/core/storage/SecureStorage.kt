@@ -171,6 +171,10 @@ class SecureStorage(private val context: Context) {
         private const val PREFIX_WALLET_KEY = "wallet_key_"
         private const val PREFIX_WALLET_SECRETS = "wallet_secrets_"
 
+        // Per key, in its vault's file: the notice that a wallet's passphrase is stored for
+        // another wallet on the key was shown (PassphraseManager.findStoredPassphraseConflicts)
+        private const val PREFIX_STORED_PASSPHRASE_NOTICE = "stored_passphrase_notice_"
+
         // Padding runs one pass at a time across every SecureStorage instance,
         // and never while a wipe is in progress (see padVaultFiles)
         private val PADDING_LOCK = Any()
@@ -968,7 +972,10 @@ class SecureStorage(private val context: Context) {
 
         return try {
             val prefs = if (isDecoy) decoyPrefs else mainPrefs
-            prefs.edit { remove("wallet_key_$keyId") }
+            prefs.edit {
+                remove("wallet_key_$keyId")
+                remove(PREFIX_STORED_PASSPHRASE_NOTICE + keyId)
+            }
 
             // Update key index
             val currentIds = getKeyIds(isDecoy).toMutableSet()
@@ -981,6 +988,15 @@ class SecureStorage(private val context: Context) {
             AppLog.e(TAG, e) { "Failed to delete wallet key: ${e.message}" }
             false
         }
+    }
+
+    /** Whether the notice that [keyId] stores a passphrase a wallet on it asks for was shown. */
+    fun storedPassphraseNoticeShown(keyId: String, isDecoy: Boolean): Boolean =
+        (if (isDecoy) decoyPrefs else mainPrefs).getBoolean(PREFIX_STORED_PASSPHRASE_NOTICE + keyId, false)
+
+    /** Records that the notice about [keyId] was shown, so it isn't shown again. */
+    fun markStoredPassphraseNoticeShown(keyId: String, isDecoy: Boolean) {
+        (if (isDecoy) decoyPrefs else mainPrefs).edit { putBoolean(PREFIX_STORED_PASSPHRASE_NOTICE + keyId, true) }
     }
 
     /**
@@ -1269,7 +1285,10 @@ class SecureStorage(private val context: Context) {
                     }
                     // This wallet opens straight from the stored seed. If the key holds another
                     // seed for the same mnemonic (the base seed of a wallet that asks for its
-                    // passphrase), it takes this wallet's full one; that wallet still asks
+                    // passphrase), it takes this wallet's full one; that wallet still asks.
+                    // Nothing new reaches the disk: this wallet's secrets held that seed already.
+                    // The key then holds a passphrase a wallet asks for, which the user is told
+                    // about after unlock (PassphraseManager.findStoredPassphraseConflicts)
                     if (!metadata.hasPassphrase && verifyKey.mnemonic == secrets.mnemonic &&
                         verifyKey.bip39Seed != secrets.bip39Seed
                     ) {
