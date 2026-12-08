@@ -6,6 +6,7 @@ import com.gorunjinian.metrovault.domain.service.psbt.AddressIndexBound
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtUtils
 import com.gorunjinian.vaultovich.OutputOwnership
 import com.gorunjinian.vaultovich.Psbt
+import com.gorunjinian.vaultovich.silentpayments.Bip374Fields
 import com.gorunjinian.vaultovich.verifyOutput
 
 /**
@@ -41,6 +42,12 @@ class MultisigChangeValidator(
          * or past [AddressIndexBound.ADDRESS_INDEX_LIMIT], where no wallet would find the coins.
          */
         data class UntrackedIndex(val outputIndex: Int) : Result
+        /**
+         * Input at [inputIndex] carries `PSBT_IN_SP_TWEAK`, as a spend of a received silent payment
+         * does. Only a silent-payment wallet signs those, with its own spend key; vaultovich would
+         * sign it with whatever key matched plus the coordinator's tweak.
+         */
+        data class SilentPaymentTweak(val inputIndex: Int) : Result
     }
 
     /**
@@ -78,6 +85,13 @@ class MultisigChangeValidator(
                 AppLog.e(TAG) { "Change validation failed at output $i: ${ownership.reason}" }
                 return Result.Mismatch(i)
             }
+        }
+        // Read without parsing the field, so a malformed one is refused too
+        psbt.inputs.indexOfFirst { input ->
+            input.unknown.any { it.key.size() == 1 && it.key[0] == Bip374Fields.PSBT_IN_SP_TWEAK }
+        }.takeIf { it >= 0 }?.let { index ->
+            AppLog.e(TAG) { "Input $index carries a silent-payment tweak, which a multisig wallet never signs" }
+            return Result.SilentPaymentTweak(index)
         }
         return Result.Valid
     }
