@@ -1,6 +1,5 @@
 package com.gorunjinian.metrovault.domain.service.bitcoin
 
-import com.gorunjinian.vaultovich.Bitcoin
 import com.gorunjinian.vaultovich.BlockHash
 import com.gorunjinian.vaultovich.OP_PUSHDATA
 import com.gorunjinian.vaultovich.OP_RETURN
@@ -8,7 +7,6 @@ import com.gorunjinian.vaultovich.Script
 import com.gorunjinian.vaultovich.Transaction
 import com.gorunjinian.vaultovich.TxIn
 import com.gorunjinian.vaultovich.TxOut
-import com.gorunjinian.vaultovich.utils.Either
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 
@@ -94,10 +92,11 @@ object TransactionDecoder {
             return OutputDestination.Data(data.toHex(), text)
         }
 
-        return when (val address = Bitcoin.addressFromPublicKeyScript(chainHash, script)) {
-            is Either.Right -> OutputDestination.Address(address.value)
-            is Either.Left -> OutputDestination.Script(txOut.publicKeyScript.toHex())
-        }
+        // Only an address that pays exactly these bytes: a script that merely has an address's
+        // shape is shown as a script (see OutputScripts)
+        return OutputScripts.addressOf(txOut.publicKeyScript, chainHash)
+            ?.let { OutputDestination.Address(it) }
+            ?: OutputDestination.Script(txOut.publicKeyScript.toHex())
     }
 
     private fun readableText(data: ByteArray): String? {

@@ -155,18 +155,9 @@ internal object PsbtAnalyzer {
                 val input = psbt.inputs.getOrNull(index)
                 val inputValue = PsbtUtils.getInputValue(input)
 
-                // Extract input address from scriptPubKey
-                val inputAddress = input?.let { PsbtUtils.getInputScriptPubKey(it) }?.let { scriptPubKey ->
-                    try {
-                        val parsedScript = Script.parse(scriptPubKey)
-                        when (val result = Bitcoin.addressFromPublicKeyScript(chainHash, parsedScript)) {
-                            is Either.Right -> result.value
-                            is Either.Left -> null
-                        }
-                    } catch (_: Exception) {
-                        null
-                    }
-                } ?: "Unknown"
+                // The spent script's address, written as for an output (see PsbtUtils.describeScript)
+                val inputAddress = input?.let { PsbtUtils.getInputScriptPubKey(it) }
+                    ?.let { PsbtUtils.describeScript(it, chainHash) } ?: "Unknown"
 
                 // Analyze input for multisig and signature count
                 val (inputIsMultisig, inputM, inputN, sigCount) = analyzeInputSignatures(input)

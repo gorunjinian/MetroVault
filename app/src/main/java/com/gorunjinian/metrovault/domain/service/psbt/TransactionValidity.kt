@@ -1,5 +1,6 @@
 package com.gorunjinian.metrovault.domain.service.psbt
 
+import com.gorunjinian.metrovault.domain.service.bitcoin.OutputScripts
 import com.gorunjinian.vaultovich.Psbt
 import com.gorunjinian.vaultovich.Satoshi
 
@@ -7,6 +8,10 @@ import com.gorunjinian.vaultovich.Satoshi
  * Transactions that can never be valid, so no signature is released for them. Signing one puts no
  * funds at risk on its own, but the review screen would show it with a negative fee or none, and a
  * careful signer refuses to sign SIGHASH_ALL over a transaction that makes no sense.
+ *
+ * Also refused, though a miner could include it: a transaction with an output whose script only
+ * looks like an address's ([OutputScripts.isLookalike]). The review shows it as a non-standard
+ * script, not as the address it resembles, but its coins could go to anyone.
  */
 internal object TransactionValidity {
 
@@ -17,11 +22,14 @@ internal object TransactionValidity {
      * rules it out: it has no outputs (consensus rejects that, and every input would go to fees), its
      * outputs or its inputs add up to more than 21 million BTC, or its outputs are worth more than its
      * inputs. The inputs' declared amounts are used; when an input declares none, the input total is
-     * unknown and only the output checks apply.
+     * unknown and only the output checks apply. An output whose script only looks like an address's
+     * is refused here too.
      */
     fun invalidReason(psbt: Psbt): String? {
         val tx = psbt.global.tx
         if (tx.txOut.isEmpty()) return "the transaction has no outputs"
+        val lookalike = tx.txOut.indexOfFirst { OutputScripts.isLookalike(it.publicKeyScript) }
+        if (lookalike >= 0) return "output #$lookalike pays a script that looks like an address but is not one"
         val totalOut = moneyTotal(tx.txOut.map { it.amount.toLong() })
             ?: return "the outputs add up to more than 21 million BTC"
         if (psbt.inputs.any { it.witnessUtxo == null && it.nonWitnessUtxo == null }) return null

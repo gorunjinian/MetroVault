@@ -1,6 +1,7 @@
 package com.gorunjinian.metrovault.domain.service.psbt
 
 import com.gorunjinian.metrovault.core.logging.AppLog
+import com.gorunjinian.metrovault.domain.service.bitcoin.OutputScripts
 import com.gorunjinian.vaultovich.*
 import com.gorunjinian.vaultovich.utils.Either
 import java.io.ByteArrayOutputStream
@@ -70,18 +71,22 @@ internal object PsbtUtils {
     }
 
     /**
-     * Extracts an address string from a transaction output.
+     * Extracts an address string from a transaction output; see [describeScript].
      */
-    fun extractAddressFromOutput(txOut: TxOut, chainHash: BlockHash): String {
-        return try {
-            val scriptPubKey = Script.parse(txOut.publicKeyScript)
-            when (val result = Bitcoin.addressFromPublicKeyScript(chainHash, scriptPubKey)) {
-                is Either.Right -> result.value
-                is Either.Left -> "Unknown"
-            }
-        } catch (_: Exception) {
-            "Unknown"
-        }
+    fun extractAddressFromOutput(txOut: TxOut, chainHash: BlockHash): String =
+        describeScript(txOut.publicKeyScript, chainHash)
+
+    /**
+     * What the review shows for an output [script]: its address when that address pays exactly
+     * these bytes ([OutputScripts.addressOf]). A script that only has an address's shape, such as
+     * `OP_0 OP_PUSHDATA1 0x14 <20 bytes>` (not a witness program: anyone can spend it), is shown
+     * as a non-standard script with its bytes, never as the address it resembles. A script with
+     * no address at all is "Unknown".
+     */
+    fun describeScript(script: ByteVector, chainHash: BlockHash): String {
+        val nominal = OutputScripts.nominalAddressOf(script, chainHash) ?: return "Unknown"
+        if (OutputScripts.scriptOf(nominal, chainHash) == script) return nominal
+        return "Non-standard script: ${script.toHex()}"
     }
 
     /**
