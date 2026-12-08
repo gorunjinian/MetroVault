@@ -9,6 +9,7 @@ import com.gorunjinian.metrovault.data.model.CosignerInfo
 import com.gorunjinian.metrovault.data.model.MultisigConfig
 import com.gorunjinian.metrovault.data.model.Result
 import com.gorunjinian.metrovault.domain.Wallet
+import com.gorunjinian.metrovault.domain.manager.WalletCreationManager
 import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeedMatch
 import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeedMatcher
 import com.gorunjinian.metrovault.domain.service.multisig.MultisigAddressService
@@ -264,6 +265,9 @@ class ImportMultisigViewModel(application: Application) : AndroidViewModel(appli
                     showError("Failed to import multisig wallet")
                 }
 
+            } catch (e: WalletCreationManager.PassphraseModeConflictException) {
+                _uiState.update { it.copy(isImporting = false) }
+                showError(e.message.orEmpty())
             } catch (e: Exception) {
                 AppLog.e(TAG, e) { "Error importing multisig wallet: ${e.message}" }
                 _uiState.update { it.copy(isImporting = false) }

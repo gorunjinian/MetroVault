@@ -29,7 +29,9 @@ import kotlinx.coroutines.withContext
  * not be kept on the device, its base seed (mnemonic alone). Its fingerprint is always the full
  * one, so [storedSeedMatches] tells the two apart. A key gets the full seed when a wallet that
  * saves its passphrase is created on it, keeps it while [storedSeedInUse], and is put back on the
- * base seed by [dropUnneededPassphrase] after.
+ * base seed by [dropUnneededPassphrase] after. All wallets on a key must agree on which seed it
+ * holds: a new wallet that doesn't is refused ([passphraseModeConflicts]), and so is any new
+ * wallet on a key whose wallets already disagree ([storedPassphraseConflict]).
  */
 class PassphraseManager(
     private val secureStorage: SecureStorage,
@@ -47,7 +49,77 @@ class PassphraseManager(
          */
         internal fun storedSeedInUse(keyId: String, wallets: List<WalletMetadata>): Boolean =
             wallets.any { keyId in it.keyIds && (it.isMultisig || !it.hasPassphrase) }
+
+        /**
+         * The wallets among [wallets] on [keyId] that a new wallet on the same key would
+         * contradict. A key holds one stored seed for all its wallets, so they must agree on
+         * whether the passphrase is kept on the device:
+         * - a new wallet that saves its passphrase, on a key holding only the base seed, would
+         *   need the full seed stored. Wallets that ask for the passphrase rely on it not being
+         *   stored, and so does a multisig, which asks for it when it signs.
+         * - a new wallet that saves its passphrase, on a key holding the full seed, adds nothing
+         *   to it, but it would keep the full seed stored for as long as it exists. A single-sig
+         *   wallet on the key that asks for the passphrase relies on that not happening, whatever
+         *   stored the seed (an older version, or a drop cut short).
+         * - a new wallet that asks for its passphrase, on a key holding the full seed, would have
+         *   it stored already, for the wallets that open or sign from it without asking.
+         *
+         * Empty when the new wallet agrees with what the key holds and no wallet on it relies on
+         * the opposite, or when no wallet relies on it at all (a key an older version left on the
+         * base seed for wallets that save the passphrase takes the full seed, as they expect).
+         * A key whose wallets already disagree is [storedPassphraseConflict].
+         */
+        internal fun passphraseModeConflicts(
+            keyId: String,
+            wallets: List<WalletMetadata>,
+            keyHoldsFullSeed: Boolean,
+            savesPassphrase: Boolean
+        ): List<WalletMetadata> {
+            val onKey = wallets.filter { keyId in it.keyIds }
+            return when {
+                savesPassphrase && keyHoldsFullSeed -> onKey.filter { !it.isMultisig && it.hasPassphrase }
+                savesPassphrase -> onKey.filter { it.isMultisig || it.hasPassphrase }
+                keyHoldsFullSeed -> onKey.filter { it.isMultisig || !it.hasPassphrase }
+                else -> emptyList()
+            }
+        }
+
+        /**
+         * [keyId]'s wallets when they already disagree: the key holds the full seed, which
+         * [StoredPassphraseConflict.saving] read without asking, while
+         * [StoredPassphraseConflict.asking] ask for the passphrase that seed contains. Older
+         * versions let a wallet that saves its passphrase join a key a wallet asked it for, and
+         * the WalletKeys migration merged such wallets the same way. Null otherwise.
+         *
+         * Nothing is changed automatically: the wallets that save the passphrase may be the only
+         * place it is still known. No wallet may join the key until one side is removed.
+         */
+        internal fun storedPassphraseConflict(
+            keyId: String,
+            wallets: List<WalletMetadata>,
+            keyHoldsFullSeed: Boolean
+        ): StoredPassphraseConflict? {
+            if (!keyHoldsFullSeed) return null
+            val onKey = wallets.filter { keyId in it.keyIds }
+            val asking = onKey.filter { !it.isMultisig && it.hasPassphrase }
+            val saving = onKey.filter { it.isMultisig || !it.hasPassphrase }
+            return if (asking.isEmpty() || saving.isEmpty()) null else StoredPassphraseConflict(keyId, asking, saving)
+        }
+
+        /** Wallet names with their derivation paths, since wallets often keep the wizards' default names. */
+        internal fun namesOf(wallets: List<WalletMetadata>): String =
+            wallets.joinToString(", ") { "“${it.name}” (${it.derivationPath})" }
     }
+
+    /**
+     * A key whose stored full seed holds the passphrase of wallets that ask for it ([asking]),
+     * because other wallets on it read that seed without asking ([saving]).
+     */
+    data class StoredPassphraseConflict(
+        val keyId: String,
+        val asking: List<WalletMetadata>,
+        val saving: List<WalletMetadata>
+    )
 
     /** Session seeds, keyed by keyId (works for both single-sig and multi-sig) */
     private val sessionSeeds = SecureSeedCache()

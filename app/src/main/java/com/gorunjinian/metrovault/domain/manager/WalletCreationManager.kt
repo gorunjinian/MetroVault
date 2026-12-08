@@ -35,8 +35,52 @@ class WalletCreationManager(
     private val walletRepository: WalletRepository,
     private val walletList: WalletListStore
 ) {
+    /**
+     * A new multisig was refused: a key it would sign with holds a passphrase that the wallets on
+     * it disagree about. The message names them and what settles it, for the user.
+     */
+    class PassphraseModeConflictException(message: String) : Exception(message)
+
     companion object {
         private const val TAG = "WalletCreationManager"
+
+        /**
+         * What the user is told when a new wallet's passphrase setting contradicts [wallets], the
+         * wallets already on its key ([PassphraseManager.passphraseModeConflicts]). Names them,
+         * with their derivation paths, since wallets often keep the wizards' default names.
+         */
+        internal fun passphraseModeConflictMessage(wallets: List<WalletMetadata>, savesPassphrase: Boolean): String {
+            val names = PassphraseManager.namesOf(wallets)
+            val one = wallets.size == 1
+            return if (savesPassphrase) {
+                "$names ${if (one) "keeps" else "keep"} this passphrase off the device, and wallets " +
+                    "with the same seed and passphrase share one stored seed. Saving the passphrase " +
+                    "for the new wallet would store it for ${if (one) "that wallet" else "them"} too. " +
+                    "Turn on “Don't save passphrase on device”, or remove $names first."
+            } else {
+                "$names ${if (one) "saves" else "save"} this passphrase on the device, and wallets " +
+                    "with the same seed and passphrase share one stored seed, so it would be stored " +
+                    "for the new wallet too. Turn off “Don't save passphrase on device”, or remove " +
+                    "$names first."
+            }
+        }
+
+        /**
+         * What the user is told when the new wallet's key already holds a passphrase that some of
+         * its wallets ask for ([PassphraseManager.storedPassphraseConflict]). Names both sides,
+         * since only removing one of them settles it.
+         */
+        internal fun storedPassphraseConflictMessage(conflict: PassphraseManager.StoredPassphraseConflict): String {
+            val saving = PassphraseManager.namesOf(conflict.saving)
+            val asking = PassphraseManager.namesOf(conflict.asking)
+            val oneSaves = conflict.saving.size == 1
+            val oneAsks = conflict.asking.size == 1
+            return "$saving ${if (oneSaves) "opens" else "open"} without this passphrase, so it is stored " +
+                "on the device, while $asking, with the same seed and passphrase, " +
+                "${if (oneAsks) "asks" else "ask"} for it. Wallets with the same seed and passphrase " +
+                "share one stored seed, so no other can be added until only one setting is left: " +
+                "remove $saving to take the passphrase off the device, or remove $asking."
+        }
     }
 
     /**
@@ -45,8 +89,14 @@ class WalletCreationManager(
      * Security model:
      * - Creates a WalletKey, or reuses the one holding the same mnemonic and fingerprint
      * - A new key stores the BIP39 seed derived from mnemonic + passphrase (if saveLocally=true)
-     *   or mnemonic + empty passphrase (if saveLocally=false); a reused one is upgraded to the
-     *   former when this wallet saves the passphrase and the key held only the latter
+     *   or mnemonic + empty passphrase (if saveLocally=false)
+     * - A reused key keeps the seed it holds. The new wallet must agree with the wallets already
+     *   on it about which one that is; otherwise creation fails with
+     *   [WalletCreationError.PASSPHRASE_MODE_CONFLICT], naming them, and nothing is written. So a
+     *   wallet that saves its passphrase never puts the full seed under one that asks for it, and
+     *   a wallet that asks never shares a key whose full seed is stored for another
+     * - A key whose wallets already disagree (older versions allowed it) takes no new wallet
+     *   until one side is removed; the error names both
      * - Passphrase never stored directly on disk
      * - hasPassphrase=true means passphrase entry required on wallet open
      *
@@ -90,7 +140,34 @@ class WalletCreationManager(
             val (spScanPubKeyHex, spSpendPubKeyHex) =
                 if (isSp) deriveSilentPaymentPubKeys(mnemonic, passphrase, fullPath, accountNumber) else "" to ""
 
-            val storedKey = storeWalletKey(mnemonic, passphrase, requiresPassphraseEntry, fingerprint, isDecoyMode)
+            val existingKey = findExistingKey(mnemonic, fingerprint, isDecoyMode)
+            if (existingKey != null) {
+                val wallets = secureStorage.loadAllWalletMetadata(isDecoyMode)
+                val keyHoldsFullSeed = passphraseManager.storedSeedMatches(existingKey, fingerprint)
+                val stored = PassphraseManager.storedPassphraseConflict(existingKey.keyId, wallets, keyHoldsFullSeed)
+                if (stored != null) {
+                    AppLog.w(TAG) { "The key's wallets already disagree about its passphrase" }
+                    return@withContext WalletCreationResult.Error(
+                        WalletCreationError.PASSPHRASE_MODE_CONFLICT,
+                        storedPassphraseConflictMessage(stored)
+                    )
+                }
+                val conflicting = PassphraseManager.passphraseModeConflicts(
+                    existingKey.keyId,
+                    wallets,
+                    keyHoldsFullSeed = keyHoldsFullSeed,
+                    savesPassphrase = !requiresPassphraseEntry
+                )
+                if (conflicting.isNotEmpty()) {
+                    AppLog.w(TAG) { "Passphrase setting contradicts ${conflicting.size} wallet(s) on the key" }
+                    return@withContext WalletCreationResult.Error(
+                        WalletCreationError.PASSPHRASE_MODE_CONFLICT,
+                        passphraseModeConflictMessage(conflicting, savesPassphrase = !requiresPassphraseEntry)
+                    )
+                }
+            }
+
+            val storedKey = storeWalletKey(existingKey, mnemonic, passphrase, requiresPassphraseEntry, fingerprint, isDecoyMode)
                 ?: return@withContext WalletCreationResult.Error(WalletCreationError.STORAGE_FAILED)
             val keyId = storedKey.keyId
 
@@ -144,9 +221,19 @@ class WalletCreationManager(
      * ([com.gorunjinian.metrovault.data.model.CosignerInfo.isExternal], proven by a scanned seed
      * before this is called).
      *
+     * A multisig reads a key's stored seed without asking when it is the full seed, which keeps it
+     * stored, and asks for the passphrase when it signs otherwise. So it may not sign with a key
+     * whose full seed is stored while a single-sig wallet on it asks for the passphrase. A full seed
+     * that only such wallets use was left by a drop cut short, and is dropped first, as the next
+     * login would. One that other wallets also read is a key whose wallets already disagree
+     * ([PassphraseManager.storedPassphraseConflict]), and as in [createWallet] nothing new may sign
+     * with it until one side is removed.
+     *
      * @param name Display name for the wallet
      * @param config Parsed multisig configuration from descriptor, external cosigners marked
      * @return the new wallet id on success, or null on failure
+     * @throws PassphraseModeConflictException when a key it would sign with is such a key; the
+     *   multisig is not saved
      */
     suspend fun createMultisigWallet(
         name: String,
@@ -169,6 +256,25 @@ class WalletCreationManager(
                 } else {
                     cosigner.copy(isLocal = false, keyId = null)
                 }
+            }
+
+            for (keyId in keyIds.distinct()) {
+                passphraseManager.dropUnneededPassphrase(keyId, isDecoyMode)
+                val key = secureStorage.loadWalletKey(keyId, isDecoyMode) ?: continue
+                val keyHoldsFullSeed = passphraseManager.storedSeedMatches(key, key.fingerprint)
+                val wallets = secureStorage.loadAllWalletMetadata(isDecoyMode)
+                // The single-sig wallets that ask for the passphrase, when the full seed is stored
+                val asking = PassphraseManager.passphraseModeConflicts(
+                    keyId, wallets, keyHoldsFullSeed = keyHoldsFullSeed, savesPassphrase = keyHoldsFullSeed
+                )
+                if (asking.isEmpty()) continue
+                val stored = PassphraseManager.storedPassphraseConflict(keyId, wallets, keyHoldsFullSeed)
+                if (stored == null) {
+                    AppLog.e(TAG) { "Cannot create multisig wallet: a passphrase no wallet uses could not be dropped" }
+                    return@withContext null
+                }
+                AppLog.w(TAG) { "Cannot create multisig wallet: the wallets on a key disagree about its passphrase" }
+                throw PassphraseModeConflictException(storedPassphraseConflictMessage(stored))
             }
 
             // A signing device needs something to sign with: a saved key, or a cosigner seed the
@@ -215,6 +321,8 @@ class WalletCreationManager(
                     "${updatedConfig.externalCosigners.size} external"
             }
             metadata.id
+        } catch (e: PassphraseModeConflictException) {
+            throw e
         } catch (e: Exception) {
             AppLog.e(TAG, e) { "Create multisig wallet failed: ${e.message}" }
             null
@@ -228,23 +336,25 @@ class WalletCreationManager(
     private class StoredKey(val keyId: String, val replaced: WalletKeys? = null)
 
     /**
-     * Stores the WalletKey for a new wallet, or reuses the one already holding [mnemonic] under
-     * [fingerprint] (mnemonic + passphrase). Returns null when a write failed.
+     * Stores the WalletKey for a new wallet, or reuses [existingKey], the one already holding
+     * [mnemonic] under [fingerprint] (mnemonic + passphrase). Returns null when a write failed.
      *
      * A new key holds the full seed, or only the base seed when [requiresPassphraseEntry]. A
-     * reused key may hold either, depending on the wallets already using it. When this wallet
-     * opens straight from the stored seed but the key holds only the base seed, the key is given
-     * the full seed: wallets that ask for the passphrase still ask for it, and deleting this
-     * wallet drops the passphrase again (PassphraseManager.dropUnneededPassphrase).
+     * reused key may hold either, depending on the wallets already using it, and the caller has
+     * checked that this wallet agrees with them (PassphraseManager.passphraseModeConflicts). When
+     * this wallet opens straight from the stored seed but the key holds only the base seed, no
+     * wallet on the key asks for the passphrase (an older version left it so for wallets that
+     * save it), and the key is given the full seed; deleting this wallet drops the passphrase
+     * again (PassphraseManager.dropUnneededPassphrase).
      */
     private fun storeWalletKey(
+        existingKey: WalletKeys?,
         mnemonic: List<String>,
         passphrase: String,
         requiresPassphraseEntry: Boolean,
         fingerprint: String,
         isDecoyMode: Boolean
     ): StoredKey? {
-        val existingKey = findExistingKey(mnemonic, fingerprint, isDecoyMode)
         return when {
             existingKey == null -> {
                 // Store seed WITH passphrase (wallet ready to use), or WITHOUT it when it must be

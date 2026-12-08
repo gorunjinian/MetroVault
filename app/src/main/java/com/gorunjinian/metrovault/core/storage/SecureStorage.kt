@@ -895,7 +895,9 @@ class SecureStorage(private val context: Context) {
             val prefs = if (isDecoy) decoyPrefs else mainPrefs
             plaintext = key.toJson().toByteArray()
             val encrypted = sessionKeyManager.encrypt(plaintext)
-            val encoded = Base64.encodeToString(encrypted, Base64.NO_WRAP)
+            // The same text as android.util.Base64 with NO_WRAP, which wrote every key so far; unlike
+            // that class, java.util.Base64 also runs in JVM unit tests
+            val encoded = java.util.Base64.getEncoder().encodeToString(encrypted)
             prefs.edit { putString("wallet_key_${key.keyId}", encoded) }
             updateKeyIndex(key.keyId, isDecoy)
             AppLog.d(TAG) { "Saved wallet key" }
@@ -917,7 +919,7 @@ class SecureStorage(private val context: Context) {
         return try {
             val prefs = if (isDecoy) decoyPrefs else mainPrefs
             val encoded = prefs.getString("wallet_key_$keyId", null) ?: return null
-            val encrypted = Base64.decode(encoded, Base64.NO_WRAP)
+            val encrypted = java.util.Base64.getDecoder().decode(encoded)
             val decrypted = sessionKeyManager.decrypt(encrypted)
             val json = String(decrypted)
             WalletKeys.fromJson(json)

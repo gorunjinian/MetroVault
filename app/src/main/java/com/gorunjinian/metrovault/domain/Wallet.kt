@@ -220,6 +220,8 @@ class   Wallet(context: Context) : WalletPassphrases {
      * cosigner fingerprint.
      *
      * @return the new wallet id on success, or null on failure
+     * @throws WalletCreationManager.PassphraseModeConflictException when a matched key's wallets
+     *   disagree about its passphrase; its message is for the user
      */
     suspend fun createMultisigWallet(name: String, config: MultisigConfig): String? =
         creationManager.createMultisigWallet(name, config, isDecoyMode)

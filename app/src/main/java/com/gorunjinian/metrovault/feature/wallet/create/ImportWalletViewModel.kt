@@ -275,7 +275,7 @@ class ImportWalletViewModel(application: Application) : AndroidViewModel(applica
                     _events.emit(ImportWalletEvent.WalletImported)
                 }
                 is WalletCreationResult.Error -> {
-                    _uiState.update { it.copy(errorMessage = result.reason.message) }
+                    _uiState.update { it.copy(errorMessage = result.message) }
                 }
             }
         }
