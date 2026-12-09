@@ -77,7 +77,7 @@ class MultisigDescriptorParser {
      * @property config The parsed multisig configuration
      * @property sourceFormat Which content format the input was recognized as
      * @property suggestedName Wallet name carried by the input (setup files only)
-     * @property verificationAddress First-address verification string (BSMS only)
+     * @property verificationAddress A BSMS record's first address, already checked against [config]
      */
     data class ParsedMultisig(
         val config: MultisigConfig,
@@ -165,6 +165,7 @@ class MultisigDescriptorParser {
         val extractedDescriptor = extracted.descriptor
         if (extracted.isBsmsFormat) {
             AppLog.d(TAG) { "Input was BSMS format" }
+            BSMS.recordError(extracted)?.let { return Result.Error(it) }
         }
 
         // Remove checksum if present (everything after #)
@@ -215,6 +216,10 @@ class MultisigDescriptorParser {
             rawDescriptor = extractedDescriptor // Keep extracted descriptor (handles both BSMS and plain)
         ).fold(
             onSuccess = { config ->
+                // A BSMS record is imported only once its first address confirms the wallet
+                if (extracted.isBsmsFormat) {
+                    BSMS.firstAddressError(extracted, config)?.let { return Result.Error(it) }
+                }
                 Result.Success(
                     ParsedMultisig(
                         config = config,

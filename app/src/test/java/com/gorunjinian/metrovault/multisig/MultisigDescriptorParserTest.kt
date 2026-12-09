@@ -46,6 +46,13 @@ class MultisigDescriptorParserTest {
             is Result.Error -> throw AssertionError("Expected success but got error: ${r.error}")
         }
 
+    /** The first receive address of a plain [descriptor], as a BSMS record must state it. */
+    private fun firstAddressOf(descriptor: String): String =
+        when (val r = MultisigAddressService().generateMultisigAddress(parseOk(descriptor).config, 0, isChange = false, isTestnet = false)) {
+            is Result.Success -> r.value.address
+            is Result.Error -> throw AssertionError("Address generation failed: ${r.error}")
+        }
+
     // ==================== Routing ====================
 
     @Test
@@ -88,7 +95,7 @@ class MultisigDescriptorParserTest {
 
     @Test
     fun routesBsmsRecordWithVerificationAddress() {
-        val address = "bc1q0000000000000000000000000000000000000"
+        val address = firstAddressOf(descriptorBody)
         val bsms = """
             BSMS 1.0
             wsh(sortedmulti(2,[aaaaaaaa/48'/0'/0'/2']$xpub1/<0;1>/*,[bbbbbbbb/48'/0'/0'/2']$xpub2/<0;1>/*))
@@ -145,7 +152,7 @@ class MultisigDescriptorParserTest {
             bare,
             "# comment\n$descriptorBody",
             """{"label":"Vault","descriptor":"$descriptorBody"}""",
-            "BSMS 1.0\n$descriptorBody\n/0/*,/1/*"
+            "BSMS 1.0\n$descriptorBody\n/0/*,/1/*\n${firstAddressOf(descriptorBody)}"
         )
         for (input in inputs) {
             assertEquals(input, parseOk(input).sourceFormat, MultisigDescriptorParser.detectFormat(input))
@@ -175,7 +182,10 @@ class MultisigDescriptorParserTest {
     fun acceptsCorrectChecksumInDescriptorAndBsms() {
         val withChecksum = "$descriptorBody#${Descriptor.checksum(descriptorBody)}"
         assertEquals(MultisigSetupFormat.DESCRIPTOR, parseOk(withChecksum).sourceFormat)
-        assertEquals(MultisigSetupFormat.BSMS, parseOk("BSMS 1.0\n$withChecksum\n/0/*,/1/*").sourceFormat)
+        assertEquals(
+            MultisigSetupFormat.BSMS,
+            parseOk("BSMS 1.0\n$withChecksum\n/0/*,/1/*\n${firstAddressOf(descriptorBody)}").sourceFormat
+        )
     }
 
     @Test

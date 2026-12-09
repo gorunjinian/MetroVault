@@ -11,7 +11,6 @@ import com.gorunjinian.metrovault.data.model.Result
 import com.gorunjinian.metrovault.domain.Wallet
 import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeedMatch
 import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeedMatcher
-import com.gorunjinian.metrovault.domain.service.multisig.MultisigAddressService
 import com.gorunjinian.metrovault.domain.service.multisig.MultisigDescriptorParser
 import com.gorunjinian.metrovault.domain.service.multisig.MultisigSetupFormat
 import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
@@ -43,7 +42,6 @@ class ImportMultisigViewModel(application: Application) : AndroidViewModel(appli
     // Dependencies
     private val wallet: Wallet by lazy { Wallet.getInstance(context) }
     private val descriptorParser = MultisigDescriptorParser()
-    private val addressService = MultisigAddressService()
 
     // ========== UI State ==========
 
@@ -63,7 +61,7 @@ class ImportMultisigViewModel(application: Application) : AndroidViewModel(appli
         val errorMessage: String = "",
         // BSMS address verification
         val isBsmsFormat: Boolean = false,
-        val addressVerified: Boolean? = null, // null = not applicable, true/false = result
+        val addressVerified: Boolean? = null, // true for a BSMS record, whose first address the parser checked
         val verificationAddress: String? = null,
         // Proving a cosigner whose seed stays off the phone (see CosignerInfo.isExternal)
         val isScanningCosignerSeed: Boolean = false,
@@ -131,8 +129,8 @@ class ImportMultisigViewModel(application: Application) : AndroidViewModel(appli
 
     /**
      * Process a decoded multisig input string.
-     * Supports plain descriptors, BSMS (BIP-0129) records, and ColdCard setup files.
-     * When BSMS format is detected, performs address verification.
+     * Supports plain descriptors, BSMS (BIP-0129) records, and ColdCard setup files. A BSMS
+     * record parses only if its first address matches the wallet's, so it is shown as verified.
      *
      * The wallet name field is prefilled from (in priority order): the content's own
      * name (setup file `Name:`), the QR transport's embedded name (UR:OUTPUT-DESCRIPTOR),
@@ -166,14 +164,8 @@ class ImportMultisigViewModel(application: Application) : AndroidViewModel(appli
                         ?: qrWalletName
                         ?: "${config.m}-of-${config.n} Multisig"
 
-                    // Perform BSMS address verification if applicable
-                    var addressVerified: Boolean? = null
-                    if (isBsmsFormat && verificationAddress != null) {
-                        addressVerified = withContext(Dispatchers.Default) {
-                            verifyBsmsAddress(config, verificationAddress)
-                        }
-                        AppLog.d(TAG) { "BSMS address verification result: $addressVerified" }
-                    }
+                    // The parser refuses a BSMS record whose first address is missing or wrong
+                    val addressVerified: Boolean? = if (isBsmsFormat) true else null
 
                     _uiState.update {
                         it.copy(
@@ -193,44 +185,6 @@ class ImportMultisigViewModel(application: Application) : AndroidViewModel(appli
         } catch (e: Exception) {
             AppLog.e(TAG, e) { "Error processing descriptor: ${e.message}" }
             showError("Failed to process descriptor: ${e.message}")
-        }
-    }
-
-    /**
-     * Verify that the BSMS verification address matches the expected first receive address.
-     *
-     * @param config The parsed multisig configuration
-     * @param expectedAddress The verification address from BSMS record
-     * @return True if address matches, false otherwise
-     */
-    private fun verifyBsmsAddress(config: MultisigConfig, expectedAddress: String): Boolean {
-        return try {
-            val isTestnet = config.isTestnet()
-            val result = addressService.generateMultisigAddress(
-                config = config,
-                index = 0,
-                isChange = false,
-                isTestnet = isTestnet
-            )
-
-            when (result) {
-                is Result.Success -> {
-                    val bitcoinAddress = result.value
-                    val generatedAddress = bitcoinAddress.address
-                    val matches = generatedAddress == expectedAddress
-                    if (!matches) {
-                        AppLog.w(TAG) { "BSMS address mismatch between expected and generated" }
-                    }
-                    matches
-                }
-                is Result.Error -> {
-                    AppLog.e(TAG) { "Failed to generate address for verification: ${result.error}" }
-                    false
-                }
-            }
-        } catch (e: Exception) {
-            AppLog.e(TAG, e) { "BSMS address verification error: ${e.message}" }
-            false
         }
     }
 
