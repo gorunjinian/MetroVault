@@ -5,6 +5,7 @@ import com.gorunjinian.metrovault.data.model.CosignerInfo
 import com.gorunjinian.metrovault.data.model.MultisigConfig
 import com.gorunjinian.metrovault.data.model.MultisigScriptType
 import com.gorunjinian.metrovault.data.model.Result
+import com.gorunjinian.metrovault.domain.service.scan.ScannedSecrets
 import com.gorunjinian.vaultovich.Descriptor
 
 /**
@@ -45,6 +46,11 @@ class MultisigDescriptorParser {
 
         // Regex to extract threshold from sortedmulti(m, ...) or multi(m, ...)
         private val THRESHOLD_PATTERN = Regex("""(?:sorted)?multi\((\d+),""")
+
+        /** Shown for a setup with a private key in it; it never quotes the key. */
+        private const val PRIVATE_KEY_IN_SETUP =
+            "This setup contains a private key. A multisig setup lists only public keys, so " +
+                "MetroVault doesn't import it. Export the setup again from your coordinator."
 
         /** Taproot multisig, which [parse] doesn't support but which is still a multisig setup. */
         private val TAPROOT_MULTI_PATTERN = Regex("""multi_a\(\d+,""")
@@ -89,6 +95,13 @@ class MultisigDescriptorParser {
     fun parse(input: String, localFingerprints: List<String>): Result<ParsedMultisig, String> {
         return try {
             AppLog.d(TAG) { "Parsing multisig input against ${localFingerprints.size} local fingerprint(s)" }
+
+            // A setup lists public keys only. One holding a private key is refused whole, so the
+            // key is never shown, stored with the wallet, or exported again with its descriptor.
+            if (ScannedSecrets.privateKey(input) != null) {
+                AppLog.e(TAG) { "Multisig input contains a private key" }
+                return Result.Error(PRIVATE_KEY_IN_SETUP)
+            }
 
             if (ColdCardSetupFile.isSetupFile(input)) {
                 AppLog.d(TAG) { "Detected ColdCard setup file format" }

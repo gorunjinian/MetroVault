@@ -6,6 +6,7 @@ import com.gorunjinian.bcur.UR
 import com.gorunjinian.bcur.registry.CryptoAccount
 import com.gorunjinian.bcur.registry.CryptoBip39
 import com.gorunjinian.bcur.registry.CryptoCoinInfo
+import com.gorunjinian.bcur.registry.CryptoECKey
 import com.gorunjinian.bcur.registry.CryptoHDKey
 import com.gorunjinian.bcur.registry.CryptoOutput
 import com.gorunjinian.bcur.registry.URAccountDescriptor
@@ -118,12 +119,19 @@ object ScanPayloadClassifier {
                 "psbt" -> classifyPsbtBytes(ur.toBytes(), OutputFormat.UR_MODERN)
                 "bytes" -> classifyBytes(ur.toBytes(), OutputFormat.UR_MODERN)
                 "crypto-output" -> {
-                    val descriptor = URDescriptors.fromCryptoOutput(CryptoOutput.fromCbor(cbor(ur)))
+                    val output = CryptoOutput.fromCbor(cbor(ur))
+                    val keys = listOfNotNull(output.hdKey, output.ecKey) +
+                        output.multiKey?.let { it.hdKeys + it.ecKeys }.orEmpty()
+                    privateKeyRecord(keys)?.let { return it }
+                    val descriptor = URDescriptors.fromCryptoOutput(output)
                         ?: return unsupported("This output descriptor has no usable keys.")
                     classifyDescriptor(descriptor, walletName = null)
                 }
                 "output-descriptor" -> {
                     val record = UROutputDescriptor.fromCbor(cbor(ur))
+                    privateKeyRecord(record.keys.orEmpty())?.let { return it }
+                    // The name becomes the wallet's suggested name, so it is no place for a secret either
+                    record.name?.let { ScannedSecrets.privateKey(it) }?.let { return it }
                     classifyDescriptor(
                         URDescriptors.fromOutputDescriptor(record),
                         walletName = record.name?.trim()?.takeIf { it.isNotEmpty() }
@@ -341,11 +349,31 @@ object ScanPayloadClassifier {
 
     // ==================== Multisig setups and keys ====================
 
-    /** UR descriptors: a multisig goes to Import Multisig, a single-key one is a key check. */
+    /**
+     * UR descriptors: a multisig goes to Import Multisig, a single-key one is a key check. A
+     * private key anywhere in the text is refused first, as [classifyText] refuses it in a text
+     * QR: a UR descriptor doesn't pass through that check, and a multisig setup is stored with
+     * the wallet as it was scanned.
+     */
     private fun classifyDescriptor(descriptor: String, walletName: String?): ScannedPayload =
-        classifyMultisig(descriptor, walletName)
+        ScannedSecrets.privateKey(descriptor)
+            ?: classifyMultisig(descriptor, walletName)
             ?: classifyExtendedKeys(descriptor)
             ?: unsupported("This output descriptor isn't supported.")
+
+    /**
+     * A refusal if any of a UR record's [keys] is a private key: flagged as one, or an EC key of
+     * 32 bytes, which is a private key's size (a compressed public key has 33). The descriptor
+     * text would hold an EC key's bytes as hex, which isn't a form [ScannedSecrets] recognises.
+     */
+    private fun privateKeyRecord(keys: List<Any>): ScannedPayload.Invalid? = when {
+        keys.any { it is CryptoHDKey && it.isPrivateKey } -> ScannedSecrets.EXTENDED_PRIVATE_KEY
+        keys.any { it is CryptoECKey && (it.isPrivateKey || it.data.size == PRIVATE_KEY_SIZE) } -> ScannedPayload.Invalid(
+            InvalidKind.PRIVATE_KEY,
+            "This QR code holds a private key, which the scanner doesn't accept."
+        )
+        else -> null
+    }
 
     private fun classifyMultisig(trimmed: String, walletName: String?): ScannedPayload.MultisigSetup? =
         MultisigDescriptorParser.detectFormat(trimmed)
@@ -588,6 +616,9 @@ object ScanPayloadClassifier {
     private val englishWords: Set<String> by lazy { BIP39Wordlist.getEnglishWordlist().toHashSet() }
 
     private const val TAG = "ScanPayloadClassifier"
+
+    /** A secp256k1 private key's length in bytes. */
+    private const val PRIVATE_KEY_SIZE = 32
     private const val BIP21_SCHEME = "bitcoin:"
 
     /**
