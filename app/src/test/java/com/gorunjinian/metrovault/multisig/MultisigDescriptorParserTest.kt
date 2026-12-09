@@ -149,7 +149,6 @@ class MultisigDescriptorParserTest {
         val bare = descriptorBody.removePrefix("wsh(").removeSuffix(")")
         val inputs = listOf(
             descriptorBody,
-            bare,
             "# comment\n$descriptorBody",
             """{"label":"Vault","descriptor":"$descriptorBody"}""",
             "BSMS 1.0\n$descriptorBody\n/0/*,/1/*\n${firstAddressOf(descriptorBody)}"
@@ -157,6 +156,10 @@ class MultisigDescriptorParserTest {
         for (input in inputs) {
             assertEquals(input, parseOk(input).sourceFormat, MultisigDescriptorParser.detectFormat(input))
         }
+        // With no script around it, multi() is a bare multisig output to a descriptor parser, not
+        // P2WSH: it reaches the import screen, which refuses it
+        assertEquals(MultisigSetupFormat.DESCRIPTOR, MultisigDescriptorParser.detectFormat(bare))
+        parseErr(bare)
     }
 
     @Test

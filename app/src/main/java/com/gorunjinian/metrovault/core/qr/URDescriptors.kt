@@ -38,7 +38,7 @@ object URDescriptors {
                 if (hdKeys.isEmpty()) return null
                 val isSorted = expressions.any { it == ScriptExpression.SORTED_MULTISIG }
                 val multiFunc = if (isSorted) "sortedmulti" else "multi"
-                "$multiFunc(${multiKey.threshold},${hdKeys.joinToString(",") { formatHDKey(it) }})"
+                "$multiFunc(${multiKey.threshold},${hdKeys.joinToString(",") { formatMultisigKey(it) }})"
             }
             hdKey != null -> formatHDKey(hdKey)
             else -> return null
@@ -49,18 +49,38 @@ object URDescriptors {
     /**
      * Descriptor text of an `output-descriptor` (BCR-2023-010). Its source may name keys by
      * position (`wpkh(@0)`); each `@n` is replaced with key n from the record's key list.
-     * Placeholders without a matching key are left as they are.
+     * Placeholders without a matching key are left as they are. In a multisig source, an HD key
+     * is a cosigner's key, read as in a `crypto-output` (see [formatMultisigKey]).
      */
     fun fromOutputDescriptor(descriptor: UROutputDescriptor): String {
         val keys = descriptor.keys.orEmpty()
         if (keys.isEmpty()) return descriptor.source
+        val isMultisig = descriptor.source.contains("multi(")
         return KEY_PLACEHOLDER.replace(descriptor.source) { match ->
             when (val key = keys.getOrNull(match.groupValues[1].toInt())) {
-                is CryptoHDKey -> formatHDKey(key)
+                is CryptoHDKey -> if (isMultisig) {
+                    formatMultisigKey(key, childrenInSource = descriptor.source.getOrNull(match.range.last + 1) == '/')
+                } else {
+                    formatHDKey(key)
+                }
                 is CryptoECKey -> key.data.toHex()
                 else -> match.value
             }
         }
+    }
+
+    /**
+     * A multisig cosigner's key expression. A key record without a children path stands for the
+     * cosigner's receive and change chains: Sparrow writes its multisig keys that way and reads
+     * absent children as the standard chains. Such a key is written with the step `<0;1>` and a
+     * wildcard after it, so the descriptor names the chains the wallet derives rather than one
+     * fixed key, unless [childrenInSource]: an output descriptor's source that writes the
+     * children after the key's placeholder.
+     */
+    private fun formatMultisigKey(hdKey: CryptoHDKey, childrenInSource: Boolean = false): String {
+        val key = formatHDKey(hdKey)
+        val defaultChildren = !childrenInSource && hdKey.children?.path.isNullOrEmpty()
+        return if (key.isNotEmpty() && defaultChildren) "$key/<0;1>/*" else key
     }
 
     /**
