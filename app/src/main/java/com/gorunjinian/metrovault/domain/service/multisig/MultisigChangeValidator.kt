@@ -4,6 +4,10 @@ import com.gorunjinian.metrovault.core.logging.AppLog
 import com.gorunjinian.metrovault.data.model.MultisigConfig
 import com.gorunjinian.metrovault.domain.service.psbt.AddressIndexBound
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtUtils
+import com.gorunjinian.vaultovich.DeterministicWallet
+import com.gorunjinian.vaultovich.Input
+import com.gorunjinian.vaultovich.KeyPath
+import com.gorunjinian.vaultovich.MultisigAccount
 import com.gorunjinian.vaultovich.OutputOwnership
 import com.gorunjinian.vaultovich.Psbt
 import com.gorunjinian.vaultovich.silentpayments.Bip374Fields
@@ -36,6 +40,15 @@ import com.gorunjinian.vaultovich.silentpayments.isSilentPaymentOutput
  * BIP-375 lets a signer check the shares other signers added, through their DLEQ proofs, but the
  * app doesn't implement that. The review would otherwise show the `sp1q…` address the user expects
  * beside a script nothing on this device has checked.
+ *
+ * Inputs are checked too ([Result.ForeignInput]). The signer derives whatever path an input
+ * declares under a key's fingerprint, so a seed shared with other wallets would also sign their
+ * inputs: a single-sig input slipped into a multisig PSBT needs no other cosigner, while the user
+ * reads their signature as one of `m`. BIP-174 leaves the choice of what is "mine" to the signer;
+ * this follows BIP-388, where a registered wallet policy is what the device signs for. Any input
+ * that names a key this phone signs with must therefore spend from the registered wallet, checked
+ * as outputs are. [signedForeignInput] repeats the check on what signing produced, since the
+ * signer also finds keys for inputs that name none.
  */
 class MultisigChangeValidator(
     private val multisigAddressService: MultisigAddressService
@@ -62,6 +75,12 @@ class MultisigChangeValidator(
          * sign it with whatever key matched plus the coordinator's tweak.
          */
         data class SilentPaymentTweak(val inputIndex: Int) : Result
+        /**
+         * Input at [inputIndex] names a key this phone signs with (a saved key or a cosigner seed
+         * scanned to sign) but does not spend from the registered wallet, such as another wallet
+         * of the same seed, which this wallet's signing would otherwise sign as well.
+         */
+        data class ForeignInput(val inputIndex: Int) : Result
     }
 
     /**
@@ -112,7 +131,74 @@ class MultisigChangeValidator(
             AppLog.e(TAG) { "Input $index carries a silent-payment tweak, which a multisig wallet never signs" }
             return Result.SilentPaymentTweak(index)
         }
+        val signing = signingFingerprints(config)
+        psbt.inputs.indexOfFirst { input ->
+            val namesOurKey = input.derivationPaths.values.any { it.masterKeyFingerprint in signing } ||
+                input.taprootDerivationPaths.values.any { it.masterKeyFingerprint in signing }
+            namesOurKey && !spendsFromWallet(input, config, account)
+        }.takeIf { it >= 0 }?.let { index ->
+            AppLog.e(TAG) { "Input $index names a key this wallet signs with but doesn't spend from it" }
+            return Result.ForeignInput(index)
+        }
         return Result.Valid
+    }
+
+    /**
+     * The first input that [signed] holds a signature on that [unsigned] did not, and that does not
+     * spend from the registered wallet; null when every new signature is on the wallet's own inputs.
+     *
+     * The signing-time half of [Result.ForeignInput]. [validate] sees only inputs that name one of
+     * our keys, but the signer also finds keys by address lookup, which covers the addresses of a
+     * single-sig wallet loaded on the same seed, for inputs that name no key at all.
+     */
+    fun signedForeignInput(unsigned: Psbt, signed: Psbt, config: MultisigConfig): Int? {
+        val account = multisigAddressService.toMultisigAccount(config)
+        return signed.inputs.indices.firstOrNull { i ->
+            val after = signed.inputs[i]
+            val before = unsigned.inputs.getOrNull(i)
+            val newSignature = after.partialSigs.any { (key, sig) -> before?.partialSigs?.get(key) != sig } ||
+                (after.taprootKeySignature != null && after.taprootKeySignature != before?.taprootKeySignature)
+            newSignature && !spendsFromWallet(after, config, account)
+        }?.also { AppLog.e(TAG) { "Signing produced a signature on input $it, which doesn't spend from this wallet" } }
+    }
+
+    /** Fingerprints of the cosigners this phone signs for: saved keys and seeds scanned to sign. */
+    private fun signingFingerprints(config: MultisigConfig): Set<Long> =
+        config.cosigners.filter { it.isLocal || it.isExternal }.mapNotNull { it.fingerprint.toLongOrNull(16) }.toSet()
+
+    /**
+     * Whether [input] spends from the registered wallet, decided as `Psbt.verifyOutput` decides an
+     * output: each cosigner's derivation entries must include one at `account/branch/index` with a
+     * receive or change branch, all at the same `branch/index`, and the script the wallet has there
+     * must be the input's. Taproot inputs never pass, as no multisig here is taproot.
+     *
+     * @param account the registered wallet, or null when it can't be read, which fails closed
+     */
+    private fun spendsFromWallet(input: Input, config: MultisigConfig, account: MultisigAccount?): Boolean {
+        if (account == null) return false
+        val script = PsbtUtils.getInputScriptPubKey(input) ?: return false
+        val children = HashSet<Pair<Long, Long>>()
+        for (cosigner in account.cosigners) {
+            val claims = input.derivationPaths.values.filter { it.masterKeyFingerprint == cosigner.masterFingerprint }
+            if (claims.isEmpty()) continue
+            val valid = claims.mapNotNull { childUnder(it.keyPath, cosigner.accountPath, account.branches) }
+            if (valid.isEmpty()) return false
+            children += valid
+        }
+        val (branch, index) = children.singleOrNull() ?: return false
+        val expected = multisigAddressService.generateMultisigScriptPubKey(config, index.toInt(), isChange = branch == 1L)
+            ?: return false
+        return expected.contentEquals(script.toByteArray())
+    }
+
+    /** The `branch/index` of [path] under [accountPath], or null when it isn't one of [branches]' addresses. */
+    private fun childUnder(path: KeyPath, accountPath: KeyPath, branches: Set<Long>): Pair<Long, Long>? {
+        val prefix = accountPath.path
+        if (path.path.size != prefix.size + 2 || path.path.take(prefix.size) != prefix) return null
+        val branch = path.path[prefix.size]
+        val index = path.path[prefix.size + 1]
+        if (branch !in branches || DeterministicWallet.isHardened(index)) return null
+        return branch to index
     }
 
     companion object {

@@ -102,7 +102,7 @@ class   Wallet(context: Context) : WalletPassphrases {
     private val accountManager = WalletAccountManager(secureStorage, walletList)
     private val statelessWalletManager = StatelessWalletManager(bitcoinService)
     private val silentPaymentManager = SilentPaymentManager()
-    private val signingService = WalletSigningService(secureStorage, bitcoinService)
+    private val signingService = WalletSigningService(secureStorage, bitcoinService, multisigChangeValidator)
     private val keyEncodingService = KeyEncodingService()
     private val coordinatorExportManager =
         CoordinatorExportManager(keyEncodingService, CoordinatorExportService(keyEncodingService))
@@ -705,7 +705,9 @@ class   Wallet(context: Context) : WalletPassphrases {
      * The multisig signing gates, a security boundary run before any signature is produced: the
      * wallet must be explicitly verified/registered, no output may deceptively claim to be its
      * change while pointing elsewhere, none may pay it at an address index no wallet tracks, and
-     * none may pay a silent-payment address, which the app verifies only for single-sig wallets.
+     * none may pay a silent-payment address, which the app verifies only for single-sig wallets. No
+     * input may spend a received silent payment, and none that names a key the wallet signs with
+     * may spend from outside it, such as from another wallet of the same seed.
      * Null when [metadata] may sign [psbtString], and for any wallet that isn't multisig.
      */
     private fun multisigGateFailure(metadata: WalletMetadata, psbtString: String): PsbtSigningResult.Failure? {
@@ -741,6 +743,11 @@ class   Wallet(context: Context) : WalletPassphrases {
                 WalletSigningService.SigningError.SILENT_PAYMENT_REJECTED,
                 "Input #${validation.inputIndex} spends a received silent payment, which only a " +
                     "silent-payment wallet signs. Signing refused."
+            )
+            is MultisigChangeValidator.Result.ForeignInput -> PsbtSigningResult.Failure(
+                WalletSigningService.SigningError.INPUT_NOT_IN_WALLET,
+                "Input #${validation.inputIndex} claims one of your keys but doesn't spend from this " +
+                    "multisig wallet. Signing refused."
             )
         }
     }

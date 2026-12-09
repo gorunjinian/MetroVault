@@ -14,6 +14,7 @@ import com.gorunjinian.metrovault.data.model.WalletState
 import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeed
 import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeedMatch
 import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeedMatcher
+import com.gorunjinian.metrovault.domain.service.multisig.MultisigChangeValidator
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtUtils
 import com.gorunjinian.metrovault.domain.service.psbt.TransactionValidity
 import com.gorunjinian.metrovault.domain.service.silentpayments.SilentPaymentReceiveSigner
@@ -38,7 +39,8 @@ import com.gorunjinian.vaultovich.utils.Either
  */
 class WalletSigningService(
     private val secureStorage: SecureStorage,
-    private val bitcoinService: BitcoinService
+    private val bitcoinService: BitcoinService,
+    private val multisigChangeValidator: MultisigChangeValidator
 ) {
     companion object {
         private const val TAG = "WalletSigningService"
@@ -121,7 +123,12 @@ class WalletSigningService(
          */
         SEED_NOT_A_COSIGNER,
         /** The scanned seed has an external cosigner's fingerprint but not the key the setup lists */
-        SEED_KEY_MISMATCH
+        SEED_KEY_MISMATCH,
+        /**
+         * A multisig PSBT input names, or would be signed by, a key this phone signs with but
+         * doesn't spend from the registered wallet
+         */
+        INPUT_NOT_IN_WALLET
     }
 
     /**
@@ -293,6 +300,8 @@ class WalletSigningService(
     /**
      * Signs a PSBT for a multi-sig wallet.
      * Iterates through all local keys and signs with each, then with [cosignerSeed] if given.
+     * The signatures are returned only when every input they sign spends from this wallet
+     * ([MultisigChangeValidator.signedForeignInput]).
      *
      * @param psbtString The PSBT to sign
      * @param metadata The wallet metadata
@@ -413,6 +422,25 @@ class WalletSigningService(
         }
 
         val signerCount = keyIds.size + (if (externalKey != null) 1 else 0)
+        if (signedCount > 0) {
+            // Each key signed every input it found a key for, at any declared path and by address
+            // lookup; keep the signatures only if all of them are on this wallet's own inputs
+            val unsigned = PsbtUtils.parsePsbt(psbtString)
+            val signed = PsbtUtils.parsePsbt(signedPsbt)
+            if (unsigned == null || signed == null) {
+                return SigningResult.Failure(
+                    SigningError.SIGNING_FAILED,
+                    "The signed transaction couldn't be checked. Signing refused."
+                )
+            }
+            multisigChangeValidator.signedForeignInput(unsigned, signed, config)?.let { index ->
+                return SigningResult.Failure(
+                    SigningError.INPUT_NOT_IN_WALLET,
+                    "Input #$index doesn't spend from this multisig wallet, but one of your keys " +
+                        "would sign it. Signing refused."
+                )
+            }
+        }
         return if (signedCount > 0) {
             AppLog.d(TAG) { "Multisig signing complete: $signedCount/$signerCount keys signed" }
             SigningResult.Success(
