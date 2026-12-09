@@ -23,6 +23,7 @@ import com.gorunjinian.metrovault.core.storage.SecureStorage
 import com.gorunjinian.metrovault.core.crypto.SessionKeyManager
 import com.gorunjinian.metrovault.data.model.PsbtDetails
 import com.gorunjinian.metrovault.data.model.PsbtOutputOwnership
+import com.gorunjinian.metrovault.data.model.SpSpendingError
 import com.gorunjinian.metrovault.domain.service.bitcoin.AddressCheckResult
 import com.gorunjinian.metrovault.domain.service.bitcoin.AddressService
 import com.gorunjinian.metrovault.domain.service.bitcoin.BitcoinService
@@ -734,6 +735,11 @@ class   Wallet(context: Context) : WalletPassphrases {
                 WalletSigningService.SigningError.OUTPUT_AT_UNTRACKED_INDEX,
                 "Output #${validation.outputIndex} pays this wallet, but at an address index the app " +
                     "does not track, so your wallets may never find these coins. Signing refused."
+            )
+            // As a single-sig wallet that is not a silent-payment wallet refuses it (WalletSigningService)
+            is MultisigChangeValidator.Result.SilentPaymentTweak -> PsbtSigningResult.Failure(
+                WalletSigningService.SigningError.SILENT_PAYMENT_REJECTED,
+                SpSpendingError.NotSilentPaymentWallet.message
             )
         }
     }
