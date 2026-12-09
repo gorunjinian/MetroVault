@@ -8,7 +8,10 @@ import com.gorunjinian.metrovault.core.logging.AppLog
 import com.gorunjinian.metrovault.data.model.CosignerInfo
 import com.gorunjinian.metrovault.data.model.MultisigConfig
 import com.gorunjinian.metrovault.data.model.Result
+import com.gorunjinian.metrovault.domain.MultisigImportWallet
 import com.gorunjinian.metrovault.domain.Wallet
+import com.gorunjinian.metrovault.domain.manager.LocalCosignerCheck
+import com.gorunjinian.metrovault.domain.manager.PassphraseManager
 import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeedMatch
 import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeedMatcher
 import com.gorunjinian.metrovault.domain.service.multisig.MultisigAddressService
@@ -17,6 +20,7 @@ import com.gorunjinian.metrovault.domain.service.multisig.MultisigSetupFormat
 import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
 import com.gorunjinian.metrovault.domain.service.scan.ScannedPayload
 import com.gorunjinian.metrovault.feature.scan.mismatchMessage
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,8 +34,17 @@ import kotlinx.coroutines.withContext
 
 /**
  * ViewModel for importing multisig wallets from descriptors.
+ *
+ * Tests pass [walletOverride] and [scopeOverride]: the app's [Wallet] needs a Context, and
+ * [viewModelScope] the main thread.
  */
-class ImportMultisigViewModel(application: Application) : AndroidViewModel(application) {
+class ImportMultisigViewModel internal constructor(
+    application: Application,
+    walletOverride: MultisigImportWallet?,
+    scopeOverride: CoroutineScope?
+) : AndroidViewModel(application) {
+
+    constructor(application: Application) : this(application, null, null)
 
     companion object {
         private const val TAG = "ImportMultisigVM"
@@ -41,7 +54,8 @@ class ImportMultisigViewModel(application: Application) : AndroidViewModel(appli
     private val context = application.applicationContext
 
     // Dependencies
-    private val wallet: Wallet by lazy { Wallet.getInstance(context) }
+    private val wallet: MultisigImportWallet by lazy { walletOverride ?: Wallet.getInstance(context) }
+    private val scope: CoroutineScope by lazy { scopeOverride ?: viewModelScope }
     private val descriptorParser = MultisigDescriptorParser()
     private val addressService = MultisigAddressService()
 
@@ -70,7 +84,13 @@ class ImportMultisigViewModel(application: Application) : AndroidViewModel(appli
         val isCheckingCosignerSeed: Boolean = false,
         val cosignerSeedError: String = "",
         /** A scanned seed that matched no cosigner on its own, waiting for its passphrase. */
-        val seedAwaitingPassphrase: ScannedPayload.Seed? = null
+        val seedAwaitingPassphrase: ScannedPayload.Seed? = null,
+        /**
+         * A saved key with a cosigner's fingerprint whose wallets ask for its passphrase: it is
+         * shown as this phone's only once the passphrase proves it gives the key the setup lists.
+         */
+        val keyAwaitingPassphrase: PassphraseManager.KeyPassphraseInfo? = null,
+        val keyPassphraseError: String = ""
     ) {
         /** Cosigners nothing on this phone signs for yet, which a scanned seed may prove. */
         val cosignersToProve: List<CosignerInfo>
@@ -82,6 +102,9 @@ class ImportMultisigViewModel(application: Application) : AndroidViewModel(appli
     }
 
     private val _uiState = MutableStateFlow(UiState())
+
+    /** Saved keys whose passphrase was entered for this import; dropped if it is refused or cancelled. */
+    private val keysUnlockedHere = mutableSetOf<String>()
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
 
     // ========== Events ==========
@@ -110,6 +133,7 @@ class ImportMultisigViewModel(application: Application) : AndroidViewModel(appli
     }
 
     fun resetToInitial() {
+        dropKeysUnlockedHere()
         _uiState.update {
             UiState() // Reset to default state
         }
@@ -122,7 +146,7 @@ class ImportMultisigViewModel(application: Application) : AndroidViewModel(appli
     /** A finished scan: parse it if it is a multisig setup, otherwise show what it was instead. */
     fun onScan(scan: CompletedScan) {
         when (val payload = scan.payload) {
-            is ScannedPayload.MultisigSetup -> viewModelScope.launch {
+            is ScannedPayload.MultisigSetup -> scope.launch {
                 processDescriptor(payload.content, payload.walletName)
             }
             else -> showError(payload.mismatchMessage("a multisig setup"))
@@ -159,7 +183,8 @@ class ImportMultisigViewModel(application: Application) : AndroidViewModel(appli
             when (result) {
                 is Result.Success -> {
                     val parsed = result.value
-                    val config = parsed.config
+                    // A saved key is shown as this phone's only once it gives the key the setup lists
+                    val (config, keyAwaitingPassphrase) = checkSavedKeys(parsed.config) ?: return
                     val isBsmsFormat = parsed.sourceFormat == MultisigSetupFormat.BSMS
                     val verificationAddress = parsed.verificationAddress
                     val defaultName = parsed.suggestedName
@@ -182,7 +207,9 @@ class ImportMultisigViewModel(application: Application) : AndroidViewModel(appli
                             walletName = defaultName,
                             isBsmsFormat = isBsmsFormat,
                             addressVerified = addressVerified,
-                            verificationAddress = verificationAddress
+                            verificationAddress = verificationAddress,
+                            keyAwaitingPassphrase = keyAwaitingPassphrase,
+                            keyPassphraseError = ""
                         )
                     }
                 }
@@ -248,7 +275,7 @@ class ImportMultisigViewModel(application: Application) : AndroidViewModel(appli
 
         _uiState.update { it.copy(isImporting = true) }
 
-        viewModelScope.launch {
+        scope.launch {
             try {
                 val walletId = wallet.createMultisigWallet(
                     name = state.walletName.trim(),
@@ -270,6 +297,78 @@ class ImportMultisigViewModel(application: Application) : AndroidViewModel(appli
                 showError("Import failed: ${e.message}")
             }
         }
+    }
+
+    // ========== Keys saved on this phone ==========
+
+    /**
+     * [config] with a cosigner local only where a saved key's seed gives the key the setup lists
+     * for it ([Wallet.checkLocalCosigners]), and the saved key still to be checked with its
+     * passphrase, if any. Null when a saved key gives another key: the setup is refused.
+     */
+    private suspend fun checkSavedKeys(
+        config: MultisigConfig
+    ): Pair<MultisigConfig, PassphraseManager.KeyPassphraseInfo?>? =
+        when (val check = wallet.checkLocalCosigners(config)) {
+            is LocalCosignerCheck.Proven -> check.config to null
+            is LocalCosignerCheck.NeedsPassphrase -> check.config to check.key
+            is LocalCosignerCheck.WrongKey -> {
+                AppLog.w(TAG) { "A saved key's fingerprint is listed with a key it doesn't give" }
+                showError(check.message)
+                null
+            }
+        }
+
+    /**
+     * The passphrase for [UiState.keyAwaitingPassphrase]. Once it gives the key's fingerprint it is
+     * kept as the key's session seed, as when a multisig wallet asks for it on opening, and the
+     * setup is checked again with it. Home drops session seeds when it opens, so it lasts through
+     * the import and Verify & Register; a refused or cancelled import drops it at once.
+     */
+    fun enterKeyPassphrase(passphrase: String) {
+        scope.launch { applyKeyPassphrase(passphrase) }
+    }
+
+    private suspend fun applyKeyPassphrase(passphrase: String) {
+        val key = _uiState.value.keyAwaitingPassphrase ?: return
+        _uiState.update { it.copy(keyAwaitingPassphrase = null, keyPassphraseError = "") }
+        try {
+            val fingerprint = withContext(Dispatchers.Default) { wallet.calculateFingerprint(key.mnemonic, passphrase) }
+            if (!key.fingerprint.equals(fingerprint, ignoreCase = true)) {
+                _uiState.update {
+                    it.copy(
+                        keyAwaitingPassphrase = key,
+                        keyPassphraseError = "With that passphrase, the key's fingerprint is " +
+                            "${fingerprint?.uppercase()}, not ${key.fingerprint.uppercase()}."
+                    )
+                }
+                return
+            }
+            wallet.setSessionKeyPassphrase(key.keyId, passphrase)
+            keysUnlockedHere += key.keyId
+            val config = _uiState.value.parsedConfig ?: return
+            val (checked, next) = checkSavedKeys(config) ?: return
+            _uiState.update { it.copy(parsedConfig = checked, keyAwaitingPassphrase = next) }
+        } catch (e: Exception) {
+            AppLog.e(TAG, e) { "Checking a saved key failed" }
+            showError("Couldn't check key ${key.fingerprint.uppercase()}. Scan the setup again.")
+        }
+    }
+
+    /** Without the passphrase the saved key can't be checked, so the setup isn't imported. */
+    fun cancelKeyPassphrase() {
+        val key = _uiState.value.keyAwaitingPassphrase ?: return
+        showError(
+            "This setup lists key ${key.fingerprint.uppercase()}, which is saved on this phone with a " +
+                "passphrase. Without the passphrase, this phone can't check that the setup lists this " +
+                "key's public key. Scan the setup again and enter it."
+        )
+    }
+
+    /** The fingerprint the awaiting saved key has with [passphrase], for the dialog's preview. */
+    suspend fun keyPassphraseFingerprint(passphrase: String): String? {
+        val key = _uiState.value.keyAwaitingPassphrase ?: return null
+        return withContext(Dispatchers.Default) { wallet.calculateFingerprint(key.mnemonic, passphrase) }
     }
 
     // ========== Cosigners held off the phone ==========
@@ -323,7 +422,7 @@ class ImportMultisigViewModel(application: Application) : AndroidViewModel(appli
         _uiState.update {
             it.copy(isCheckingCosignerSeed = true, cosignerSeedError = "", seedAwaitingPassphrase = null)
         }
-        viewModelScope.launch {
+        scope.launch {
             val match = try {
                 withContext(Dispatchers.Default) { CosignerSeedMatcher.match(seed.words, passphrase, candidates) }
             } catch (e: Exception) {
@@ -377,14 +476,26 @@ class ImportMultisigViewModel(application: Application) : AndroidViewModel(appli
 
     // ========== Private Helpers ==========
 
+    /**
+     * Ends the import with [message]. Nothing entered for it stays: not the words of a saved key
+     * waiting for its passphrase, nor a passphrase entered for one of its keys.
+     */
     private fun showError(message: String) {
+        dropKeysUnlockedHere()
         _uiState.update {
             it.copy(
                 screenState = ScreenState.ERROR,
                 errorMessage = message,
-                isScanning = false
+                isScanning = false,
+                keyAwaitingPassphrase = null,
+                keyPassphraseError = ""
             )
         }
+    }
+
+    private fun dropKeysUnlockedHere() {
+        keysUnlockedHere.forEach(wallet::clearSessionKeyPassphrase)
+        keysUnlockedHere.clear()
     }
 
     /**

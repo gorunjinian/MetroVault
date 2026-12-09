@@ -50,6 +50,7 @@ import com.gorunjinian.metrovault.domain.service.bitcoin.WalletSigningService
 import com.gorunjinian.metrovault.data.repository.WalletListStore
 import com.gorunjinian.metrovault.data.repository.WalletRepository
 import com.gorunjinian.metrovault.domain.manager.CoordinatorExportManager
+import com.gorunjinian.metrovault.domain.manager.LocalCosignerCheck
 import com.gorunjinian.metrovault.domain.manager.PassphraseManager
 import com.gorunjinian.metrovault.domain.manager.SilentPaymentManager
 import com.gorunjinian.metrovault.domain.manager.StatelessWalletManager
@@ -84,7 +85,7 @@ import java.util.concurrent.ConcurrentHashMap
  * because this instance is passed as a parameter.
  */
 @Stable
-class   Wallet(context: Context) : WalletPassphrases {
+class   Wallet(context: Context) : WalletPassphrases, MultisigImportWallet {
 
     private val secureStorage = SecureStorage(context)
     private val bitcoinService = BitcoinService()
@@ -94,7 +95,7 @@ class   Wallet(context: Context) : WalletPassphrases {
 
     private val walletStates = ConcurrentHashMap<String, WalletState>()
     private val walletList = WalletListStore()
-    val wallets: StateFlow<List<WalletMetadata>> = walletList.wallets
+    override val wallets: StateFlow<List<WalletMetadata>> = walletList.wallets
 
     // Managers for better separation of concerns
     private val passphraseManager = PassphraseManager(secureStorage, bitcoinService)
@@ -216,13 +217,21 @@ class   Wallet(context: Context) : WalletPassphrases {
     )
 
     /**
-     * Creates a multisig wallet from a parsed configuration. At least one local key must match a
-     * cosigner fingerprint.
+     * Creates a multisig wallet from a parsed configuration. At least one cosigner must be a
+     * saved key, proven from its seed ([checkLocalCosigners]), or a scanned cosigner seed.
      *
      * @return the new wallet id on success, or null on failure
      */
-    suspend fun createMultisigWallet(name: String, config: MultisigConfig): String? =
+    override suspend fun createMultisigWallet(name: String, config: MultisigConfig): String? =
         creationManager.createMultisigWallet(name, config, isDecoyMode)
+
+    /**
+     * Which of [config]'s cosigners are keys saved in this vault: a saved key's fingerprint counts
+     * only when the key's seed gives the xpub the setup lists beside it, at the path it lists.
+     * Throws when the session has ended.
+     */
+    override suspend fun checkLocalCosigners(config: MultisigConfig): LocalCosignerCheck =
+        withContext(Dispatchers.Default) { creationManager.checkLocalCosigners(config, isDecoyMode) }
 
     // ==================== Multisig Registration / Verification ====================
 
@@ -1411,6 +1420,9 @@ class   Wallet(context: Context) : WalletPassphrases {
      */
     override suspend fun setSessionKeyPassphrase(keyId: String, passphrase: String) =
         passphraseManager.setKeyPassphrase(keyId, passphrase, isDecoyMode)
+
+    /** Drops the session seed of a WalletKey, as when the setup it was entered for is refused. */
+    override fun clearSessionKeyPassphrase(keyId: String) = passphraseManager.clearKeyPassphrase(keyId)
 
     /**
      * Gets calculated fingerprints for all local keys in a multi-sig wallet.

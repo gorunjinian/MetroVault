@@ -185,7 +185,10 @@ class PassphraseManager(
         val label: String,
         val fingerprint: String,
         val mnemonic: List<String>
-    )
+    ) {
+        /** Without the words, so no log or message that prints it prints a seed. */
+        override fun toString(): String = "KeyPassphraseInfo(keyId=$keyId, label=$label, fingerprint=$fingerprint)"
+    }
 
     /**
      * Checks if a WalletKey needs passphrase input before a multisig wallet signs with it: there
@@ -242,6 +245,11 @@ class PassphraseManager(
      * Gets the session seed for a WalletKey (if passphrase was entered this session).
      */
     fun getSessionKeySeed(keyId: String): String? = sessionSeeds.get(keyId)
+
+    /** Drops the session seed of a WalletKey, as when the setup it was entered for is refused. */
+    fun clearKeyPassphrase(keyId: String) {
+        sessionSeeds.remove(keyId)
+    }
 
     /**
      * Data class representing a calculated fingerprint for a multi-sig local key.
