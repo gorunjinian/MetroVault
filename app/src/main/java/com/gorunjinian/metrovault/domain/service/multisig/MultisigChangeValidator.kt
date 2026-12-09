@@ -7,6 +7,7 @@ import com.gorunjinian.metrovault.domain.service.psbt.PsbtUtils
 import com.gorunjinian.vaultovich.OutputOwnership
 import com.gorunjinian.vaultovich.Psbt
 import com.gorunjinian.vaultovich.verifyOutput
+import com.gorunjinian.vaultovich.silentpayments.isSilentPaymentOutput
 
 /**
  * Validates that a multisig PSBT contains no deceptive "change" outputs before signing.
@@ -27,6 +28,10 @@ import com.gorunjinian.vaultovich.verifyOutput
  *
  * Outputs with no our-fingerprint hints are intentionally left alone: they correctly appear as
  * external recipients (money visibly leaving) and are not the concern here.
+ *
+ * An output that pays a silent-payment address is refused outright ([Result.SilentPaymentOutput]):
+ * only the wallet whose keys spend the inputs can derive its script, and the review would otherwise
+ * show the `sp1q…` address the user expects beside a script nothing on this device has checked.
  */
 class MultisigChangeValidator(
     private val multisigAddressService: MultisigAddressService
@@ -34,6 +39,12 @@ class MultisigChangeValidator(
     sealed interface Result {
         /** No deceptive output found. */
         object Valid : Result
+        /**
+         * Output at [outputIndex] pays a silent-payment address. Its script is derived from the
+         * spending keys, which a multisig wallet can't do (silent payments are sent from single-sig
+         * wallets only), so it can't check the script the coordinator put there either.
+         */
+        data class SilentPaymentOutput(val outputIndex: Int) : Result
         /** Output at [outputIndex] claims to be ours but does not derive from the registered descriptor. */
         data class Mismatch(val outputIndex: Int) : Result
         /**
@@ -55,6 +66,11 @@ class MultisigChangeValidator(
     }
 
     fun validate(psbt: Psbt, config: MultisigConfig): Result {
+        // Read without parsing the field, so a malformed one is refused too
+        psbt.outputs.indexOfFirst { it.isSilentPaymentOutput }.takeIf { it >= 0 }?.let { index ->
+            AppLog.e(TAG) { "Output $index pays a silent-payment address, which a multisig wallet can't derive" }
+            return Result.SilentPaymentOutput(index)
+        }
         val account = multisigAddressService.toMultisigAccount(config)
         val ourFingerprints = config.cosigners.mapNotNull { it.fingerprint.toLongOrNull(16) }.toSet()
 
