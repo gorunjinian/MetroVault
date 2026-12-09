@@ -16,6 +16,7 @@ import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeedMatch
 import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeedMatcher
 import com.gorunjinian.metrovault.domain.service.multisig.MultisigChangeValidator
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtUtils
+import com.gorunjinian.metrovault.domain.service.psbt.SingleSigSigningScope
 import com.gorunjinian.metrovault.domain.service.psbt.TransactionValidity
 import com.gorunjinian.metrovault.domain.service.silentpayments.SilentPaymentReceiveSigner
 import com.gorunjinian.metrovault.domain.service.silentpayments.SilentPaymentSender
@@ -44,6 +45,16 @@ class WalletSigningService(
 ) {
     companion object {
         private const val TAG = "WalletSigningService"
+
+        /**
+         * What [signSingleSig] lets the signer sign for the wallet at [derivationPath]: the keys of
+         * its own account, in its own address type. Null, so any key the request names, only for a
+         * BIP-322 message request that Sign Message has checked ([messageSigning]), whose signature
+         * cannot spend.
+         */
+        internal fun singleSigScope(derivationPath: String, messageSigning: Boolean): SingleSigSigningScope? =
+            if (messageSigning) null
+            else SingleSigSigningScope(KeyPath(derivationPath), DerivationPaths.getScriptType(derivationPath))
     }
 
     /**
@@ -132,16 +143,22 @@ class WalletSigningService(
     }
 
     /**
-     * Signs a PSBT for a single-sig wallet.
+     * Signs a PSBT for a single-sig wallet: only inputs this wallet owns, with keys on its own
+     * receive and change branches, in its own address type ([SingleSigSigningScope]). An input
+     * that needs another key of the seed is refused with the key's path.
      *
      * @param trustWitnessUtxo The user's explicit override for a multi-input segwit v0 PSBT that
      *   omits its previous transactions; see [com.gorunjinian.metrovault.domain.service.psbt.PsbtSigner].
+     * @param messageSigning True only from Sign Message, for a BIP-322 message PSBT it has checked.
+     *   Its signature cannot spend, and it signs with the key the request names, as a text request
+     *   does, so it is not limited to this wallet's account.
      */
     fun signSingleSig(
         psbtString: String,
         walletState: WalletState,
         isTestnet: Boolean,
         trustWitnessUtxo: Boolean = false,
+        messageSigning: Boolean = false,
     ): SigningResult {
         val masterPrivateKey = walletState.getMasterPrivateKey()
         val accountPrivateKey = walletState.getAccountPrivateKey()
@@ -196,6 +213,7 @@ class WalletSigningService(
             accountPath,
             trustWitnessUtxo = trustWitnessUtxo,
             acceptNothingToSign = spInputsSigned,
+            scope = singleSigScope(walletState.derivationPath, messageSigning),
         )
 
         return when (signingResult) {

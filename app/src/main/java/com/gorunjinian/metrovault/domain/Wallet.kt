@@ -624,7 +624,8 @@ class   Wallet(context: Context) : WalletPassphrases {
      *   [WalletSigningService.SigningError.SEED_NOT_A_COSIGNER] or `SEED_KEY_MISMATCH`.
      * @param messageSigning True only from Sign Message, which has checked the PSBT against the
      *   address and message it shows. Otherwise a PSBT shaped like a BIP-322 message-signing request
-     *   is refused ([MessageSigningShape]), labeled as one or not.
+     *   is refused ([MessageSigningShape]), labeled as one or not. Outside Sign Message a single-sig
+     *   wallet signs only with the keys of its own account ([WalletSigningService.signSingleSig]).
      */
     fun signPsbt(
         psbtString: String,
@@ -640,7 +641,7 @@ class   Wallet(context: Context) : WalletPassphrases {
         val statelessState = statelessWalletManager.get()
         if (statelessState != null) {
             val isTestnet = DerivationPaths.isTestnet(statelessState.derivationPath)
-            val result = signingService.signSingleSig(psbtString, statelessState, isTestnet, trustWitnessUtxo)
+            val result = signingService.signSingleSig(psbtString, statelessState, isTestnet, trustWitnessUtxo, messageSigning)
             return when (result) {
                 is WalletSigningService.SigningResult.Success ->
                     PsbtSigningResult.Success(
@@ -683,7 +684,7 @@ class   Wallet(context: Context) : WalletPassphrases {
                     WalletSigningService.SigningError.WALLET_NOT_LOADED,
                     "Wallet is not loaded. Please open the wallet first."
                 )
-            signingService.signSingleSig(psbtString, state, isActiveWalletTestnet(), trustWitnessUtxo)
+            signingService.signSingleSig(psbtString, state, isActiveWalletTestnet(), trustWitnessUtxo, messageSigning)
         }
 
         // Map signing service result to public API result

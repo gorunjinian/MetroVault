@@ -37,6 +37,7 @@ class PsbtService {
      *   previous transactions; see [PsbtSigner.signParsedPsbt]
      * @param acceptNothingToSign Report a PSBT that has nothing of this wallet's to sign or refuse
      *   as a success, unchanged; see [PsbtSigner.signParsedPsbt]
+     * @param scope Which inputs this session may sign; see [PsbtSigner.signParsedPsbt]
      * @return the signed PSBT and diagnostics, or the per-input refusals that prevented signing
      */
     fun signPsbt(
@@ -48,9 +49,10 @@ class PsbtService {
         accountPath: KeyPath,
         trustWitnessUtxo: Boolean = false,
         acceptNothingToSign: Boolean = false,
+        scope: SingleSigSigningScope? = null,
     ): Either<List<InputSigningRefusal>, SigningResult> = PsbtSigner.signPsbt(
         psbtBase64, masterPrivateKey, accountPrivateKey, scriptType, isTestnet, accountPath, trustWitnessUtxo,
-        acceptNothingToSign
+        acceptNothingToSign, scope
     )
 
     /**

@@ -10,6 +10,7 @@ import com.gorunjinian.vaultovich.ScriptType
 import com.gorunjinian.metrovault.data.model.InputSigningRefusal
 import com.gorunjinian.metrovault.data.model.SigningResult
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtService
+import com.gorunjinian.metrovault.domain.service.psbt.SingleSigSigningScope
 import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
 import com.gorunjinian.metrovault.core.util.hexToByteArray
 import com.gorunjinian.vaultovich.utils.Either
@@ -228,9 +229,10 @@ class BitcoinService {
         accountPath: KeyPath,
         trustWitnessUtxo: Boolean = false,
         acceptNothingToSign: Boolean = false,
+        scope: SingleSigSigningScope? = null,
     ): Either<List<InputSigningRefusal>, SigningResult> = psbtService.signPsbt(
         psbtBase64, masterPrivateKey, accountPrivateKey, scriptType, isTestnet, accountPath, trustWitnessUtxo,
-        acceptNothingToSign
+        acceptNothingToSign, scope
     )
 
     @Suppress("unused") // Public API for future use/testing
