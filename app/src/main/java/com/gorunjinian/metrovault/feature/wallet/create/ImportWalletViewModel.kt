@@ -56,7 +56,7 @@ class ImportWalletViewModel(application: Application) : AndroidViewModel(applica
         val useBip39Passphrase: Boolean = false,
         val bip39Passphrase: String = "",
         val confirmBip39Passphrase: String = "",
-        val savePassphraseLocally: Boolean = true,
+        val savePassphraseLocally: Boolean = false, // true = save to disk, false = session only (default, as in Create)
         val realtimeFingerprint: String = "",
 
         // Common
