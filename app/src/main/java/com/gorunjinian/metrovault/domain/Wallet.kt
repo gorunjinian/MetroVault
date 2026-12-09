@@ -23,7 +23,6 @@ import com.gorunjinian.metrovault.core.storage.SecureStorage
 import com.gorunjinian.metrovault.core.crypto.SessionKeyManager
 import com.gorunjinian.metrovault.data.model.PsbtDetails
 import com.gorunjinian.metrovault.data.model.PsbtOutputOwnership
-import com.gorunjinian.metrovault.data.model.SpSpendingError
 import com.gorunjinian.metrovault.domain.service.bitcoin.AddressCheckResult
 import com.gorunjinian.metrovault.domain.service.bitcoin.AddressService
 import com.gorunjinian.metrovault.domain.service.bitcoin.BitcoinService
@@ -290,7 +289,7 @@ class   Wallet(context: Context) : WalletPassphrases {
         if (showLoading) _isLoading.value = true
 
         return try {
-            val (success, _) = walletRepository.loadWalletFull(walletId)
+            val [success, _] = walletRepository.loadWalletFull(walletId)
             if (success) {
                 activeWalletId = walletId
             }
@@ -736,10 +735,12 @@ class   Wallet(context: Context) : WalletPassphrases {
                 "Output #${validation.outputIndex} pays this wallet, but at an address index the app " +
                     "does not track, so your wallets may never find these coins. Signing refused."
             )
-            // As a single-sig wallet that is not a silent-payment wallet refuses it (WalletSigningService)
+            // As a single-sig wallet that is not a silent-payment wallet refuses it (WalletSigningService),
+            // worded like the other gates, which name the transaction part they refuse
             is MultisigChangeValidator.Result.SilentPaymentTweak -> PsbtSigningResult.Failure(
                 WalletSigningService.SigningError.SILENT_PAYMENT_REJECTED,
-                SpSpendingError.NotSilentPaymentWallet.message
+                "Input #${validation.inputIndex} spends a received silent payment, which only a " +
+                    "silent-payment wallet signs. Signing refused."
             )
         }
     }
