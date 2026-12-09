@@ -29,9 +29,12 @@ import com.gorunjinian.vaultovich.silentpayments.isSilentPaymentOutput
  * Outputs with no our-fingerprint hints are intentionally left alone: they correctly appear as
  * external recipients (money visibly leaving) and are not the concern here.
  *
- * An output that pays a silent-payment address is refused outright ([Result.SilentPaymentOutput]):
- * only the wallet whose keys spend the inputs can derive its script, and the review would otherwise
- * show the `sp1q…` address the user expects beside a script nothing on this device has checked.
+ * An output that pays a silent-payment address is refused outright ([Result.SilentPaymentOutput]).
+ * Its script comes from ECDH shares of the transaction's eligible inputs, and BIP-352 never counts a
+ * CHECKMULTISIG input as eligible, so a multisig wallet has no share of its own to contribute.
+ * BIP-375 lets a signer check the shares other signers added, through their DLEQ proofs, but the
+ * app doesn't implement that. The review would otherwise show the `sp1q…` address the user expects
+ * beside a script nothing on this device has checked.
  */
 class MultisigChangeValidator(
     private val multisigAddressService: MultisigAddressService
@@ -40,9 +43,9 @@ class MultisigChangeValidator(
         /** No deceptive output found. */
         object Valid : Result
         /**
-         * Output at [outputIndex] pays a silent-payment address. Its script is derived from the
-         * spending keys, which a multisig wallet can't do (silent payments are sent from single-sig
-         * wallets only), so it can't check the script the coordinator put there either.
+         * Output at [outputIndex] pays a silent-payment address. The app doesn't verify those outputs
+         * for multisig wallets (that takes checking other signers' ECDH shares and DLEQ proofs, as
+         * BIP-375 describes), so it can't vouch for the script the coordinator put there.
          */
         data class SilentPaymentOutput(val outputIndex: Int) : Result
         /** Output at [outputIndex] claims to be ours but does not derive from the registered descriptor. */
@@ -68,7 +71,7 @@ class MultisigChangeValidator(
     fun validate(psbt: Psbt, config: MultisigConfig): Result {
         // Read without parsing the field, so a malformed one is refused too
         psbt.outputs.indexOfFirst { it.isSilentPaymentOutput }.takeIf { it >= 0 }?.let { index ->
-            AppLog.e(TAG) { "Output $index pays a silent-payment address, which a multisig wallet can't derive" }
+            AppLog.e(TAG) { "Output $index pays a silent-payment address, which the app doesn't verify for a multisig wallet" }
             return Result.SilentPaymentOutput(index)
         }
         val account = multisigAddressService.toMultisigAccount(config)

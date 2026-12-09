@@ -34,10 +34,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Silent payments are sent from single-sig wallets only: the output's script is derived from the
- * keys that spend the inputs. A multisig wallet can't derive it, so it can't check the script a
- * coordinator puts beside a `PSBT_OUT_SP_V0_INFO` either. Its signing gate refuses such a PSBT, and
- * the review does not show the `sp1q…` address as the payee of a script nothing on the device
+ * BIP-352 never counts a multisig wallet's CHECKMULTISIG inputs toward a silent payment's shared
+ * secret, and the app doesn't verify the shares other signers add (BIP-375), so it can't check the
+ * script a coordinator puts beside a `PSBT_OUT_SP_V0_INFO`. Its signing gate refuses such a PSBT,
+ * and the review does not show the `sp1q…` address as the payee of a script nothing on the device
  * derived.
  */
 class MultisigSilentPaymentTest {

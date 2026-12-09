@@ -705,7 +705,7 @@ class   Wallet(context: Context) : WalletPassphrases {
      * The multisig signing gates, a security boundary run before any signature is produced: the
      * wallet must be explicitly verified/registered, no output may deceptively claim to be its
      * change while pointing elsewhere, none may pay it at an address index no wallet tracks, and
-     * none may pay a silent-payment address, whose script only a single-sig wallet derives.
+     * none may pay a silent-payment address, which the app verifies only for single-sig wallets.
      * Null when [metadata] may sign [psbtString], and for any wallet that isn't multisig.
      */
     private fun multisigGateFailure(metadata: WalletMetadata, psbtString: String): PsbtSigningResult.Failure? {
@@ -721,9 +721,8 @@ class   Wallet(context: Context) : WalletPassphrases {
             MultisigChangeValidator.Result.Valid -> null
             is MultisigChangeValidator.Result.SilentPaymentOutput -> PsbtSigningResult.Failure(
                 WalletSigningService.SigningError.SILENT_PAYMENT_REJECTED,
-                "Output #${validation.outputIndex} pays a silent-payment address. Silent payments are " +
-                    "sent from single-sig wallets only: a multisig wallet can't derive or check that " +
-                    "output's script. Signing refused."
+                "Output #${validation.outputIndex} pays a silent-payment address. This app doesn't " +
+                    "verify silent-payment outputs for multisig wallets. Signing refused."
             )
             is MultisigChangeValidator.Result.Mismatch -> PsbtSigningResult.Failure(
                 WalletSigningService.SigningError.CHANGE_OUTPUT_MISMATCH,
