@@ -30,6 +30,14 @@ class StatelessWalletManager(
      */
     @Volatile
     private var state: WalletState? = null
+
+    // Increased by every wipe() (leaving the wallet, opening another one, the
+    // lock), so a create() that a wipe overtook does not keep its result
+    private val lock = Any()
+    private var wipes = 0L
+
+    /** How many times the wallet has been wiped. [create] compares it. */
+    fun wipeCount(): Long = synchronized(lock) { wipes }
     
     /**
      * Computes the master fingerprint for a mnemonic without modifying any state.
@@ -64,15 +72,20 @@ class StatelessWalletManager(
      * @param mnemonic List of BIP39 words (12 or 24)
      * @param passphrase Optional BIP39 passphrase
      * @param derivationPath Derivation path to use
+     * @param since [wipeCount] read before the derivation. If the wallet is
+     *   wiped after that (the app locked while the keys were derived), the new
+     *   wallet is wiped too and null is returned.
      * @return WalletState if successful, null on error
      */
     fun create(
         mnemonic: List<String>,
         passphrase: String = "",
-        derivationPath: String
+        derivationPath: String,
+        since: Long = wipeCount()
     ): WalletState? {
-        // Wipe any existing stateless wallet first
-        wipe()
+        // Drop any existing stateless wallet first; this is not a wipe that
+        // should stop the creation
+        clear(countAsWipe = false)
         
         return try {
             // Validate mnemonic
@@ -99,7 +112,14 @@ class StatelessWalletManager(
                 accountPublicKey = walletResult.accountPublicKey
             )
             
-            state = walletState
+            synchronized(lock) {
+                if (wipes != since) {
+                    walletState.wipe()
+                    AppLog.d(TAG) { "Stateless wallet wiped while it was created - not kept" }
+                    return null
+                }
+                state = walletState
+            }
             AppLog.d(TAG) { "Stateless wallet created" }
             walletState
         } catch (e: Exception) {
@@ -118,8 +138,14 @@ class StatelessWalletManager(
      * Called whenever the user leaves the wallet (return to Home), a persisted wallet
      * becomes active, or the session locks.
      */
-    fun wipe() {
-        state?.let { walletState ->
+    fun wipe() = clear(countAsWipe = true)
+
+    private fun clear(countAsWipe: Boolean) {
+        val old = synchronized(lock) {
+            if (countAsWipe) wipes++
+            state.also { state = null }
+        }
+        old?.let { walletState ->
             try {
                 walletState.wipe()
                 AppLog.d(TAG) { "Stateless wallet wiped from memory" }
@@ -127,7 +153,6 @@ class StatelessWalletManager(
                 AppLog.e(TAG) { "Error wiping stateless wallet: ${e.message}" }
             }
         }
-        state = null
     }
     
     /**

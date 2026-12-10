@@ -97,7 +97,10 @@ class PassphraseManager(
      * @param walletId Wallet ID
      * @param passphrase User-entered passphrase
      */
-    suspend fun setWalletPassphrase(walletId: String, passphrase: String, isDecoyMode: Boolean) =
+    suspend fun setWalletPassphrase(walletId: String, passphrase: String, isDecoyMode: Boolean) {
+        // Read when the user acts: if the session ends while the seed is
+        // derived, the seed is not kept
+        val since = sessionSeeds.clearCount()
         withContext(Dispatchers.IO) {
             val metadata = secureStorage.loadWalletMetadata(walletId, isDecoyMode) ?: return@withContext
             val keyId = metadata.keyIds.firstOrNull() ?: return@withContext
@@ -107,12 +110,20 @@ class PassphraseManager(
             val seedBytes = MnemonicCode.toSeed(mnemonic, passphrase)
             try {
                 val seedHex = seedBytes.toHexString()
-                sessionSeeds.store(keyId, seedHex)
-                AppLog.d(TAG) { "Session seed activated" }
+                storeSessionSeed(keyId, seedHex, since)
             } finally {
                 seedBytes.fill(0)
             }
         }
+    }
+
+    private fun storeSessionSeed(keyId: String, seedHex: String, since: Long) {
+        if (sessionSeeds.store(keyId, seedHex, since)) {
+            AppLog.d(TAG) { "Session seed activated" }
+        } else {
+            AppLog.d(TAG) { "Session ended while the seed was derived - not kept" }
+        }
+    }
 
     /**
      * Gets the session seed for a wallet's key (if passphrase was entered this session).
@@ -223,7 +234,8 @@ class PassphraseManager(
      * Sets the session seed for a WalletKey by computing it from the entered passphrase.
      * Used when user enters passphrase for a multi-sig key.
      */
-    suspend fun setKeyPassphrase(keyId: String, passphrase: String, isDecoyMode: Boolean) =
+    suspend fun setKeyPassphrase(keyId: String, passphrase: String, isDecoyMode: Boolean) {
+        val since = sessionSeeds.clearCount()
         withContext(Dispatchers.IO) {
             val walletKey = secureStorage.loadWalletKey(keyId, isDecoyMode) ?: return@withContext
             val mnemonic = walletKey.mnemonic.split(" ")
@@ -231,12 +243,12 @@ class PassphraseManager(
             val seedBytes = MnemonicCode.toSeed(mnemonic, passphrase)
             try {
                 val seedHex = seedBytes.toHexString()
-                sessionSeeds.store(keyId, seedHex)
-                AppLog.d(TAG) { "Session seed activated" }
+                storeSessionSeed(keyId, seedHex, since)
             } finally {
                 seedBytes.fill(0)
             }
         }
+    }
 
     /**
      * Gets the session seed for a WalletKey (if passphrase was entered this session).
