@@ -14,6 +14,7 @@ import com.gorunjinian.metrovault.domain.service.bitcoin.SignMessageRequest
 import com.gorunjinian.metrovault.domain.service.bitcoin.WalletMessageSigner
 import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
 import com.gorunjinian.metrovault.domain.service.scan.SignatureEncoding
+import com.gorunjinian.vaultovich.KeyPath
 import com.gorunjinian.vaultovich.MessageSigning
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -70,6 +71,12 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
         // changes, since the address shown is the one derived from that path.
         val pendingSignRequest: SignMessageRequest? = null,
 
+        // The open wallet's account, which a scanned request's key should be under; null until
+        // known, which counts as outside
+        val walletAccountPath: KeyPath? = null,
+        // Asking the user to confirm a request for a key outside that account
+        val confirmingOutsidePath: Boolean = false,
+
         // The signed message PSBT, displayed via SignedPSBTDisplay (which plays its frames) for
         // the watching wallet to scan.
         val signedMessagePsbt: String? = null,
@@ -84,6 +91,10 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
             get() = addressInput.isNotBlank() && messageInput.isNotBlank() && signatureInput.isBlank()
         val canVerify: Boolean
             get() = addressInput.isNotBlank() && messageInput.isNotBlank() && signatureInput.isNotBlank()
+
+        /** Why the staged text request needs an extra confirmation: its key is not this wallet's. */
+        val pathWarning: String?
+            get() = pendingSignRequest?.outsideAccountWarning(walletAccountPath)
     }
 
     private val _uiState = MutableStateFlow(UiState())
@@ -96,7 +107,11 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
 
     /** The active wallet's kind comes from storage — resolve it off the main thread. */
     private val walletKindLookup = viewModelScope.launch {
-        val isSilentPayment = withContext(Dispatchers.IO) { wallet.isActiveSilentPayment() }
+        val (isSilentPayment, accountPath) = withContext(Dispatchers.IO) {
+            wallet.isActiveSilentPayment() to
+                runCatching { KeyPath(wallet.getActiveWalletDerivationPath()) }.getOrNull()?.takeIf { it.path.isNotEmpty() }
+        }
+        _uiState.update { it.copy(walletAccountPath = accountPath) }
         if (isSilentPayment) {
             _uiState.update {
                 it.copy(
@@ -325,7 +340,16 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
 
     // ========== Sign / Verify ==========
 
-    fun signOrVerify() {
+    /**
+     * Signs or verifies what the form holds. A scanned request for a key outside this wallet's
+     * account asks the user first ([confirmOutsidePath]); [outsidePathConfirmed] is their answer.
+     */
+    fun signOrVerify(outsidePathConfirmed: Boolean = false) {
+        val current = _uiState.value
+        if (current.canSign && !verifyOnly && current.pathWarning != null && !outsidePathConfirmed) {
+            _uiState.update { it.copy(confirmingOutsidePath = true, errorMessage = "", successMessage = "") }
+            return
+        }
         viewModelScope.launch {
             val state = _uiState.value
             _uiState.update { it.copy(isProcessing = true, errorMessage = "", successMessage = "") }
@@ -433,6 +457,16 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
                 _uiState.update { it.copy(isProcessing = false) }
             }
         }
+    }
+
+    /** The user confirmed signing with a key outside this wallet's account. */
+    fun confirmOutsidePath() {
+        _uiState.update { it.copy(confirmingOutsidePath = false) }
+        signOrVerify(outsidePathConfirmed = true)
+    }
+
+    fun cancelOutsidePath() {
+        _uiState.update { it.copy(confirmingOutsidePath = false) }
     }
 
     // ========== Signed-PSBT QR presentation ==========

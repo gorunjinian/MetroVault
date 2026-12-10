@@ -19,6 +19,7 @@ import com.gorunjinian.metrovault.R
 import com.gorunjinian.metrovault.core.ui.components.MetroTopBar
 import com.gorunjinian.metrovault.core.ui.components.SecureOutlinedTextField
 import com.gorunjinian.metrovault.core.ui.components.SegmentedToggle
+import com.gorunjinian.metrovault.core.ui.dialogs.WarningDialog
 import com.gorunjinian.metrovault.core.util.SecurityUtils
 import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
 import com.gorunjinian.metrovault.feature.scan.components.ScannerView
@@ -93,6 +94,17 @@ fun SignMessageScreen(
             )
         }
     ) { padding ->
+        val pathWarning = uiState.pathWarning
+        if (uiState.confirmingOutsidePath && pathWarning != null) {
+            WarningDialog(
+                title = "Sign with a key outside this wallet?",
+                message = pathWarning,
+                confirmLabel = "Sign",
+                onConfirm = { viewModel.confirmOutsidePath() },
+                onDismiss = { viewModel.cancelOutsidePath() }
+            )
+        }
+
         val signatureQRBitmap = uiState.signatureQRBitmap
         if (uiState.showSignatureQR && signatureQRBitmap != null) {
             SignatureQrDialog(
@@ -188,21 +200,25 @@ fun SignMessageScreen(
                         )
                     }
 
-                    // A staged message-signing request awaiting the user's consent to sign
+                    // A staged message-signing request awaiting the user's consent to sign. A key
+                    // outside this wallet's account is shown in the warning colours, saying why.
                     val pendingSignRequest = uiState.pendingSignRequest
                     if (uiState.pendingMessagePsbt != null || pendingSignRequest != null) {
                         Card(
                             colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.tertiaryContainer
+                                containerColor = if (pathWarning != null) MaterialTheme.colorScheme.errorContainer
+                                    else MaterialTheme.colorScheme.tertiaryContainer
                             )
                         ) {
                             Text(
                                 text = "Message-signing request from the watching wallet. Review the " +
                                        "address and message below, then press Sign." +
-                                       (pendingSignRequest?.let { "\nSigning key: ${it.displayPath}" } ?: ""),
+                                       (pendingSignRequest?.let { "\nSigning key: ${it.displayPath}" } ?: "") +
+                                       (pathWarning?.let { "\n\n$it" } ?: ""),
                                 modifier = Modifier.padding(16.dp),
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                                color = if (pathWarning != null) MaterialTheme.colorScheme.onErrorContainer
+                                    else MaterialTheme.colorScheme.onTertiaryContainer
                             )
                         }
                     }
