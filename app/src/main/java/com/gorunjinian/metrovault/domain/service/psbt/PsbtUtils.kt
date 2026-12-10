@@ -78,16 +78,15 @@ internal object PsbtUtils {
 
     /**
      * What the review shows for an output [script]: its address when that address pays exactly
-     * these bytes ([OutputScripts.addressOf]). A script that only has an address's shape, such as
-     * `OP_0 OP_PUSHDATA1 0x14 <20 bytes>` (not a witness program: anyone can spend it), is shown
-     * as a non-standard script with its bytes, never as the address it resembles. A script with
-     * no address at all is "Unknown".
+     * these bytes ([OutputScripts.addressOf]). Every witness program has one, except a version 0
+     * program that is not 20 or 32 bytes long. A script that would pass for an address but has none
+     * ([OutputScripts.isLookalike]), such as `OP_0 OP_PUSHDATA1 0x14 <20 bytes>` (not a witness
+     * program: anyone can spend it), is shown as a non-standard script with its bytes, never as the
+     * address it resembles. A script with no address at all is "Unknown".
      */
-    fun describeScript(script: ByteVector, chainHash: BlockHash): String {
-        val nominal = OutputScripts.nominalAddressOf(script, chainHash) ?: return "Unknown"
-        if (OutputScripts.scriptOf(nominal, chainHash) == script) return nominal
-        return "Non-standard script: ${script.toHex()}"
-    }
+    fun describeScript(script: ByteVector, chainHash: BlockHash): String =
+        OutputScripts.addressOf(script, chainHash)
+            ?: if (OutputScripts.isLookalike(script)) "Non-standard script: ${script.toHex()}" else "Unknown"
 
     /**
      * Strips global xpub entries (keytype 0x01) from PSBT bytes.

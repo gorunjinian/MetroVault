@@ -11,7 +11,8 @@ import com.gorunjinian.vaultovich.Satoshi
  *
  * Also refused, though a miner could include it: a transaction with an output whose script only
  * looks like an address's ([OutputScripts.isLookalike]). The review shows it as a non-standard
- * script, not as the address it resembles, but its coins could go to anyone.
+ * script, not as the address it resembles, but its coins could go to anyone, or, for a version 0
+ * witness program that is not 20 or 32 bytes long, to no one.
  */
 internal object TransactionValidity {
 

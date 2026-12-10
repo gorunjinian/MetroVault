@@ -11,7 +11,6 @@ import com.gorunjinian.vaultovich.Input
 import com.gorunjinian.vaultovich.KeyPath
 import com.gorunjinian.vaultovich.KeyPathWithMaster
 import com.gorunjinian.vaultovich.MnemonicCode
-import com.gorunjinian.vaultovich.OP_1
 import com.gorunjinian.vaultovich.OP_2
 import com.gorunjinian.vaultovich.OP_PUSHDATA
 import com.gorunjinian.vaultovich.OP_RETURN
@@ -132,17 +131,8 @@ class PsbtSignerLookalikeOutputTest {
     }
 
     @Test
-    fun aWitnessProgramOfALengthNoAddressDecodesIsRefused() {
-        // Version 1 with a 40-byte program: an address of that shape exists, but vaultovich reads
-        // no script back from it, and no soft fork has defined it (anyone can spend it today)
-        val undefined = Script.write(listOf(OP_1, OP_PUSHDATA(ByteArray(40) { 3 })))
-        assertTrue(refusals(psbt(payee, undefined)).all { it is InputSigningRefusal.Other })
-    }
-
-    @Test
     fun aPayToAnchorOutputStillSigns() {
-        // OP_1 <0x4e73>: a 2-byte witness program vaultovich does not decode, but the standard
-        // pay-to-anchor output that coordinators add for fee bumping
+        // OP_1 <0x4e73>: the standard pay-to-anchor output that coordinators add for fee bumping
         val anchor = byteArrayOf(0x51, 0x02, 0x4e, 0x73)
         val result = sign(psbt(payee, change, anchor))
 

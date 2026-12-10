@@ -117,7 +117,7 @@ class NonStandardOutputScriptTest {
 
     @Test
     fun aPayToAnchorOutputIsShownAsItsAddress() {
-        // A witness program vaultovich does not decode (2 bytes), read back as pay-to-anchor
+        // A 2-byte witness program of version 1, shown as its address like any other
         val anchor = byteArrayOf(0x51, 0x02, 0x4e, 0x73)
         assertEquals("bc1pfeessrawgf", shown(anchor))
         assertEquals("tb1pfees9rn5nz", PsbtUtils.extractAddressFromOutput(TxOut(Satoshi(1), anchor), BitcoinUtils.getChainHash(true)))
