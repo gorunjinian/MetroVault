@@ -917,8 +917,10 @@ class   Wallet(context: Context) : WalletPassphrases, MultisigImportWallet {
      * [outputAddresses] are the addresses shown for each output, in output order.
      */
     fun classifyPsbtOutputs(psbtString: String, outputAddresses: List<String>): List<PsbtOutputOwnership> {
-        val verify = PsbtUtils.parsePsbt(psbtString)?.let { outputOwnershipCheck(it) }
-        return PsbtOutputClassifier.classify(outputAddresses, verify, ::checkAddressBelongsToWallet)
+        val psbt = PsbtUtils.parsePsbt(psbtString)
+        val verify = psbt?.let { outputOwnershipCheck(it) }
+        val silentPaymentOutputs = psbt?.let { PsbtOutputClassifier.silentPaymentOutputs(it) }.orEmpty()
+        return PsbtOutputClassifier.classify(outputAddresses, silentPaymentOutputs, verify, ::checkAddressBelongsToWallet)
     }
 
     /**

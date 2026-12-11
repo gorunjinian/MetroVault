@@ -6,6 +6,7 @@ import com.gorunjinian.metrovault.domain.service.psbt.PsbtOutputClassifier
 import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
 import com.gorunjinian.vaultovich.ByteVector
 import com.gorunjinian.vaultovich.ByteVector32
+import com.gorunjinian.vaultovich.DataEntry
 import com.gorunjinian.vaultovich.DeterministicWallet
 import com.gorunjinian.vaultovich.Global
 import com.gorunjinian.vaultovich.Input
@@ -169,5 +170,40 @@ class PsbtOutputClassifierTest {
         )
 
         assertEquals(listOf(PsbtOutputOwnership.External, PsbtOutputOwnership.UntrackedIndex), result)
+    }
+
+    // ========== Silent-payment outputs ==========
+
+    @Test
+    fun aSilentPaymentOutputIsAPaymentWhateverItsScriptAndDerivationsSay() {
+        // Signing writes its script from the recipient's keys, so neither a proven claim on the
+        // script the PSBT gives it nor a scan of the address shown for it makes it the wallet's
+        val result = PsbtOutputClassifier.classify(
+            listOf("payment", "silent payment"),
+            setOf(1),
+            { index -> if (index == 1) OutputOwnership.Ours(branch = 1, index = 0) else OutputOwnership.External },
+            { address -> if (address == "silent payment") found(true) else notFound },
+        )
+        assertEquals(listOf(PsbtOutputOwnership.External, PsbtOutputOwnership.External), result)
+    }
+
+    @Test
+    fun theWalletsChangeScriptAndDerivationOnASilentPaymentOutputIsNotChange() {
+        val changeClaim = mapOf(ourKey(1, 0) to KeyPathWithMaster(fingerprint, accountPath.append(listOf(1L, 0L))))
+        val spInfo = DataEntry(ByteVector("09"), ByteVector(attackerKey.value.toByteArray() + ourKey(0, 0).value.toByteArray()))
+        val base = psbt(Script.pay2wpkh(attackerKey) to emptyMap(), Script.pay2wpkh(ourKey(1, 0)) to changeClaim)
+        val parsed = base.copy(outputs = listOf(base.outputs[0], (base.outputs[1] as Output.WitnessOutput).copy(unknown = listOf(spInfo))))
+        // What vaultovich proves from the PSBT as given, before signing replaces the script
+        assertEquals(OutputOwnership.Ours(branch = 1, index = 0), parsed.verifyOutput(1, account))
+        assertEquals(setOf(1), PsbtOutputClassifier.silentPaymentOutputs(parsed))
+
+        val result = PsbtOutputClassifier.classify(
+            listOf("payment", "change"),
+            PsbtOutputClassifier.silentPaymentOutputs(parsed),
+            { index -> parsed.verifyOutput(index, account) },
+            { notFound },
+        )
+
+        assertEquals(listOf(PsbtOutputOwnership.External, PsbtOutputOwnership.External), result)
     }
 }
