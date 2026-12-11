@@ -20,7 +20,6 @@ import com.gorunjinian.metrovault.core.qr.URDescriptors
 import com.gorunjinian.metrovault.domain.service.bitcoin.SignMessageRequest
 import com.gorunjinian.metrovault.domain.service.multisig.MultisigDescriptorParser
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtUtils
-import com.gorunjinian.vaultovich.Base58Check
 import com.gorunjinian.vaultovich.BIP39Wordlist
 import com.gorunjinian.vaultovich.Bip322
 import com.gorunjinian.vaultovich.Bitcoin
@@ -413,7 +412,7 @@ object ScanPayloadClassifier {
                 descriptorScript = script
             ) ?: return ScannedPayload.Invalid(
                 InvalidKind.EXTENDED_KEY,
-                "An extended public key in this QR code is damaged (its checksum doesn't match)."
+                "An extended public key in this QR code is damaged or isn't a valid public key."
             )
         }
         return ScannedPayload.ExtendedKeys(keys, descriptor)
@@ -456,8 +455,11 @@ object ScanPayloadClassifier {
     }
 
     /**
-     * Validate [xpub] by its Base58 checksum and version bytes only. A full decode is avoided on
-     * purpose: it rejects coordinator xpubs whose depth bytes don't match their origin path.
+     * Validate [xpub] with vaultovich's decoder: its Base58 checksum, a public version, the 78-byte
+     * length, a key that is a compressed point on the curve (prefix 02 or 03), and depth 0 only
+     * with no parent fingerprint and child number 0. Those are the invalid keys of BIP-32 test
+     * vector 5. The decoder never sees the key's origin, so a coordinator xpub whose depth
+     * disagrees with its origin path, such as a depth-3 key at a four-level path, still passes.
      */
     private fun scannedKey(
         xpub: String,
@@ -466,8 +468,7 @@ object ScanPayloadClassifier {
         childPath: String,
         descriptorScript: ScriptType?
     ): ScannedExtendedKey? {
-        val (prefix, data) = runCatching { Base58Check.decodeWithIntPrefix(xpub) }.getOrNull() ?: return null
-        if (data.size != EXTENDED_KEY_PAYLOAD_SIZE) return null
+        val (prefix, _) = runCatching { DeterministicWallet.ExtendedPublicKey.decode(xpub) }.getOrNull() ?: return null
         val network = when (prefix) {
             in DeterministicWallet.mainnetPublicPrefixes -> ScanNetwork.MAINNET
             in DeterministicWallet.testnetPublicPrefixes -> ScanNetwork.TESTNET
@@ -630,9 +631,6 @@ object ScanPayloadClassifier {
     private const val PSBT_BASE64_PREFIX = "cHNidP"
     private const val PSBT_HEX_PREFIX = "70736274ff"
     private val PSBT_MAGIC = byteArrayOf(0x70, 0x73, 0x62, 0x74, 0xff.toByte())
-
-    /** Version bytes excluded: depth, parent, child number, chain code and key. */
-    private const val EXTENDED_KEY_PAYLOAD_SIZE = 74
 
     /** The smallest real transaction (one input, one output) is about 60 bytes. */
     private const val MIN_TRANSACTION_HEX_LENGTH = 120
