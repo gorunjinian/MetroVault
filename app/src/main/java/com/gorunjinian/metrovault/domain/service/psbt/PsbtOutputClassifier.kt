@@ -22,10 +22,13 @@ internal object PsbtOutputClassifier {
     private const val TAG = "PsbtOutputClassifier"
 
     /**
-     * @param outputAddresses the address shown for each output, in output order
+     * @param outputAddresses the address shown for each output, in output order, as
+     *   [PsbtUtils.extractAddressFromOutput] writes it: an address only when it pays exactly the
+     *   output's script, so the scan never places bytes that merely look like a wallet script
      * @param verify `Psbt.verifyOutput` against the active wallet's account for one output index,
      *   or null when there is no account to check against (silent-payment wallets)
-     * @param scan the gap-limit search for an address in the active wallet
+     * @param scan the gap-limit search for an address in the active wallet, which compares the
+     *   address's output script with the wallet's byte for byte, never the address text
      */
     fun classify(
         outputAddresses: List<String>,

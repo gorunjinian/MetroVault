@@ -11,6 +11,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.gorunjinian.metrovault.domain.Wallet
+import com.gorunjinian.metrovault.domain.service.bitcoin.OutputScripts
+import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
 import com.gorunjinian.metrovault.core.ui.components.SecureOutlinedTextField
 import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
 import com.gorunjinian.metrovault.domain.service.scan.ScannedPayload
@@ -272,6 +274,12 @@ private suspend fun scanForAddress(
     targetAddress: String,
     onProgress: suspend (String) -> Unit
 ): BitcoinAddress? {
+    // Compared as output scripts, never as text: Base58 is case-sensitive, so a string that
+    // differs from one of ours only in case is another address (or none at all)
+    val chainHash = BitcoinUtils.getChainHash(wallet.isActiveWalletTestnet())
+    val target = OutputScripts.scriptOf(targetAddress, chainHash) ?: return null
+    fun List<BitcoinAddress>.findTarget() = find { OutputScripts.scriptOf(it.address, chainHash) == target }
+
     // Scan receive addresses first
     for (batchStart in 0 until ADDRESSES_TO_SCAN step BATCH_SIZE) {
         val batchEnd = minOf(batchStart + BATCH_SIZE, ADDRESSES_TO_SCAN)
@@ -283,7 +291,7 @@ private suspend fun scanForAddress(
             isChange = false
         )
 
-        val match = addresses?.find { it.address.equals(targetAddress, ignoreCase = true) }
+        val match = addresses?.findTarget()
         if (match != null) {
             return match
         }
@@ -300,7 +308,7 @@ private suspend fun scanForAddress(
             isChange = true
         )
 
-        val match = addresses?.find { it.address.equals(targetAddress, ignoreCase = true) }
+        val match = addresses?.findTarget()
         if (match != null) {
             return match
         }

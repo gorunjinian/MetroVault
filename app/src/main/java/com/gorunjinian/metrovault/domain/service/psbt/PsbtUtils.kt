@@ -1,6 +1,7 @@
 package com.gorunjinian.metrovault.domain.service.psbt
 
 import com.gorunjinian.metrovault.core.logging.AppLog
+import com.gorunjinian.metrovault.domain.service.bitcoin.OutputScripts
 import com.gorunjinian.vaultovich.*
 import com.gorunjinian.vaultovich.utils.Either
 import java.io.ByteArrayOutputStream
@@ -70,19 +71,22 @@ internal object PsbtUtils {
     }
 
     /**
-     * Extracts an address string from a transaction output.
+     * Extracts an address string from a transaction output; see [describeScript].
      */
-    fun extractAddressFromOutput(txOut: TxOut, chainHash: BlockHash): String {
-        return try {
-            val scriptPubKey = Script.parse(txOut.publicKeyScript)
-            when (val result = Bitcoin.addressFromPublicKeyScript(chainHash, scriptPubKey)) {
-                is Either.Right -> result.value
-                is Either.Left -> "Unknown"
-            }
-        } catch (_: Exception) {
-            "Unknown"
-        }
-    }
+    fun extractAddressFromOutput(txOut: TxOut, chainHash: BlockHash): String =
+        describeScript(txOut.publicKeyScript, chainHash)
+
+    /**
+     * What the review shows for an output [script]: its address when that address pays exactly
+     * these bytes ([OutputScripts.addressOf]). Every witness program has one, except a version 0
+     * program that is not 20 or 32 bytes long. A script that would pass for an address but has none
+     * ([OutputScripts.isLookalike]), such as `OP_0 OP_PUSHDATA1 0x14 <20 bytes>` (not a witness
+     * program: anyone can spend it), is shown as a non-standard script with its bytes, never as the
+     * address it resembles. A script with no address at all is "Unknown".
+     */
+    fun describeScript(script: ByteVector, chainHash: BlockHash): String =
+        OutputScripts.addressOf(script, chainHash)
+            ?: if (OutputScripts.isLookalike(script)) "Non-standard script: ${script.toHex()}" else "Unknown"
 
     /**
      * Strips global xpub entries (keytype 0x01) from PSBT bytes.
