@@ -75,6 +75,28 @@ sealed class SilentPaymentError {
         override val message = "Could not resolve the signing key for input $outpoint."
     }
 
+    /**
+     * An input doesn't prove the output it spends: no UTXO data, or, in a transaction with several
+     * inputs that are not all taproot, no previous transaction whose txid is its outpoint's.
+     * Receivers derive the output from the scripts the inputs really spend, so an output derived
+     * from a script the PSBT merely declares could be one they never find.
+     */
+    data class InputScriptUnproven(val outpoint: String) : SilentPaymentError() {
+        override val message = "Input $outpoint doesn't include the previous transaction it spends. A " +
+            "silent payment is derived from the script of every input, so each must be proven, and " +
+            "Sign Anyway can't be used for one."
+    }
+
+    /**
+     * An input this wallet does not sign and add to the sum: finalized already, of a kind it has no
+     * key for, or with a script that only looks like a standard one (BIP-352 receivers skip it).
+     * MetroVault sends a silent payment only as the sole signer.
+     */
+    data class InputNotOurs(val outpoint: String) : SilentPaymentError() {
+        override val message = "Input $outpoint is already finalized, has a non-standard script, or is " +
+            "not one this wallet signs. A silent payment can only spend this wallet's own coins."
+    }
+
     /** BIP-374 DLEQ proof generation failed (statistically negligible for honest inputs). */
     data object ProofGenerationFailed : SilentPaymentError() {
         override val message = "Could not generate the silent payment ownership proof."

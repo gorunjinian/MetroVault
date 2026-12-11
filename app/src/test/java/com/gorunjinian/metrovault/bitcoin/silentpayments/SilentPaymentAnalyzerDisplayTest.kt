@@ -50,14 +50,21 @@ class SilentPaymentAnalyzerDisplayTest {
     private val recipient = SilentPaymentAddress.decode(standardAddress)
     private val chainHash = BitcoinUtils.getChainHash(isTestnet = true)
 
-    private val op0 = OutPoint(TxId(ByteVector32("0101010101010101010101010101010101010101010101010101010101010101")), 0L)
-    private val op1 = OutPoint(TxId(ByteVector32("0202020202020202020202020202020202020202020202020202020202020202")), 1L)
+    /** The previous transaction of wallet input [index]: a silent payment over two inputs needs it. */
+    private fun prevTx(index: Int): Transaction {
+        val pub = master.derivePrivateKey(KeyPath("m/84'/1'/0'/0/$index")).publicKey
+        val spent = TxOut(Satoshi(50_000), Script.write(Script.pay2wpkh(pub)).byteVector())
+        return Transaction(2, listOf(TxIn(OutPoint(TxId(ByteVector32.Zeroes), index.toLong()), ByteVector.empty, 0xffffffffL)), listOf(spent), 0)
+    }
+
+    private val op0 = OutPoint(prevTx(0), 0L)
+    private val op1 = OutPoint(prevTx(1), 0L)
 
     private fun walletInput(index: Int): Input {
         val pub = master.derivePrivateKey(KeyPath("m/84'/1'/0'/0/$index")).publicKey
         val spk = Script.write(Script.pay2wpkh(pub)).byteVector()
         return Input.WitnessInput.PartiallySignedWitnessInput(
-            TxOut(Satoshi(50_000), spk), null, null, emptyMap(),
+            TxOut(Satoshi(50_000), spk), prevTx(index), null, emptyMap(),
             mapOf(pub to KeyPathWithMaster(fingerprint, KeyPath("m/84'/1'/0'/0/$index"))),
             null, null, emptySet(), emptySet(), emptySet(), emptySet(), null, emptyMap(), null, emptyList()
         )
