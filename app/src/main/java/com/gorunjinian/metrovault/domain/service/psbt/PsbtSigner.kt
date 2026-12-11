@@ -28,6 +28,7 @@ internal object PsbtSigner {
      * @param trustWitnessUtxo Sign segwit v0 inputs that carry only PSBT_IN_WITNESS_UTXO even when
      *   the transaction has several inputs. Off by default; see [signParsedPsbt].
      * @param acceptNothingToSign See [signParsedPsbt]
+     * @param scope See [signParsedPsbt]
      * @return the signed PSBT and diagnostics, or the per-input refusals that prevented signing
      *   (empty when the PSBT could not be parsed or signing failed, and when nothing in it was ours
      *   unless [acceptNothingToSign])
@@ -41,6 +42,7 @@ internal object PsbtSigner {
         accountPath: KeyPath,
         trustWitnessUtxo: Boolean = false,
         acceptNothingToSign: Boolean = false,
+        scope: SingleSigSigningScope? = null,
     ): Either<List<InputSigningRefusal>, SigningResult> {
         return try {
             val psbtBytes = android.util.Base64.decode(psbtBase64, android.util.Base64.NO_WRAP)
@@ -61,7 +63,7 @@ internal object PsbtSigner {
 
             signParsedPsbt(
                 psbt, masterPrivateKey, accountPrivateKey, scriptType, isTestnet, accountPath, trustWitnessUtxo,
-                acceptNothingToSign
+                acceptNothingToSign, scope
             ).map { signed ->
                 val signedBytes = Psbt.write(signed.psbt).toByteArray()
                 SigningResult(
@@ -100,6 +102,13 @@ internal object PsbtSigner {
      *   this wallet's to sign or to refuse. For a caller that has signed inputs itself (the
      *   silent-payment pre-stage): "nothing else to sign" is then a result, which an empty refusal
      *   list, also what a parse failure or an exception gives, cannot tell apart.
+     * @param scope Which inputs this session may sign, and with which keys. Every key resolved for
+     *   an input is checked against it before that input is signed; an input it declines is
+     *   refused with its reason, and the others are still signed. An input that spends a received
+     *   silent payment is skipped, as the receive pre-stage signs it. A single-sig wallet passes its
+     *   own (`WalletSigningService.signSingleSig`). Null signs with any key the resolution finds:
+     *   a multisig wallet's inputs are checked by `MultisigChangeValidator` before and after
+     *   signing, and Sign Message signs with the key a message request names.
      * @return the signed psbt and diagnostics, or the refusals recorded for inputs that matched
      *   this wallet — when no input was signed, or when a refusal is one the user may override, in
      *   which case any signatures already produced are withheld as well.
@@ -113,6 +122,7 @@ internal object PsbtSigner {
         accountPath: KeyPath,
         trustWitnessUtxo: Boolean = false,
         acceptNothingToSign: Boolean = false,
+        scope: SingleSigSigningScope? = null,
     ): Either<List<InputSigningRefusal>, ParsedSigningResult> {
         // Compute wallet fingerprint for BIP-174 matching
         val walletFingerprint = BitcoinUtils.computeFingerprintLong(masterPrivateKey.publicKey)
@@ -152,10 +162,14 @@ internal object PsbtSigner {
                 AppLog.d(TAG) { "Input $index already finalized, skipping" }
                 return@forEachIndexed
             }
+            if (scope?.isReceivedSilentPayment(input) == true) {
+                AppLog.d(TAG) { "Input $index spends a received silent payment, signed before this stage" }
+                return@forEachIndexed
+            }
             AppLog.d(TAG) { "Processing input $index, derivationPaths: ${input.derivationPaths.size}, taprootPaths: ${input.taprootDerivationPaths.size}" }
             // Try BIP-174 derivation path first (with path-agnostic fallback)
             val signResult = trySignWithDerivationPath(
-                signedPsbt, index, input, masterPrivateKey, walletFingerprint, isTestnet, policy
+                signedPsbt, index, input, masterPrivateKey, walletFingerprint, isTestnet, policy, scope
             )
             if (signResult is SignAttempt.Signed) {
                 signedPsbt = signResult.psbt
@@ -175,7 +189,7 @@ internal object PsbtSigner {
                 AppLog.d(TAG) { "Input $index not signed via BIP-174, trying address lookup" }
                 val fallback = signInputWithAddressLookup(
                     signedPsbt, index, input, accountPrivateKey, addressToKeyInfo,
-                    accountPath, walletFingerprint, policy,
+                    accountPath, walletFingerprint, policy, scope,
                 )
                 when {
                     fallback is SignAttempt.Signed -> {
@@ -192,11 +206,11 @@ internal object PsbtSigner {
                     // actually resolved a key and then declined — prefer Stage 3's, which was
                     // reached via the scriptPubKey and so describes the real output being spent.
                     else -> {
-                        val failure = (fallback as? SignAttempt.Refused)?.failure
-                            ?: (signResult as? SignAttempt.Refused)?.failure
-                        if (failure != null) {
-                            AppLog.w(TAG) { "Input $index refused: $failure" }
-                            refusals.add(InputSigningRefusal.from(index, failure))
+                        val refusal = (fallback as? SignAttempt.Refused)?.refusal
+                            ?: (signResult as? SignAttempt.Refused)?.refusal
+                        if (refusal != null) {
+                            AppLog.w(TAG) { "Input $index refused: $refusal" }
+                            refusals.add(refusal)
                         } else {
                             AppLog.d(TAG) { "Input $index: no signature possible" }
                         }
@@ -264,8 +278,8 @@ internal object PsbtSigner {
      * If fingerprint matches but derived pubkey doesn't match, tries alternative standard paths.
      *
      * @return [SignAttempt.NotOurs] when no key could be resolved, [SignAttempt.Refused] when a key
-     *         was resolved but signing was declined, otherwise the signed psbt. The alternative path
-     *         is non-null only when one was used.
+     *         was resolved but signing was declined (by [scope], or by the library), otherwise the
+     *         signed psbt. The alternative path is non-null only when one was used.
      */
     private fun trySignWithDerivationPath(
         psbt: Psbt,
@@ -275,6 +289,7 @@ internal object PsbtSigner {
         walletFingerprint: Long,
         isTestnet: Boolean,
         policy: SignPolicy,
+        scope: SingleSigSigningScope?,
     ): SignAttempt {
         val resolved = PsbtKeyResolver.resolveFromDerivationPaths(
             input, masterPrivateKey, walletFingerprint, isTestnet
@@ -282,9 +297,13 @@ internal object PsbtSigner {
         if (resolved.alternativePath != null) {
             AppLog.d(TAG) { "  Input $inputIndex resolved via alternative path" }
         }
+        if (scope != null) {
+            val keyPath = checkNotNull(resolved.keyPath) { "resolveFromDerivationPaths sets the key path" }
+            scope.refusal(inputIndex, input, keyPath, resolved.publicKey)?.let { return SignAttempt.Refused(it) }
+        }
         return when (val signed = psbt.sign(resolved.privateKey, inputIndex, policy)) {
             is Either.Right -> SignAttempt.Signed(signed.value.psbt, resolved.alternativePath)
-            is Either.Left -> SignAttempt.Refused(signed.value)
+            is Either.Left -> SignAttempt.Refused(InputSigningRefusal.from(inputIndex, signed.value))
         }
     }
 
@@ -294,7 +313,7 @@ internal object PsbtSigner {
         data object NotOurs : SignAttempt()
 
         /** A key was resolved, but signing was declined. This is what the user needs told. */
-        data class Refused(val failure: UpdateFailure) : SignAttempt()
+        data class Refused(val refusal: InputSigningRefusal) : SignAttempt()
 
         data class Signed(val psbt: Psbt, val alternativePath: String? = null) : SignAttempt()
     }
@@ -317,6 +336,7 @@ internal object PsbtSigner {
      * @param walletFingerprint The wallet's computed master fingerprint,
      *   used in the written-back KeyPathWithMaster entry.
      * @param policy The signing policy in force for this attempt.
+     * @param scope Checked against the key found, as for a declared one.
      */
     private fun signInputWithAddressLookup(
         psbt: Psbt,
@@ -327,6 +347,7 @@ internal object PsbtSigner {
         accountPath: KeyPath,
         walletFingerprint: Long,
         policy: SignPolicy,
+        scope: SingleSigSigningScope?,
     ): SignAttempt {
         return try {
             val (resolved, keyInfo) = PsbtKeyResolver.resolveFromAddressLookup(
@@ -341,6 +362,7 @@ internal object PsbtSigner {
             val fullPath = KeyPath(
                 accountPath.path + listOf(keyInfo.changeIndex, keyInfo.addressIndex)
             )
+            scope?.refusal(inputIndex, input, fullPath, keyInfo.publicKey)?.let { return SignAttempt.Refused(it) }
 
             // Splice the derivation entry into the input BEFORE calling
             // Psbt.sign() so that (a) downstream tools can verify signing
@@ -356,7 +378,7 @@ internal object PsbtSigner {
 
             when (val signed = psbtWithDerivation.sign(signingPrivateKey, inputIndex, policy)) {
                 is Either.Right -> SignAttempt.Signed(signed.value.psbt)
-                is Either.Left -> SignAttempt.Refused(signed.value)
+                is Either.Left -> SignAttempt.Refused(InputSigningRefusal.from(inputIndex, signed.value))
             }
         } catch (e: Exception) {
             AppLog.w(TAG, e) { "signInputWithAddressLookup: exception" }

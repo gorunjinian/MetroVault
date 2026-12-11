@@ -124,6 +124,15 @@ sealed class InputSigningRefusal {
     /** Plain-language explanation for this one input, shown to the user verbatim. */
     val message: String get() = "Input #$inputIndex: $detail"
 
+    /**
+     * What [describe] groups by: the [detail], unless that names this input's own key, so that
+     * inputs refused for the same reason share one paragraph whatever their keys.
+     */
+    internal open val groupKey: String get() = detail
+
+    /** The paragraph for [count] inputs that share this [groupKey], with this one as the example. */
+    internal open fun groupDetail(count: Int): String = detail
+
     /** The output commits to a taproot script tree, which a BIP-86 key-path signature cannot satisfy. */
     data class TaprootScriptTree(
         override val inputIndex: Int,
@@ -208,6 +217,54 @@ sealed class InputSigningRefusal {
         override val detail: String get() = "Cannot be signed for a silent payment: $reason"
     }
 
+    /**
+     * The input needs a key of this wallet's seed that is not on the open wallet's own receive or
+     * change branches: another account, another address type, another wallet of the same seed, or
+     * the master key itself.
+     *
+     * @property keyPath the key's path below the master key, as the signer resolved it
+     * @property accountPath the open wallet's account path, whose `/0/…` and `/1/…` keys it signs with
+     */
+    data class OutsideWallet(
+        override val inputIndex: Int,
+        val keyPath: String,
+        val accountPath: String,
+    ) : InputSigningRefusal() {
+        private val key: String get() = if (keyPath == "m") "the master key (m)" else "the key at $keyPath"
+        private val ownKeys: String get() = "this wallet's own keys ($accountPath/0/… and $accountPath/1/…)"
+
+        override val detail: String
+            get() = "This input needs $key. That key comes from this wallet's seed but is not one of " +
+                "$ownKeys, so MetroVault refused to sign it. If the coin is yours, switch this wallet " +
+                "to the account or address type that holds this key, or open the multisig wallet the " +
+                "key is a cosigner of (import it first if needed), and sign there."
+
+        override val groupKey: String get() = "outside $accountPath"
+
+        override fun groupDetail(count: Int): String = if (count == 1) detail else
+            "These inputs need keys that come from this wallet's seed but are not $ownKeys, such as " +
+                "$key, so MetroVault refused to sign them. If the coins are yours, switch this wallet " +
+                "to the account or address type that holds those keys, or open the multisig wallet " +
+                "they are cosigners of (import it first if needed), and sign there."
+    }
+
+    /** The key is this wallet's, but the input spends a script this wallet does not make for it. */
+    data class NotWalletScript(
+        override val inputIndex: Int,
+        val keyPath: String,
+    ) : InputSigningRefusal() {
+        override val detail: String
+            get() = "The key at $keyPath is this wallet's, but this input spends a script this wallet " +
+                "does not make for that key. MetroVault signs only this wallet's own addresses, so it " +
+                "refused."
+
+        override val groupKey: String get() = "not a wallet script"
+
+        override fun groupDetail(count: Int): String = if (count == 1) detail else
+            "These inputs spend scripts this wallet does not make, with keys of this wallet such as " +
+                "the key at $keyPath. MetroVault signs only this wallet's own addresses, so it refused."
+    }
+
     data class Other(
         override val inputIndex: Int,
         val reason: String,
@@ -218,11 +275,12 @@ sealed class InputSigningRefusal {
     companion object {
         /**
          * One paragraph per distinct reason, each naming every input it applies to, in first-seen
-         * order: "Inputs #0 to #3: Previous transaction missing, …".
+         * order: "Inputs #0 to #3: Previous transaction missing, …". A reason that names a key
+         * gives the first input's key as the example.
          */
         fun describe(refusals: List<InputSigningRefusal>): String =
-            refusals.groupBy { it.detail }.entries.joinToString("\n\n") { (detail, group) ->
-                "${inputsLabel(group.map { it.inputIndex })}: $detail"
+            refusals.groupBy { it.groupKey }.values.joinToString("\n\n") { group ->
+                "${inputsLabel(group.map { it.inputIndex })}: ${group.first().groupDetail(group.size)}"
             }
 
         /** "Input #2", "Inputs #0 and #3", or "Inputs #0 to #3" for a run of three or more. */
