@@ -187,8 +187,9 @@ class MultisigChangeValidator(
      * spend from the registered wallet; null when every new signature is on the wallet's own inputs.
      *
      * The signing-time half of [Result.ForeignInput]. [validate] sees only inputs that name one of
-     * our keys, but the signer also finds keys by address lookup, which covers the addresses of a
-     * single-sig wallet loaded on the same seed, for inputs that name no key at all.
+     * our keys, but the signer also finds keys by address lookup, for inputs that name no key at
+     * all. Each key looks up the single-key addresses at its own cosigner path, which no input of
+     * this wallet pays to but a single-sig input of the same seed can.
      */
     fun signedForeignInput(unsigned: Psbt, signed: Psbt, config: MultisigConfig): Int? {
         val account = multisigAddressService.toMultisigAccount(config)

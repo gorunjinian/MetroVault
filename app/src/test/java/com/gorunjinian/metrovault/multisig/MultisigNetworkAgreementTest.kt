@@ -32,9 +32,10 @@ import org.junit.Test
  * A multisig wallet is shown on one network, [MultisigConfig.isTestnet]: true when any cosigner has
  * a testnet xpub prefix or a testnet coin type in its path. The signer takes a key's network from
  * the coin type in the key's own cosigner path. In a setup that mixes networks the two disagree,
- * and the wallet would be shown as testnet while one of its keys signs as a mainnet key. The gate
- * refuses an input that such a key of this phone's would sign. A path without a coin type, such as
- * BIP-45's m/45', signs the same on either network.
+ * and the wallet would be shown as testnet while one of its keys signs as a mainnet key. A single
+ * key can mix them too: a tpub at a 0' path. The gate refuses an input that such a key of this
+ * phone's would sign. A path without a coin type, such as BIP-45's m/45', signs the same on either
+ * network.
  */
 class MultisigNetworkAgreementTest {
 
@@ -131,6 +132,28 @@ class MultisigNetworkAgreementTest {
         val extra = mapOf(payee to KeyPathWithMaster(a.fingerprint, KeyPath("m/44'/1'/0'/0/0")))
 
         assertEquals(mismatch("m/48h/0h/0h/2h"), validator.validate(spend(listOf(a, b), 1, 4, extraClaims = extra), setup))
+    }
+
+    @Test
+    fun tpubKeysAtAMainnetCoinTypeAreRefused() {
+        // Every key agrees with every other, but each one mixes networks: the tpub prefixes show
+        // the wallet as testnet, while our key signs at a mainnet path. Import accepts this setup
+        val a = Signer(abandon, "m/48'/0'/0'/2'")
+        val b = Signer(legal, "m/48'/0'/0'/2'")
+        val setup = config(a.cosignerInfo(DeterministicWallet.tpub, isLocal = true), b.cosignerInfo(DeterministicWallet.tpub))
+
+        assertEquals(mismatch("m/48h/0h/0h/2h"), validator.validate(spend(listOf(a, b), 0, 0), setup))
+    }
+
+    @Test
+    fun xpubKeysAtATestnetCoinTypePass() {
+        // The other way around: the 1' paths show the wallet as testnet whatever the prefixes say,
+        // and our key signs at a testnet path, so the two agree
+        val a = Signer(abandon, "m/48'/1'/0'/2'")
+        val b = Signer(legal, "m/48'/1'/0'/2'")
+        val setup = config(a.cosignerInfo(DeterministicWallet.xpub, isLocal = true), b.cosignerInfo(DeterministicWallet.xpub))
+
+        assertEquals(MultisigChangeValidator.Result.Valid, validator.validate(spend(listOf(a, b), 0, 0), setup))
     }
 
     @Test

@@ -234,12 +234,13 @@ class MultisigForeignInputTest {
 
     @Test
     fun aSignatureOnAnInputThatNamesNoKeyIsCaughtAfterSigning() {
-        // A multisig signs with a loaded single-sig wallet of the same key, whose address lookup
-        // finds the single-sig input even with its derivation entry stripped, so the gate can't see it
-        val spend = psbt(multisigInput(0, 3), singleSigInput(a, "m/84'/0'/0'/0/2", claimed = false))
+        // Our key signs at its cosigner path, and its address lookup there covers single-key
+        // addresses. It finds a P2WPKH input paid to one of them even with the input's derivation
+        // entry stripped, so the gate can't see it
+        val spend = psbt(multisigInput(0, 3), singleSigInput(a, "m/48'/0'/0'/2'/0/2", claimed = false))
         assertEquals(MultisigChangeValidator.Result.Valid, validator.validate(spend, config()))
 
-        val signed = signAs("m/84'/0'/0'", spend, ScriptType.P2WPKH)
+        val signed = signAs("m/48'/0'/0'/2'", spend, ScriptType.P2WPKH)
         assertEquals(1, signed.inputs[1].partialSigs.size)
         assertEquals(1, validator.signedForeignInput(spend, signed, config()))
     }
