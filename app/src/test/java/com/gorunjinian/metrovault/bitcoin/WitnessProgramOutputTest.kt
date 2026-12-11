@@ -153,7 +153,7 @@ class WitnessProgramOutputTest {
             assertEquals("$length bytes", "Non-standard script: ${script.hex()}", shown(script))
             assertEquals(
                 "$length bytes",
-                "output #1 pays a script that looks like an address but is not one",
+                "output #1 pays a version 0 witness program of the wrong length, which no one can ever spend",
                 (refusals(signingPsbt(payee, script)).single() as InputSigningRefusal.Other).reason
             )
         }

@@ -11,8 +11,9 @@ import com.gorunjinian.vaultovich.Satoshi
  *
  * Also refused, though a miner could include it: a transaction with an output whose script only
  * looks like an address's ([OutputScripts.isLookalike]). The review shows it as a non-standard
- * script, not as the address it resembles, but its coins could go to anyone, or, for a version 0
- * witness program that is not 20 or 32 bytes long, to no one.
+ * script, not as the address it resembles, but its coins go to no address: depending on the
+ * script, anyone may be able to take them, or, for a version 0 witness program that is not 20 or
+ * 32 bytes long, no one ever can.
  */
 internal object TransactionValidity {
 
@@ -30,7 +31,14 @@ internal object TransactionValidity {
         val tx = psbt.global.tx
         if (tx.txOut.isEmpty()) return "the transaction has no outputs"
         val lookalike = tx.txOut.indexOfFirst { OutputScripts.isLookalike(it.publicKeyScript) }
-        if (lookalike >= 0) return "output #$lookalike pays a script that looks like an address but is not one"
+        if (lookalike >= 0) {
+            // A look-alike that is a witness program is one of version 0 with a length BIP-141 forbids
+            return if (OutputScripts.witnessProgram(tx.txOut[lookalike].publicKeyScript) != null) {
+                "output #$lookalike pays a version 0 witness program of the wrong length, which no one can ever spend"
+            } else {
+                "output #$lookalike pays a script that looks like an address but is not one"
+            }
+        }
         val totalOut = moneyTotal(tx.txOut.map { it.amount.toLong() })
             ?: return "the outputs add up to more than 21 million BTC"
         if (psbt.inputs.any { it.witnessUtxo == null && it.nonWitnessUtxo == null }) return null

@@ -16,7 +16,7 @@ import com.gorunjinian.vaultovich.utils.Either
  * carries, not the opcode that pushes them. So `OP_0 OP_PUSHDATA1 0x14 <20 bytes>` gets the same
  * `bc1q…` address as the P2WPKH script `OP_0 0x14 <20 bytes>`, although it is not a witness program
  * and anyone can spend it; P2PKH, P2SH, P2WSH and P2TR scripts written with a longer push than
- * needed are named the same way. Here a witness program is recognised by its bytes
+ * needed are named the same way. Here a witness program is recognized by its bytes
  * ([witnessProgram]), and any other script is taken to stand for an address only when the
  * address's own script is the same bytes.
  */
@@ -64,10 +64,12 @@ internal object OutputScripts {
     /**
      * Whether [script] would pass for an address but has none ([addressOf]): vaultovich names an
      * address for it by its shape, or it is a version 0 witness program that is not 20 or 32 bytes
-     * long. The first is a standard template written with a longer push than needed, which anyone
-     * can spend; the second is unspendable (BIP-141). Bitcoin Core relays neither, and no honest
-     * wallet pays either. A witness program of version 1 to 16 is never one, whatever its length.
-     * The answer is the same on every network.
+     * long. The first is a standard template written with a longer push than needed, and so not
+     * that template: a witness program written that way is no witness program, and anyone can spend
+     * it; a P2SH one is a bare hash lock, spendable by anyone who knows the redeem script; a P2PKH
+     * one still needs the key, but its owner's wallet never sees it. The second is unspendable
+     * (BIP-141). Bitcoin Core relays neither, and no honest wallet pays either. A witness program
+     * of version 1 to 16 is never one, whatever its length. The answer is the same on every network.
      */
     fun isLookalike(script: ByteVector): Boolean {
         val chainHash = Block.LivenetGenesisBlock.hash
