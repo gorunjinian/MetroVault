@@ -9,6 +9,7 @@ import com.gorunjinian.bcur.registry.CryptoCoinInfo
 import com.gorunjinian.bcur.registry.CryptoECKey
 import com.gorunjinian.bcur.registry.CryptoHDKey
 import com.gorunjinian.bcur.registry.CryptoOutput
+import com.gorunjinian.bcur.registry.MultiKey
 import com.gorunjinian.bcur.registry.URAccountDescriptor
 import com.gorunjinian.bcur.registry.URHDKey
 import com.gorunjinian.bcur.registry.UROutputDescriptor
@@ -118,10 +119,12 @@ object ScanPayloadClassifier {
                 "psbt" -> classifyPsbtBytes(ur.toBytes(), OutputFormat.UR_MODERN)
                 "bytes" -> classifyBytes(ur.toBytes(), OutputFormat.UR_MODERN)
                 "crypto-output" -> {
-                    val output = CryptoOutput.fromCbor(cbor(ur))
+                    val item = cbor(ur)
+                    val output = CryptoOutput.fromCbor(item)
                     val keys = listOfNotNull(output.hdKey, output.ecKey) +
                         output.multiKey?.let { it.hdKeys + it.ecKeys }.orEmpty()
                     privateKeyRecord(keys)?.let { return it }
+                    incompleteMultisigKeys(item, output)?.let { return it }
                     val descriptor = URDescriptors.fromCryptoOutput(output)
                         ?: return unsupported("This output descriptor has no usable keys.")
                     classifyDescriptor(descriptor, walletName = null)
@@ -162,6 +165,38 @@ object ScanPayloadClassifier {
         FileType.Json, FileType.UnicodeText -> decodeUtf8(data)?.let { classifyText(it, null, OutputFormat.BBQR) }
             ?: unsupported("The text in this BBQr isn't valid UTF-8.")
         FileType.Cbor -> unsupported("BBQr CBOR payloads aren't supported.")
+    }
+
+    /**
+     * A `crypto-output` multisig that the library would read short, or null. bcur-kotlin keeps
+     * only key items tagged as an HD key (303) or an EC key (306), in two separate lists, and
+     * doesn't compare the threshold with the number of keys; the descriptor is built from the HD
+     * keys. A key under any other tag, untagged, or an EC key would leave the wallet without
+     * saying so. So the raw key list of [item] is read too: every item an HD key, all of them
+     * read, and the threshold between 1 and their number. A key that is read but can't be written
+     * as a key expression (no origin, not a 33-byte point) is refused by the multisig import.
+     */
+    private fun incompleteMultisigKeys(item: CborItem, output: CryptoOutput): ScannedPayload.Invalid? {
+        val multiKey = output.multiKey ?: return null
+        val keys = ((item as? CborItem.Map)?.get(MultiKey.KEYS_KEY) as? CborItem.Array)?.items.orEmpty()
+        val allRead = keys.isNotEmpty() &&
+            keys.all { it.tags == listOf(HD_KEY_TAG) } &&
+            multiKey.hdKeys.size == keys.size &&
+            multiKey.ecKeys.isEmpty()
+        if (!allRead) {
+            AppLog.w(TAG) { "crypto-output multisig: ${keys.size} key item(s), ${multiKey.hdKeys.size} read as HD keys" }
+            return unsupported(
+                "This multisig QR code lists keys MetroVault can't read in full, so a cosigner could " +
+                    "drop out of the wallet. Export the setup again as a descriptor or a BSMS record."
+            )
+        }
+        if (multiKey.threshold !in 1..keys.size) {
+            return unsupported(
+                "This multisig QR code's threshold, ${multiKey.threshold}, isn't between 1 and its " +
+                    "number of keys, ${keys.size}."
+            )
+        }
+        return null
     }
 
     /** `ur:bytes` is generic: sniff for a PSBT, then a transaction, then text. */
@@ -620,6 +655,9 @@ object ScanPayloadClassifier {
 
     /** A secp256k1 private key's length in bytes. */
     private const val PRIVATE_KEY_SIZE = 32
+
+    /** The CBOR tag of an HD key (BCR-2020-007 crypto-hdkey) inside a crypto-output. */
+    private const val HD_KEY_TAG = 303UL
     private const val BIP21_SCHEME = "bitcoin:"
 
     /**
