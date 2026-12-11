@@ -33,7 +33,9 @@ class WalletCreationManager(
     private val passphraseManager: PassphraseManager,
     private val sessionKeyManager: SessionKeyManager,
     private val walletRepository: WalletRepository,
-    private val walletList: WalletListStore
+    private val walletList: WalletListStore,
+    /** The vault's saved keys; replaced in tests, where keys can't be stored. */
+    private val savedKeys: (isDecoy: Boolean) -> List<WalletKeys> = secureStorage::loadAllWalletKeys
 ) {
     companion object {
         private const val TAG = "WalletCreationManager"
@@ -122,8 +124,14 @@ class WalletCreationManager(
                 return@withContext WalletCreationResult.Error(WalletCreationError.STORAGE_FAILED)
             }
 
-            // Refresh multisig key bindings in case this new key matches a cosigner
-            val updatedMultisigs = secureStorage.refreshMultisigKeyBindings(isDecoyMode)
+            // Refresh multisig key bindings in case this new key is a cosigner. A cosigner takes a
+            // key only once the key's seed gives the xpub its setup lists; this key's full seed is
+            // at hand here, even when only its base seed is stored
+            val newKeySeed by lazy { fullSeedHex(mnemonic, passphrase) }
+            val updatedMultisigs = secureStorage.refreshMultisigKeyBindings(isDecoyMode, savedKeys(isDecoyMode)) { key, cosigner ->
+                val seed = if (key.keyId == keyId) newKeySeed else passphraseManager.getSessionKeySeed(key.keyId)
+                LocalCosigners.proves(key, cosigner, seed)
+            }
             if (updatedMultisigs > 0) {
                 // Reload wallet list to reflect updated multisig bindings
                 walletRepository.loadWalletList()
@@ -137,12 +145,21 @@ class WalletCreationManager(
     }
 
     /**
+     * Which of [config]'s cosigners are keys saved in this vault, proven from their seeds
+     * ([LocalCosigners.check]). A key whose wallets ask for the passphrase is checked with the
+     * passphrase entered for it this session, and is [LocalCosignerCheck.NeedsPassphrase] until then.
+     */
+    fun checkLocalCosigners(config: MultisigConfig, isDecoyMode: Boolean): LocalCosignerCheck =
+        LocalCosigners.check(config, savedKeys(isDecoyMode), passphraseManager::getSessionKeySeed)
+
+    /**
      * Creates a multisig wallet from a parsed configuration.
      *
-     * Multisig wallets reference existing WalletKeys via fingerprint matching. At least one
-     * cosigner must be able to sign: a saved key matches its fingerprint, or it is external
+     * Multisig wallets reference existing WalletKeys. At least one cosigner must be able to sign:
+     * a saved key proves to be it ([checkLocalCosigners]), or it is external
      * ([com.gorunjinian.metrovault.data.model.CosignerInfo.isExternal], proven by a scanned seed
-     * before this is called).
+     * before this is called). Refused when a saved key's fingerprint is listed with a key that
+     * key doesn't give, or with a key not checked yet for want of its passphrase.
      *
      * @param name Display name for the wallet
      * @param config Parsed multisig configuration from descriptor, external cosigners marked
@@ -159,17 +176,20 @@ class WalletCreationManager(
                 return@withContext null
             }
 
-            // Match cosigner fingerprints to local WalletKeys
-            val keyIds = mutableListOf<String>()
-            val updatedCosigners = config.cosigners.map { cosigner ->
-                val localKey = secureStorage.findKeyByFingerprint(cosigner.fingerprint, isDecoyMode)
-                if (localKey != null) {
-                    keyIds.add(localKey.keyId)
-                    cosigner.copy(isLocal = true, keyId = localKey.keyId)
-                } else {
-                    cosigner.copy(isLocal = false, keyId = null)
+            // Bind each cosigner to the saved key that proves to be it, whatever the caller marked
+            val checked = when (val check = checkLocalCosigners(config, isDecoyMode)) {
+                is LocalCosignerCheck.Proven -> check.config
+                is LocalCosignerCheck.WrongKey -> {
+                    AppLog.e(TAG) { "Cannot create multisig wallet: a saved key's fingerprint is listed with another key" }
+                    return@withContext null
+                }
+                is LocalCosignerCheck.NeedsPassphrase -> {
+                    AppLog.e(TAG) { "Cannot create multisig wallet: a saved key needs its passphrase to be checked" }
+                    return@withContext null
                 }
             }
+            val updatedCosigners = checked.cosigners
+            val keyIds = updatedCosigners.mapNotNull { it.keyId }
 
             // A signing device needs something to sign with: a saved key, or a cosigner seed the
             // user scans each time
@@ -185,9 +205,7 @@ class WalletCreationManager(
             // Create updated config with keyId references, normalizing all fingerprints
             val updatedConfig = config.copy(
                 cosigners = updatedCosigners.map { it.copy(fingerprint = it.fingerprint.lowercase()) },
-                localKeyFingerprints = keyIds.mapNotNull { keyId ->
-                    secureStorage.loadWalletKey(keyId, isDecoyMode)?.fingerprint?.lowercase()
-                }
+                localKeyFingerprints = checked.localKeyFingerprints
             )
 
             val metadata = WalletMetadata(
@@ -292,6 +310,16 @@ class WalletCreationManager(
         val seedBytes = MnemonicCode.toSeed(mnemonic, passphrase)
         try {
             return secureStorage.saveWalletKey(key.copy(bip39Seed = seedBytes.toHexString()), isDecoyMode)
+        } finally {
+            seedBytes.fill(0)
+        }
+    }
+
+    /** The hex BIP39 seed of [mnemonic] + [passphrase]; the seed bytes are wiped before returning. */
+    private fun fullSeedHex(mnemonic: List<String>, passphrase: String): String {
+        val seedBytes = MnemonicCode.toSeed(mnemonic, passphrase)
+        try {
+            return seedBytes.toHexString()
         } finally {
             seedBytes.fill(0)
         }

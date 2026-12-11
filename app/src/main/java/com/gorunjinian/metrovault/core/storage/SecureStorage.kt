@@ -17,6 +17,7 @@ import com.gorunjinian.metrovault.core.crypto.KeyDerivation
 import com.gorunjinian.metrovault.core.crypto.LoginAttemptManager
 import com.gorunjinian.metrovault.core.crypto.SessionKeyManager
 import com.gorunjinian.metrovault.core.logging.AppLog
+import com.gorunjinian.metrovault.data.model.CosignerInfo
 import com.gorunjinian.metrovault.data.model.WalletKeys
 import com.gorunjinian.metrovault.data.model.WalletMetadata
 import com.gorunjinian.metrovault.data.model.WalletSecrets
@@ -935,16 +936,6 @@ class SecureStorage(private val context: Context) {
     }
 
     /**
-     * Finds a key by fingerprint.
-     * Used for matching cosigners during multisig import.
-     */
-    fun findKeyByFingerprint(fingerprint: String, isDecoy: Boolean): WalletKeys? {
-        return loadAllWalletKeys(isDecoy).find {
-            it.fingerprint.equals(fingerprint, ignoreCase = true)
-        }
-    }
-
-    /**
      * Gets all wallet IDs that reference a given key ID.
      */
     fun getWalletsReferencingKey(keyId: String, isDecoy: Boolean): List<String> {
@@ -1025,16 +1016,22 @@ class SecureStorage(private val context: Context) {
      * discover any newly available signing keys.
      *
      * For each multisig wallet:
-     * 1. Scans all local keys for fingerprint matches with cosigners
+     * 1. Scans all local keys for fingerprint matches with cosigners: a cosigner keeps the key it
+     *    is bound to, and takes another only if [proves] says the key is that cosigner
      * 2. Updates keyIds list with matching key IDs
      * 3. Updates cosigner.isLocal and cosigner.keyId flags
      * 4. Persists changes only if bindings actually changed
      *
      * @param isDecoy Whether to refresh in decoy mode
+     * @param allKeys The vault's saved keys
+     * @param proves Whether a key with a cosigner's fingerprint gives the xpub the setup lists for it
      * @return Number of multisig wallets that were updated
      */
-    fun refreshMultisigKeyBindings(isDecoy: Boolean): Int {
-        val allKeys = loadAllWalletKeys(isDecoy)
+    fun refreshMultisigKeyBindings(
+        isDecoy: Boolean,
+        allKeys: List<WalletKeys>,
+        proves: (WalletKeys, CosignerInfo) -> Boolean
+    ): Int {
         val allMetadata = loadAllWalletMetadata(isDecoy)
         var updatedCount = 0
 
@@ -1046,9 +1043,11 @@ class SecureStorage(private val context: Context) {
 
             // Map each cosigner to check for local key matches
             val updatedCosigners = config.cosigners.map { cosigner ->
-                val matchingKey = allKeys.find {
+                val sameFingerprint = allKeys.filter {
                     it.fingerprint.equals(cosigner.fingerprint, ignoreCase = true)
                 }
+                val matchingKey = sameFingerprint.find { it.keyId == cosigner.keyId }
+                    ?: sameFingerprint.find { proves(it, cosigner) }
                 if (matchingKey != null) {
                     newKeyIds.add(matchingKey.keyId)
                     cosigner.copy(isLocal = true, keyId = matchingKey.keyId)

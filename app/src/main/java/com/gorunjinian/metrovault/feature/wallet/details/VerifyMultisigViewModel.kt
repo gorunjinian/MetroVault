@@ -8,6 +8,7 @@ import com.gorunjinian.metrovault.core.logging.AppLog
 import com.gorunjinian.metrovault.data.model.MultisigConfig
 import com.gorunjinian.metrovault.data.model.Result
 import com.gorunjinian.metrovault.domain.Wallet
+import com.gorunjinian.metrovault.domain.manager.LocalCosignerCheck
 import com.gorunjinian.metrovault.domain.service.multisig.BSMS
 import com.gorunjinian.metrovault.domain.service.multisig.MultisigAddressService
 import kotlinx.coroutines.Dispatchers
@@ -63,6 +64,23 @@ class VerifyMultisigViewModel(application: Application) : AndroidViewModel(appli
             val config = metadata?.multisigConfig
             if (metadata == null || config == null) {
                 _uiState.update { it.copy(stage = Stage.ERROR, errorMessage = "Multisig wallet not found.") }
+                return@launch
+            }
+            // A wallet imported before saved keys were checked may list one of them with another
+            // key; then its addresses don't need this phone's key. It is shown, and can be
+            // registered, only once every saved key it lists is proven
+            val refusal = when (val check = runCatching { wallet.checkLocalCosigners(config) }.getOrNull()) {
+                is LocalCosignerCheck.Proven -> null
+                is LocalCosignerCheck.WrongKey -> "${check.message} Until then, don't receive to this wallet."
+                is LocalCosignerCheck.NeedsPassphrase ->
+                    "This phone can't check key ${check.key.fingerprint.uppercase()} against this setup without " +
+                        "the key's passphrase. Open this wallet from the wallet list and enter the passphrase " +
+                        "when it asks, then try again. If it doesn't ask, this wallet doesn't use that key: " +
+                        "import the setup again, which asks for the passphrase and checks the key."
+                null -> "This phone couldn't check this setup against its saved keys. Go back and try again."
+            }
+            if (refusal != null) {
+                _uiState.update { it.copy(stage = Stage.ERROR, errorMessage = refusal) }
                 return@launch
             }
             val alreadyRegistered = wallet.isMultisigRegistered(metadata)
