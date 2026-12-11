@@ -51,14 +51,15 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
     private var isProcessingAutoOpen = false
 
     /**
-     * The session ended under a screen that needs one. AppNavigation has already
-     * taken that screen out of the composition, at once, in whatever lifecycle
-     * state the app is in, and asks this where to go: Unlock, or setup when no
-     * main password exists any more (a duress session has just ended, and the app
-     * is a fresh install now).
+     * Where the app goes while no session is open: Unlock, or setup when no main
+     * password exists any more (a duress session has just ended, and the app is a
+     * fresh install now). AppNavigation asks whenever a session ends, a lock from
+     * inside the app included, and whenever its session gate closes, in whatever
+     * lifecycle state the app is in; any screen that needs a session has already
+     * left the composition by then.
      */
     suspend fun routeAfterSessionEnd(): String {
-        AppLog.d(TAG) { "Session ended under a non-auth screen - navigating to auth screen" }
+        AppLog.d(TAG) { "No session - choosing between unlock and setup" }
         // Wipe stateless wallet on session lock
         wallet.wipeStatelessWallet()
         val provisioned = withContext(Dispatchers.IO) {

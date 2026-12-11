@@ -13,9 +13,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
+import androidx.navigation.createGraph
 import androidx.navigation.NavOptionsBuilder
 import androidx.navigation.NavType
 import kotlinx.coroutines.Dispatchers
@@ -219,7 +223,7 @@ fun AppNavigation(
     }
 
     // Post-unlock decisions live in AppSessionViewModel; this collector turns its
-    // events into NavController calls (the session gate below makes the other moves)
+    // events into NavController calls (the moves after a session ends are made below)
     LaunchedEffect(Unit) {
         sessionViewModel.navigationEvents.collect { event ->
             when (event) {
@@ -244,68 +248,10 @@ fun AppNavigation(
         }
     }
 
-    // Track destination changes - feeds the session gate below (and debug logging)
-    val currentBackStackEntry by navController.currentBackStackEntryAsState()
-    LaunchedEffect(currentBackStackEntry) {
-        AppLog.d("AppNavigation") { "DESTINATION CHANGED: ${currentBackStackEntry?.destination?.route}" }
-    }
-
-    // Session gate. Every pause ends the session (MainActivity.onPause), but a screen keeps
-    // what it has composed: the seed words, the SeedQR, the root key, a key revealed in a
-    // dialog. Without a session only the screens that open one stay composed; any other
-    // screen leaves the composition at the next recomposition. On an emulator (Android 16)
-    // that came before the window was drawn again in every trial, after power, Home and app
-    // switches alike, so the old screen was not shown after the lock. The move to Unlock (or
-    // setup) is made here, once the NavHost has left the composition, so the NavHost comes
-    // back on that screen with no transition and never animates away from the old one. A
-    // recreated composition (after a rotation, say) closes the gate again and makes the move
-    // itself.
-    val sessionActive by sessionViewModel.isSessionActive.collectAsState()
-    if (!showsNavHost(sessionActive, currentBackStackEntry?.destination?.route)) {
-        Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
-        LaunchedEffect(Unit) {
-            val route = sessionViewModel.routeAfterSessionEnd()
-            // Setup follows a wipe; this instance feeds the theme and every
-            // settings screen, so its cached values go too
-            if (route == Screen.SetupPassword.route) userPreferencesRepository.reload()
-            // An in-app lock ends the session and opens Unlock itself. A second
-            // Unlock entry would drop that entry's manual-lock mark and
-            // auto-open the fingerprint prompt.
-            if (navController.currentDestination?.route != route) {
-                navController.navigate(route) {
-                    popUpTo(0) { inclusive = true }
-                }
-            }
-        }
-        return
-    }
-
-    NavHost(
-        navController = navController,
-        startDestination = startDestination,
-        // Forward navigation: simplified for better performance
-        enterTransition = {
-            fadeIn(animationSpec = tween(ANIMATION_DURATION, easing = FastOutSlowInEasing)) +
-            slideInHorizontally(
-                initialOffsetX = { (it * INITIAL_OFFSET_X).toInt() },
-                animationSpec = tween(ANIMATION_DURATION, easing = FastOutSlowInEasing)
-            )
-        },
-        // Forward navigation: simplified exit
-        exitTransition = {
-            fadeOut(animationSpec = tween(ANIMATION_DURATION, easing = FastOutSlowInEasing)) +
-            slideOutHorizontally(
-                targetOffsetX = { -(it * INITIAL_OFFSET_X).toInt() },
-                animationSpec = tween(ANIMATION_DURATION, easing = FastOutSlowInEasing)
-            )
-        },
-        // Back navigation (app bar back arrow, navigateUp, popBackStack)
-        popEnterTransition = backEnter,
-        popExitTransition = backExit,
-        // Back navigation (predictive back gesture) - same animation, driven by gesture progress
-        predictivePopEnterTransition = { backEnter.invoke(this) },
-        predictivePopExitTransition = { backExit.invoke(this) }
-    ) {
+    // Every destination of the app. The graph built from these is set on the controller below,
+    // ahead of the NavHost, so that the session gate knows the screen on display from the first
+    // composition on.
+    val destinations: NavGraphBuilder.() -> Unit = {
         composable(Screen.SetupPassword.route) {
             SetupPasswordScreen(
                 onPasswordSet = {
@@ -857,6 +803,94 @@ fun AppNavigation(
             )
         }
     }
+
+    // The controller set up as NavHost sets it up, but before the session gate reads it. After the
+    // activity is recreated (a rotation, say), setting the graph is what restores the saved back
+    // stack: done here, the gate sees the restored screen in this very composition and keeps it
+    // out, where it would otherwise learn of it a frame late, after the NavHost had composed it.
+    // NavHost repeats these calls with the same arguments, which changes nothing.
+    val graph = remember(navController, startDestination) {
+        navController.createGraph(startDestination = startDestination, builder = destinations)
+    }
+    navController.setViewModelStore(checkNotNull(LocalViewModelStoreOwner.current).viewModelStore)
+    navController.graph = graph
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        navController.setLifecycleOwner(lifecycleOwner)
+        onDispose {}
+    }
+
+    // Recomposes this on every change of destination. The state trails the controller by a frame
+    // and starts out null, so the destination itself is taken from the controller.
+    val currentBackStackEntry by navController.currentBackStackEntryAsState()
+    LaunchedEffect(currentBackStackEntry) {
+        AppLog.d("AppNavigation") { "DESTINATION CHANGED: ${currentBackStackEntry?.destination?.route}" }
+    }
+    val route = currentBackStackEntry.let { tracked ->
+        (navController.currentBackStackEntry ?: tracked)?.destination?.route
+    }
+
+    // Session gate. Every pause ends the session (MainActivity.onPause), but a screen keeps
+    // what it has composed: the seed words, the SeedQR, the root key, a key revealed in a
+    // dialog. Without a session only the screens that open one stay composed; any other
+    // screen leaves the composition at the next recomposition. On an emulator (Android 16)
+    // that came before the window was drawn again in every trial, after power, Home and app
+    // switches alike, so the old screen was not shown after the lock.
+    val sessionActive by sessionViewModel.isSessionActive.collectAsState()
+    val showNavHost = showsNavHost(sessionActive, route)
+
+    // The move to Unlock, or to setup when no main password is left (a duress session has just
+    // ended). It runs whenever the session ends, and whenever the gate closes or opens while
+    // there is none; a run that finds the app on the right screen already (at startup, or just
+    // after its own move) moves nothing. After the gate has closed it runs once the NavHost has
+    // left the composition, so the NavHost comes back on that screen with no transition and
+    // never animates away from the old one. A lock from inside the app opens Unlock itself and
+    // leaves the gate open, which is why the end of the session is a trigger too: when that lock
+    // ends a duress session, the app still has to land on setup, with the session's residue wiped.
+    LaunchedEffect(sessionActive, showNavHost) {
+        if (sessionActive) return@LaunchedEffect
+        val target = sessionViewModel.routeAfterSessionEnd()
+        // Setup follows a wipe; this instance feeds the theme and every
+        // settings screen, so its cached values go too
+        if (target == Screen.SetupPassword.route) userPreferencesRepository.reload()
+        moveAfterSessionEnd(target, navController.currentDestination?.route)?.let { move ->
+            navController.navigate(move) {
+                popUpTo(0) { inclusive = true }
+            }
+        }
+    }
+
+    if (!showNavHost) {
+        Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+        return
+    }
+
+    NavHost(
+        navController = navController,
+        graph = graph,
+        // Forward navigation: simplified for better performance
+        enterTransition = {
+            fadeIn(animationSpec = tween(ANIMATION_DURATION, easing = FastOutSlowInEasing)) +
+            slideInHorizontally(
+                initialOffsetX = { (it * INITIAL_OFFSET_X).toInt() },
+                animationSpec = tween(ANIMATION_DURATION, easing = FastOutSlowInEasing)
+            )
+        },
+        // Forward navigation: simplified exit
+        exitTransition = {
+            fadeOut(animationSpec = tween(ANIMATION_DURATION, easing = FastOutSlowInEasing)) +
+            slideOutHorizontally(
+                targetOffsetX = { -(it * INITIAL_OFFSET_X).toInt() },
+                animationSpec = tween(ANIMATION_DURATION, easing = FastOutSlowInEasing)
+            )
+        },
+        // Back navigation (app bar back arrow, navigateUp, popBackStack)
+        popEnterTransition = backEnter,
+        popExitTransition = backExit,
+        // Back navigation (predictive back gesture) - same animation, driven by gesture progress
+        predictivePopEnterTransition = { backEnter.invoke(this) },
+        predictivePopExitTransition = { backExit.invoke(this) }
+    )
 }
 
 /** Set on the Unlock entry by [navigateToUnlockAfterManualLock]. */
