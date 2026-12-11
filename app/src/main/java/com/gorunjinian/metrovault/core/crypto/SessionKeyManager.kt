@@ -44,24 +44,45 @@ class SessionKeyManager private constructor() {
     // Cached derived key for wallet data encryption
     private var walletEncryptionKey: ByteArray? = null
 
+    // Increased by every clearSession(), so a session start can tell whether
+    // the app was locked while its key was being derived
+    private var generation = 0L
+
     // Session state - observable for UI to react to session changes
     private val _isSessionActive = MutableStateFlow(false)
     val isSessionActive: StateFlow<Boolean> = _isSessionActive.asStateFlow()
 
     /**
+     * The number of times the session has been cleared. Read it before
+     * deriving the key of a new session and pass it to
+     * [initializeSessionWithMasterKey].
+     */
+    fun currentGeneration(): Long = synchronized(lock) { generation }
+
+    /**
      * Initializes the session from an already-derived PBKDF2 master key.
      * Any previous session keys are wiped first. The caller retains ownership
      * of [newMasterKey] and must wipe its own copy.
+     *
+     * Refused when the session has been cleared since [generation] was read
+     * with [currentGeneration]: the app was locked (or wiped) while the key
+     * was being derived, and the session must not start behind the lock.
+     * Nothing is kept and false is returned.
      */
-    fun initializeSessionWithMasterKey(newMasterKey: ByteArray) {
+    fun initializeSessionWithMasterKey(newMasterKey: ByteArray, generation: Long): Boolean {
         synchronized(lock) {
+            if (generation != this.generation) {
+                AppLog.d(TAG) { "Session cleared while its key was derived - not starting it" }
+                return false
+            }
             masterKey?.fill(0)
             walletEncryptionKey?.fill(0)
             masterKey = newMasterKey.copyOf()
             walletEncryptionKey = KeyDerivation.deriveWalletEncryptionKey(newMasterKey)
+            _isSessionActive.value = true
         }
-        _isSessionActive.value = true
         AppLog.d(TAG) { "Session initialized" }
+        return true
     }
 
     /**
@@ -76,13 +97,23 @@ class SessionKeyManager private constructor() {
     }
 
     /**
-     * Constant-time check whether [candidate] equals the active session's
-     * wallet encryption key. Used by password change to decide whether the
-     * changed vault is the one the current session belongs to.
+     * Moves the session to the key of a changed password, but only if the
+     * session is the one under [oldEncryptionKey] (constant-time comparison):
+     * compared and replaced under one lock. A session on another vault, or
+     * none, is left as it is and false is returned. The caller retains
+     * ownership of both arrays and must wipe them.
      */
-    fun isCurrentEncryptionKey(candidate: ByteArray): Boolean = synchronized(lock) {
-        val key = walletEncryptionKey ?: return false
-        MessageDigest.isEqual(key, candidate)
+    fun rollSession(oldEncryptionKey: ByteArray, newMasterKey: ByteArray): Boolean {
+        synchronized(lock) {
+            val key = walletEncryptionKey
+            if (key == null || !MessageDigest.isEqual(key, oldEncryptionKey)) return false
+            masterKey?.fill(0)
+            key.fill(0)
+            masterKey = newMasterKey.copyOf()
+            walletEncryptionKey = KeyDerivation.deriveWalletEncryptionKey(newMasterKey)
+        }
+        AppLog.d(TAG) { "Session moved to the new password's key" }
+        return true
     }
 
     /**
@@ -121,8 +152,9 @@ class SessionKeyManager private constructor() {
      */
     fun clearSession() {
         AppLog.d(TAG) { "Clearing session - wiping all keys" }
-        _isSessionActive.value = false
         synchronized(lock) {
+            generation++
+            _isSessionActive.value = false
             masterKey?.fill(0)
             masterKey = null
             walletEncryptionKey?.fill(0)

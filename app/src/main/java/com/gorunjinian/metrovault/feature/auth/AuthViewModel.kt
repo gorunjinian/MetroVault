@@ -7,6 +7,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.gorunjinian.metrovault.core.crypto.BiometricPasswordManager
+import com.gorunjinian.metrovault.core.crypto.SessionKeyManager
 import com.gorunjinian.metrovault.core.logging.AppLog
 import com.gorunjinian.metrovault.core.storage.SecureStorage
 import com.gorunjinian.metrovault.core.ui.components.wipe
@@ -135,6 +136,9 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun unlock(password: String, fromBiometric: Boolean) {
+        // Read when the user acts, on the main thread: if the app is locked
+        // from here on, the unlock starts no session
+        val generation = SessionKeyManager.getInstance().currentGeneration()
         viewModelScope.launch {
             _unlockState.update { it.copy(isAuthenticating = true) }
 
@@ -145,7 +149,8 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 secureStorage.verifyPassword(
                     password,
                     recordFailure = !fromBiometric,
-                    allowDuress = !fromBiometric
+                    allowDuress = !fromBiometric,
+                    generation = generation
                 )
             }
 
@@ -178,6 +183,11 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(isAuthenticating = false, errorMessage = "Failed to load wallets")
                     }
                 }
+            } else if (result.interrupted) {
+                // The app was locked before the session could start: nothing
+                // was opened and nothing failed. Unlock is shown again.
+                unlockPasswordField.wipe()
+                _unlockState.update { it.copy(isAuthenticating = false, errorMessage = "") }
             } else if (fromBiometric && !result.lockedOut) {
                 // The biometric-stored password no longer matches any vault -
                 // it is stale (e.g. the password was changed without updating
@@ -322,6 +332,9 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 _setupState.update { it.copy(errorMessage = "Passwords do not match") }
             }
             else -> {
+                // Before the first derivation (setMainPassword's): a lock
+                // during either one starts no session
+                val generation = SessionKeyManager.getInstance().currentGeneration()
                 viewModelScope.launch {
                     _setupState.update { it.copy(isProcessing = true) }
 
@@ -331,7 +344,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
 
                     if (success) {
                         withContext(Dispatchers.IO) {
-                            secureStorage.verifyPassword(password)
+                            secureStorage.verifyPassword(password, generation = generation)
                         }
                         wallet.setSession(isDecoy = false)
 

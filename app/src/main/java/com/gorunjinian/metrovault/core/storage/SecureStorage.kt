@@ -93,13 +93,17 @@ data class PasswordHash(
  *   [success] is false and no session was opened; the caller runs
  *   [SecureStorage.enterDuressSession], which wipes all data and opens the
  *   fake session that stands in for a normal unlock.
+ * @property interrupted true when the password was right but the app was
+ *   locked while it was being checked, so no session was opened. Not a
+ *   failed attempt: the user unlocks again when they come back.
  */
 data class PasswordVerification(
     val success: Boolean,
     val isDecoy: Boolean = false,
     val errorMessage: String? = null,
     val lockedOut: Boolean = false,
-    val isDuress: Boolean = false
+    val isDuress: Boolean = false,
+    val interrupted: Boolean = false
 )
 
 /**
@@ -381,11 +385,15 @@ class SecureStorage(private val context: Context) {
      *   biometric-stored password) so they don't count toward lockout/wipe
      * @param allowDuress false for machine-originated attempts: only a human
      *   typing the duress password may wipe the device
+     * @param generation [SessionKeyManager.currentGeneration] read when the
+     *   user acted, before any derivation; if the app is locked after that,
+     *   no session is started (see [PasswordVerification.interrupted])
      */
     fun verifyPassword(
         password: String,
         recordFailure: Boolean = true,
-        allowDuress: Boolean = true
+        allowDuress: Boolean = true,
+        generation: Long = sessionKeyManager.currentGeneration()
     ): PasswordVerification {
         val lockedOut = loginAttemptManager.isLockedOut()
         val mainRecord = readPasswordRecord(mainPrefs, KEY_PASSWORD_HASH)
@@ -419,8 +427,10 @@ class SecureStorage(private val context: Context) {
                 if (record == null || masterKey == null) continue
                 val prefs = if (isDecoy) decoyPrefs else mainPrefs
                 val key = if (isDecoy) KEY_DECOY_PASSWORD_HASH else KEY_PASSWORD_HASH
+                if (!sessionKeyManager.initializeSessionWithMasterKey(masterKey, generation)) {
+                    return PasswordVerification(success = false, interrupted = true)
+                }
                 upgradeLegacyRecord(prefs, key, record, masterKey)
-                sessionKeyManager.initializeSessionWithMasterKey(masterKey)
                 loginAttemptManager.resetAttempts()
                 AppLog.d(TAG) { "Password verified, session initialized" }
                 return PasswordVerification(success = true, isDecoy = isDecoy)
@@ -710,10 +720,9 @@ class SecureStorage(private val context: Context) {
 
             // PHASE 5: Roll the active session only if it belongs to this vault.
             // (Changing the decoy password from a main session must NOT touch
-            // the main session key, and vice versa.)
-            if (sessionKeyManager.isCurrentEncryptionKey(oldEncKey)) {
-                sessionKeyManager.initializeSessionWithMasterKey(newMasterKey)
-            }
+            // the main session key, and vice versa.) Compared and replaced in
+            // one step, so a lock in between cannot reopen the session.
+            sessionKeyManager.rollSession(oldEncKey, newMasterKey)
 
             AppLog.d(TAG) {
                 "Password changed (${reEncrypted.size} blobs re-encrypted" +
@@ -1460,6 +1469,10 @@ class SecureStorage(private val context: Context) {
         val duressRecord = persistentMainPrefs.getString(KEY_DURESS_PASSWORD_HASH, null)
 
         wipeAllData()
+        // Read after the wipe, which clears the session itself. So a lock
+        // while the duress password was checked does not stop the fake
+        // session: it holds nothing of the destroyed vault.
+        val generation = sessionKeyManager.currentGeneration()
 
         DuressSession.start(acceptAnyPassword = duressRecord == null)
         if (duressRecord != null) {
@@ -1469,7 +1482,7 @@ class SecureStorage(private val context: Context) {
         val sessionKey = ByteArray(32)
         SecureRandom().nextBytes(sessionKey)
         try {
-            sessionKeyManager.initializeSessionWithMasterKey(sessionKey)
+            sessionKeyManager.initializeSessionWithMasterKey(sessionKey, generation)
         } finally {
             sessionKey.fill(0)
         }
