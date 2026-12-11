@@ -249,7 +249,9 @@ class LocalCosignerCheckTest {
 
     @Test
     fun theRefusalNeverEchoesTheSetupsOriginText() {
-        // fc6197c's parser takes any text up to ']' as the origin; the refusal names only a path it read
+        // The parser refuses an origin that isn't a path of indexes, but a setup stored before it did
+        // may hold any text up to ']', and Verify & Register checks stored setups. The refusal names
+        // only a path it read
         val honestConfig = parse(honest)
         fun refusal(origin: String) = (check(
             honestConfig.copy(cosigners = honestConfig.cosigners.mapIndexed { i, c -> if (i == 0) c.copy(derivationPath = origin) else c }),

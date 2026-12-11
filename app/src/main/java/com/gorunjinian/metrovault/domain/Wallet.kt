@@ -228,10 +228,11 @@ class   Wallet(context: Context) : WalletPassphrases, MultisigImportWallet {
     /**
      * Which of [config]'s cosigners are keys saved in this vault: a saved key's fingerprint counts
      * only when the key's seed gives the xpub the setup lists beside it, at the path it lists.
-     * Throws when the session has ended.
+     * Throws when the session has ended. Runs on the IO dispatcher, as it reads every saved key
+     * from storage.
      */
     override suspend fun checkLocalCosigners(config: MultisigConfig): LocalCosignerCheck =
-        withContext(Dispatchers.Default) { creationManager.checkLocalCosigners(config, isDecoyMode) }
+        withContext(Dispatchers.IO) { creationManager.checkLocalCosigners(config, isDecoyMode) }
 
     // ==================== Multisig Registration / Verification ====================
 

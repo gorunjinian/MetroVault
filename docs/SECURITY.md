@@ -475,6 +475,40 @@ When session seeds are stored in RAM, they use a specialized `SecureSeedCache` i
 └─────────────────────────────────────────────────────────────────┘
 ```
 
+#### Saved Keys in a Multisig Setup
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│  Saved Keys in a Multisig Setup                                 │
+├─────────────────────────────────────────────────────────────────┤
+│                                                                 │
+│  A cosigner is this phone's key ("Local") only when a saved     │
+│  key's seed derives exactly the xpub the setup lists, at the    │
+│  path it lists. The 4-byte fingerprint only picks which saved   │
+│  key to try, as for an external cosigner below. BIP-129 asks    │
+│  for an exact key match for the same reason: a fingerprint is   │
+│  trivial to spoof.                                              │
+│                                                                 │
+│  Checked:                                                       │
+│    • At import, before the setup is shown                       │
+│    • At wallet creation, which binds only the keys it proves    │
+│    • When a key saved later is bound to an existing multisig    │
+│    • In Verify & Register, on the stored setup                  │
+│                                                                 │
+│  A saved key's fingerprint listed beside another key, or at     │
+│  another path, refuses the whole setup, even when another key   │
+│  could sign: the wallet's addresses would not need this         │
+│  phone's key, though the key would be shown as Local.           │
+│                                                                 │
+│  A key whose wallets ask for the passphrase stores only its     │
+│  base seed, so the import asks for the passphrase. One that     │
+│  gives another fingerprint is not kept. The right one is kept   │
+│  as a session seed, dropped if the import is refused or         │
+│  cancelled, and when Home opens.                                │
+│                                                                 │
+└─────────────────────────────────────────────────────────────────┘
+```
+
 #### Multisig Cosigners Held Off the Device
 
 ```

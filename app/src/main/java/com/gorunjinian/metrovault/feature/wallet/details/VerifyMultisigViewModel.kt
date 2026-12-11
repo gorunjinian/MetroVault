@@ -11,6 +11,7 @@ import com.gorunjinian.metrovault.domain.Wallet
 import com.gorunjinian.metrovault.domain.manager.LocalCosignerCheck
 import com.gorunjinian.metrovault.domain.service.multisig.BSMS
 import com.gorunjinian.metrovault.domain.service.multisig.MultisigAddressService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -69,7 +70,15 @@ class VerifyMultisigViewModel(application: Application) : AndroidViewModel(appli
             // A wallet imported before saved keys were checked may list one of them with another
             // key; then its addresses don't need this phone's key. It is shown, and can be
             // registered, only once every saved key it lists is proven
-            val refusal = when (val check = runCatching { wallet.checkLocalCosigners(config) }.getOrNull()) {
+            val check = try {
+                wallet.checkLocalCosigners(config)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.e(TAG, e) { "Checking the saved keys failed" }
+                null
+            }
+            val refusal = when (check) {
                 is LocalCosignerCheck.Proven -> null
                 is LocalCosignerCheck.WrongKey -> "${check.message} Until then, don't receive to this wallet."
                 is LocalCosignerCheck.NeedsPassphrase ->
