@@ -128,6 +128,27 @@ class StrictMultisigDescriptorTest {
         assertEquals(MultisigSetupFormat.SETUP_FILE, parseOk(file("m/48'/0'/0'/2'", mainnet)).sourceFormat)
         assertRefused("mainnet keys under m/48'/1'", file("m/48'/1'/0'/2'", mainnet), "mainnet key at a testnet path")
         assertRefused("testnet keys under m/48'/0'", file("m/48'/0'/0'/2'", testnet), "testnet key at a mainnet path")
+        // The network check reads the path as text, so 01' and 00' can't stand in for 1' and 0'
+        assertRefused("mainnet keys under m/48'/01'", file("m/48'/01'/0'/2'", mainnet), "Invalid derivation path")
+        assertRefused("testnet keys under m/48'/00'", file("m/48'/00'/0'/2'", testnet), "Invalid derivation path")
+    }
+
+    @Test
+    fun aSetupFileWrittenWithCapitalHStoresADescriptorThatImportsAgain() {
+        // BIP-380 takes ' or h as the hardened mark, not H. The setup file's path is the
+        // stored descriptor's, which is the wallet's "Descriptor" export.
+        val file = listOf(
+            "Name: Vault", "Policy: 2 of 2", "Format: P2WSH", "Derivation: m/48H/0H/0H/2H",
+            "${a.fingerprint}: ${a.xpub}", "${c.fingerprint}: ${c.xpub}"
+        ).joinToString("\n")
+        val imported = parseOk(file).config
+        assertEquals(listOf("48h/0h/0h/2h", "48h/0h/0h/2h"), imported.cosigners.map { it.derivationPath })
+        assertTrue(imported.rawDescriptor, "48h/0h/0h/2h" in imported.rawDescriptor)
+
+        val again = parseOk(imported.rawDescriptor)
+        assertEquals(MultisigSetupFormat.DESCRIPTOR, again.sourceFormat)
+        assertEquals(imported.cosigners, again.config.cosigners)
+        assertEquals(p2wsh(2, listOf(a.child(0, 0), c.child(0, 0))), firstAddress(again.config))
     }
 
     @Test
@@ -137,6 +158,12 @@ class StrictMultisigDescriptorTest {
         assertRefused("a short fingerprint", wsh(2, a.key(), "[${c.fingerprint.take(6)}/48'/0'/0'/2']${c.xpub}/<0;1>/*"))
         // BIP-380 marks a hardened step with ' or h; it lists H among its invalid examples
         assertRefused("H as the hardened mark", wsh(2, "[${a.fingerprint}/48H/0H/0H/2H]${a.xpub}/<0;1>/*", "[${c.fingerprint}/48H/0H/0H/2H]${c.xpub}/<0;1>/*"))
+        // Paths are compared as text (the network check, one wallet's descriptors), so an index
+        // has one spelling: a mainnet key at 01' would pass for coin type 0' there
+        assertRefused("a leading zero in the coin type", wsh(2, a.key(), "[${c.fingerprint}/48'/01'/0'/2']${c.xpub}/<0;1>/*"), "leading zero")
+        assertRefused("a leading zero in the purpose", wsh(2, a.key(), "[${c.fingerprint}/048'/0'/0'/2']${c.xpub}/<0;1>/*"), "leading zero")
+        val testnet = listOf(a, c).map { "[${it.fingerprint}/48'/1'/0'/2']${it.account.encode(DeterministicWallet.tpub)}/<0;1>/*" }
+        assertRefused("a testnet key at 00'", wsh(2, testnet[0], testnet[1].replace("/48'/1'/", "/48'/00'/")), "leading zero")
     }
 
     @Test

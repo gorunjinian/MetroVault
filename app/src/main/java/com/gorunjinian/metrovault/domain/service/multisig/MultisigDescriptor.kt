@@ -42,12 +42,12 @@ internal class MultisigDescriptor private constructor(
         //   KEY        := "[" FINGERPRINT ( "/" INDEX [ "'" | "h" ] )* "]" XPUB BRANCHES
         //   BRANCHES   := "/<0;1>/*" | "/0/*" | "/1/*"      and "/**" in a BSMS template
         //
-        // FINGERPRINT is 8 hex digits and INDEX a decimal below 2^31; "'" and "h" are the hardened
-        // marks BIP-380 allows. Every key of one descriptor names the same branches. No spaces,
-        // and nothing after the script but its checksum, which must match (BIP-380). Every XPUB
-        // is 111 or 112 Base58 characters and must decode as an extended public key (a point on
-        // the curve, BIP-32 test vector 5 refused), none repeated. Whether the keys and their
-        // paths agree on one network is checked for every format, in the parser.
+        // FINGERPRINT is 8 hex digits and INDEX a decimal below 2^31 with no leading zero; "'" and
+        // "h" are the hardened marks BIP-380 allows. Every key of one descriptor names the same
+        // branches. No spaces, and nothing after the script but its checksum, which must match
+        // (BIP-380). Every XPUB is 111 or 112 Base58 characters and must decode as an extended
+        // public key (a point on the curve, BIP-32 test vector 5 refused), none repeated. Whether
+        // the keys and their paths agree on one network is checked for every format, in the parser.
 
         /**
          * Reads [text], one descriptor. A BSMS descriptor template's keys may end in the template
@@ -150,6 +150,12 @@ internal class MultisigDescriptor private constructor(
                 val index = digits.takeIf { it.length in 1..10 }?.toLong()
                 if (index == null || index >= HARDENED) {
                     return Result.Error("Key $number's origin path has a step that isn't an index below 2^31.")
+                }
+                // The network check and the comparison of one wallet's descriptors read a path as
+                // text, so 01' must not pass for 1'. Descriptor writers such as Bitcoin Core don't
+                // write a leading zero.
+                if (digits.length > 1 && digits.first() == '0') {
+                    return Result.Error("Key $number's origin path writes an index with a leading zero ($digits).")
                 }
                 if (path.isNotEmpty()) path.append('/')
                 path.append(digits)

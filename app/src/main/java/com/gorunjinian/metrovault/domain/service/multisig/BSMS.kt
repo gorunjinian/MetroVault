@@ -136,7 +136,7 @@ object BSMS {
             ?: return "This BSMS record has no path restrictions line."
         // Path restrictions say what a descriptor template's keys (ending in /**) expand to.
         // MetroVault derives receive addresses at /0/* and change at /1/* only, so those are the
-        // restrictions it can honour. A template needs restrictions; "No path restrictions" goes
+        // restrictions it can honor. A template needs restrictions; "No path restrictions" goes
         // with a descriptor written out in full, which is then used as it is (BIP-129).
         val isTemplate = record.descriptor.contains("/**")
         if (restrictions.equals(NO_PATH_RESTRICTIONS, ignoreCase = true)) {

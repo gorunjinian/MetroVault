@@ -364,7 +364,7 @@ object ScanPayloadClassifier {
     /**
      * A refusal if any of a UR record's [keys] is a private key: flagged as one, or an EC key of
      * 32 bytes, which is a private key's size (a compressed public key has 33). The descriptor
-     * text would hold an EC key's bytes as hex, which isn't a form [ScannedSecrets] recognises.
+     * text would hold an EC key's bytes as hex, which isn't a form [ScannedSecrets] recognizes.
      */
     private fun privateKeyRecord(keys: List<Any>): ScannedPayload.Invalid? = when {
         keys.any { it is CryptoHDKey && it.isPrivateKey } -> ScannedSecrets.EXTENDED_PRIVATE_KEY

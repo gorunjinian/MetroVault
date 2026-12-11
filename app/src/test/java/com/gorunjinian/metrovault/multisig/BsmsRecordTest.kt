@@ -17,7 +17,7 @@ import org.junit.Test
 
 /**
  * BSMS (BIP-129) descriptor records: the first address is mandatory and must be the wallet's
- * (bech32 in either case, Base58 exactly), and the path restrictions are honoured as BIP-129
+ * (bech32 in either case, Base58 exactly), and the path restrictions are honored as BIP-129
  * defines them, or the record is refused.
  */
 class BsmsRecordTest {
