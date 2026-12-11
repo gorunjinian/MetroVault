@@ -66,7 +66,8 @@ class MultisigKeyBindingTest {
     @Before
     fun open() {
         DuressSession.start(acceptAnyPassword = true)
-        SessionKeyManager.getInstance().initializeSessionWithMasterKey(ByteArray(32) { 0x5A })
+        val sessions = SessionKeyManager.getInstance()
+        sessions.initializeSessionWithMasterKey(ByteArray(32) { 0x5A }, sessions.currentGeneration())
         storage = SecureStorage(RamContext())
         val bitcoinService = BitcoinService()
         val passphraseManager = PassphraseManager(storage, bitcoinService)

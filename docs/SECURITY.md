@@ -553,6 +553,7 @@ When session seeds are stored in RAM, they use a specialized `SecureSeedCache` i
 │  Login ────────► PBKDF2 derives master key (intentionally slow) │
 │              └─► HKDF derives wallet key (<1ms)                 │
 │              └─► Keys stored in RAM only                        │
+│              └─► Locked while PBKDF2 ran: no session starts     │
 │                                                                 │
 │  Operations ───► Use cached keys (instant)                      │
 │                                                                 │
@@ -570,6 +571,22 @@ All session key state is guarded by a lock: a concurrent emergency wipe
 in-flight encryption — an operation either gets a complete copy of the key or
 fails cleanly. The same locking applies to the in-memory seed cache
 (`SecureByteArray`).
+
+An unlock spends a second or more deriving its key, and every pause ends the
+session (Home, power, an incoming call), so the app can be locked before the
+key is ready. That unlock must not then open a session behind the lock.
+`SessionKeyManager` counts how many times the session has been cleared. The
+unlock reads the count when the user taps Unlock, or when the fingerprint
+prompt returns, and the session starts only if the count hasn't changed once
+the key is ready. Otherwise the user comes back to the unlock screen with an
+empty field. No error is shown, no failed attempt is counted, and fingerprint
+unlock stays on. First-run setup works the same way: the password is saved,
+no session starts, and the user unlocks with it. A password change moves the
+session to the new key only if the session is still on the old password's
+key, compared and replaced in one locked step, so a lock in between can't
+reopen it. One case isn't covered: an unlock that only begins after the
+pause, such as a fingerprint success that the system delivers after it. A
+duress unlock is an exception too (see Duress Password below).
 
 ### Password Change
 
@@ -793,6 +810,15 @@ Behavior:
   routes both vault files to an in-memory store for as long as the session
   lasts. The first lock or backgrounding ends the session, and with no main
   password left the app then shows first-time setup, like a fresh install.
+- **Known limitation: a lock during a duress unlock**: the wipe goes ahead
+  whatever happens, so the duress session opens even when the app is locked
+  while the duress password (or fingerprint) is being checked, or while the
+  wipe runs. The session then opens behind the lock, and the app comes back
+  showing the duress wallet. An interrupted main or decoy unlock comes back to
+  the unlock screen instead, so someone who interrupts the unlock and knows
+  this could tell the two apart. Hiding the difference would need duress
+  state that outlives a lock, which every lock is meant to end, and a second
+  lock would show it anyway, so this is accepted.
 - **In-session prompts**: seed export and other password prompts accept the
   duress password. Its verifier (salt plus one-way HKDF output, never the
   password itself) is the only thing carried across the wipe, copied into the
