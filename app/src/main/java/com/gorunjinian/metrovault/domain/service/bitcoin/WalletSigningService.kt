@@ -33,9 +33,8 @@ import com.gorunjinian.vaultovich.utils.Either
  *
  * Signing strategy:
  * 1. For single-sig: Use loaded wallet state directly
- * 2. For multi-sig: Iterate through all local keys and sign with each
- *    - Try loaded wallet states first (faster)
- *    - Fall back to direct derivation from stored seeds
+ * 2. For multi-sig: Iterate through all local keys and sign with each, derived from its own seed at
+ *    the cosigner path the registered setup lists for it
  */
 class WalletSigningService(
     private val secureStorage: SecureStorage,
@@ -303,10 +302,14 @@ class WalletSigningService(
      * The signatures are returned only when every input they sign spends from this wallet
      * ([MultisigChangeValidator.signedForeignInput]).
      *
+     * Each saved key signs as the cosigner the setup lists for it: derived at that cosigner's path,
+     * on that path's network. Never with a single-sig wallet of the same seed that happens to be
+     * loaded: that wallet's account and network are its own, and with a network other than this
+     * wallet's the key would not find this wallet's own inputs.
+     *
      * @param psbtString The PSBT to sign
      * @param metadata The wallet metadata
      * @param isDecoyMode Whether we're in decoy mode
-     * @param walletStates Map of loaded wallet states (for faster signing if available)
      * @param getSessionKeySeed Function to get session seed for a key (for passphrase wallets)
      * @param trustWitnessUtxo The user's explicit override for a multi-input segwit v0 PSBT that
      *   omits its previous transactions; see [com.gorunjinian.metrovault.domain.service.psbt.PsbtSigner]
@@ -317,7 +320,6 @@ class WalletSigningService(
         psbtString: String,
         metadata: WalletMetadata,
         isDecoyMode: Boolean,
-        walletStates: Map<String, WalletState>,
         getSessionKeySeed: (String) -> String?,
         trustWitnessUtxo: Boolean = false,
         cosignerSeed: CosignerSeed? = null,
@@ -404,16 +406,7 @@ class WalletSigningService(
                 continue
             }
 
-            // Try loaded wallet state first
-            val matchingState = findMatchingWalletState(keyId, walletStates, isDecoyMode)
-
-            take(
-                if (matchingState != null) {
-                    signWithLoadedState(signedPsbt, matchingState, trustWitnessUtxo)
-                } else {
-                    signWithDirectDerivation(signedPsbt, key, config, getSessionKeySeed(keyId), trustWitnessUtxo)
-                }
-            )
+            take(signWithDirectDerivation(signedPsbt, key, config, getSessionKeySeed(keyId), trustWitnessUtxo))
         }
 
         if (externalKey != null) {
@@ -473,20 +466,6 @@ class WalletSigningService(
     }
 
     /**
-     * Find a loaded wallet state that uses the given key.
-     */
-    private fun findMatchingWalletState(
-        keyId: String,
-        walletStates: Map<String, WalletState>,
-        isDecoyMode: Boolean
-    ): WalletState? {
-        return walletStates.entries.find { (id, _) ->
-            val meta = secureStorage.loadWalletMetadata(id, isDecoyMode)
-            meta?.keyIds?.contains(keyId) == true && !meta.isMultisig
-        }?.value
-    }
-
-    /**
      * Intermediate per-key sign result used by the multisig aggregation loop.
      * Carries the same fields the inner [com.gorunjinian.metrovault.data.model.SigningResult]
      * does, so the outer multisig `SigningResult.Success` can be built without
@@ -500,24 +479,6 @@ class WalletSigningService(
         val refusals: List<InputSigningRefusal> = emptyList(),
     )
 
-    /**
-     * Sign using an already-loaded wallet state.
-     */
-    private fun signWithLoadedState(
-        psbt: String,
-        state: WalletState,
-        trustWitnessUtxo: Boolean,
-    ): Either<List<InputSigningRefusal>, PerKeySignResult> {
-        val masterKey = state.getMasterPrivateKey() ?: return Either.Left(emptyList())
-        val accountKey = state.getAccountPrivateKey() ?: return Either.Left(emptyList())
-        val scriptType = DerivationPaths.getScriptType(state.derivationPath)
-        val isTestnet = DerivationPaths.isTestnet(state.derivationPath)
-        val accountPath = KeyPath(state.derivationPath)
-
-        return bitcoinService.signPsbt(psbt, masterKey, accountKey, scriptType, isTestnet, accountPath, trustWitnessUtxo)
-            .map { it.toPerKeyResult() }
-    }
-
     private fun com.gorunjinian.metrovault.data.model.SigningResult.toPerKeyResult() = PerKeySignResult(
         signedPsbt = signedPsbt,
         alternativePathsUsed = alternativePathsUsed,
@@ -528,7 +489,8 @@ class WalletSigningService(
 
     /**
      * Sign by deriving keys directly from stored seed.
-     * Uses session seed if available (for passphrase wallets), otherwise stored seed.
+     * Uses session seed if available (for passphrase wallets), otherwise stored seed. Session
+     * seeds are kept per key, so this is the seed a loaded wallet of the same key holds too.
      */
     private fun signWithDirectDerivation(
         psbt: String,

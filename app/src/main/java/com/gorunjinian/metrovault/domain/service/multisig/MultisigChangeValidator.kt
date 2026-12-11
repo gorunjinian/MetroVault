@@ -1,6 +1,7 @@
 package com.gorunjinian.metrovault.domain.service.multisig
 
 import com.gorunjinian.metrovault.core.logging.AppLog
+import com.gorunjinian.metrovault.data.model.DerivationPaths
 import com.gorunjinian.metrovault.data.model.MultisigConfig
 import com.gorunjinian.metrovault.domain.service.psbt.AddressIndexBound
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtUtils
@@ -81,6 +82,14 @@ class MultisigChangeValidator(
          * of the same seed, which this wallet's signing would otherwise sign as well.
          */
         data class ForeignInput(val inputIndex: Int) : Result
+        /**
+         * Input at [inputIndex] would be signed with this phone's key whose cosigner path in the
+         * setup, [keyPath], has the coin type of the other network from the one the wallet is
+         * shown on ([MultisigConfig.isTestnet], true when [walletIsTestnet]). The signer takes a
+         * key's network from that coin type, so the review would show one network and the
+         * signature be made for the other. Neither is picked.
+         */
+        data class NetworkMismatch(val inputIndex: Int, val walletIsTestnet: Boolean, val keyPath: String) : Result
     }
 
     /**
@@ -140,8 +149,38 @@ class MultisigChangeValidator(
             AppLog.e(TAG) { "Input $index names a key this wallet signs with but doesn't spend from it" }
             return Result.ForeignInput(index)
         }
+        networkMismatch(psbt, config)?.let { return it }
         return Result.Valid
     }
+
+    /**
+     * The first input that names a key this phone signs with whose cosigner path is on the other
+     * network from [MultisigConfig.isTestnet], the network the review shows. A path without a coin
+     * type, such as BIP-45's m/45', signs the same on either network and is not compared. Only
+     * inputs that name a key are signed with it here: one that names none is caught by
+     * [signedForeignInput].
+     */
+    private fun networkMismatch(psbt: Psbt, config: MultisigConfig): Result.NetworkMismatch? {
+        val shownTestnet = config.isTestnet()
+        val offNetwork = config.cosigners
+            .filter { (it.isLocal || it.isExternal) && hasCoinType(it.derivationPath) }
+            .filter { DerivationPaths.isTestnet(it.derivationPath.trim()) != shownTestnet }
+            .mapNotNull { cosigner -> cosigner.fingerprint.toLongOrNull(16)?.let { it to cosigner.derivationPath } }
+            .toMap()
+        if (offNetwork.isEmpty()) return null
+        psbt.inputs.forEachIndexed { index, input ->
+            input.derivationPaths.values.firstOrNull { it.masterKeyFingerprint in offNetwork }?.let { claim ->
+                AppLog.e(TAG) { "Input $index would be signed with a key whose path is not on the wallet's network" }
+                val path = offNetwork.getValue(claim.masterKeyFingerprint).trim().removePrefix("m/")
+                return Result.NetworkMismatch(index, shownTestnet, "m/$path")
+            }
+        }
+        return null
+    }
+
+    /** Whether [path]'s second element is a coin type, 0' or 1', which the signer takes its network from. */
+    private fun hasCoinType(path: String): Boolean =
+        path.trim().removePrefix("m/").split("/").getOrNull(1) in COIN_TYPES
 
     /**
      * The first input that [signed] holds a signature on that [unsigned] did not, and that does not
@@ -203,5 +242,6 @@ class MultisigChangeValidator(
 
     companion object {
         private const val TAG = "MultisigChangeValidator"
+        private val COIN_TYPES = setOf("0'", "0h", "0H", "1'", "1h", "1H")
     }
 }

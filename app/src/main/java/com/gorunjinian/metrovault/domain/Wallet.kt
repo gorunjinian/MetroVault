@@ -671,7 +671,6 @@ class   Wallet(context: Context) : WalletPassphrases {
                 psbtString,
                 activeMetadata,
                 isDecoyMode,
-                walletStates.toMap(),
                 getSessionKeySeed = { keyId -> passphraseManager.getSessionKeySeed(keyId) },
                 trustWitnessUtxo = trustWitnessUtxo,
                 cosignerSeed = cosignerSeed,
@@ -707,7 +706,8 @@ class   Wallet(context: Context) : WalletPassphrases {
      * change while pointing elsewhere, none may pay it at an address index no wallet tracks, and
      * none may pay a silent-payment address, which the app verifies only for single-sig wallets. No
      * input may spend a received silent payment, and none that names a key the wallet signs with
-     * may spend from outside it, such as from another wallet of the same seed.
+     * may spend from outside it, such as from another wallet of the same seed, or be signed with a
+     * key whose path is on another network than the one the wallet is shown on.
      * Null when [metadata] may sign [psbtString], and for any wallet that isn't multisig.
      */
     private fun multisigGateFailure(metadata: WalletMetadata, psbtString: String): PsbtSigningResult.Failure? {
@@ -748,6 +748,13 @@ class   Wallet(context: Context) : WalletPassphrases {
                 WalletSigningService.SigningError.INPUT_NOT_IN_WALLET,
                 "Input #${validation.inputIndex} claims one of your keys but doesn't spend from this " +
                     "multisig wallet. Signing refused."
+            )
+            is MultisigChangeValidator.Result.NetworkMismatch -> PsbtSigningResult.Failure(
+                WalletSigningService.SigningError.INVALID_MULTISIG_CONFIG,
+                "This wallet is shown as ${if (validation.walletIsTestnet) "testnet" else "mainnet"}, but " +
+                    "input #${validation.inputIndex} would be signed with your key at ${validation.keyPath}, " +
+                    "a ${if (validation.walletIsTestnet) "mainnet" else "testnet"} path. Signing refused. " +
+                    "Check the setup's keys and paths with your coordinator."
             )
         }
     }
