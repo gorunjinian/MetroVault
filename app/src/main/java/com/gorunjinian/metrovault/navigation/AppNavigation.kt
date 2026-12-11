@@ -3,17 +3,16 @@ package com.gorunjinian.metrovault.navigation
 import androidx.compose.animation.*
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
@@ -219,8 +218,8 @@ fun AppNavigation(
         }
     }
 
-    // Auto-open and session-expiry decisions live in AppSessionViewModel; this
-    // collector is the single place its events turn into NavController calls
+    // Post-unlock decisions live in AppSessionViewModel; this collector turns its
+    // events into NavController calls (the session gate below makes the other moves)
     LaunchedEffect(Unit) {
         sessionViewModel.navigationEvents.collect { event ->
             when (event) {
@@ -241,46 +240,44 @@ fun AppNavigation(
                         launchSingleTop = true // Prevent duplicate entries
                     }
                 }
-                AppSessionViewModel.NavigationEvent.ToUnlock -> {
-                    // An in-app lock ends the session too, so this also arrives just
-                    // after one has opened Unlock. A second Unlock entry would drop
-                    // that entry's manual-lock mark and auto-open the fingerprint prompt.
-                    if (navController.currentDestination?.route != Screen.Unlock.route) {
-                        navController.navigate(Screen.Unlock.route) {
-                            popUpTo(0) { inclusive = true }
-                        }
-                    }
-                }
-                AppSessionViewModel.NavigationEvent.ToSetup -> {
-                    // The store was just wiped; this instance feeds the theme
-                    // and every settings screen, so its cached values go too
-                    userPreferencesRepository.reload()
-                    navController.navigate(Screen.SetupPassword.route) {
-                        popUpTo(0) { inclusive = true }
-                    }
-                }
             }
         }
     }
 
-    // Track destination changes - feeds the session-expiry watcher (and debug logging)
+    // Track destination changes - feeds the session gate below (and debug logging)
     val currentBackStackEntry by navController.currentBackStackEntryAsState()
     LaunchedEffect(currentBackStackEntry) {
-        val route = currentBackStackEntry?.destination?.route
-        AppLog.d("AppNavigation") { "DESTINATION CHANGED: $route" }
-        sessionViewModel.onDestinationChanged(route)
+        AppLog.d("AppNavigation") { "DESTINATION CHANGED: ${currentBackStackEntry?.destination?.route}" }
     }
 
-    // Track lifecycle state so the session-expiry watcher doesn't navigate while backgrounded
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            sessionViewModel.onAppResumedChanged(event == Lifecycle.Event.ON_RESUME)
+    // Session gate. Every pause ends the session (MainActivity.onPause), but a screen keeps
+    // what it has composed: the seed words, the SeedQR, the root key, a key revealed in a
+    // dialog. Without a session only the screens that open one stay composed; any other
+    // screen leaves the composition at the next recomposition. On an emulator (Android 16)
+    // that came before the window was drawn again in every trial, after power, Home and app
+    // switches alike, so the old screen was not shown after the lock. The move to Unlock (or
+    // setup) is made here, once the NavHost has left the composition, so the NavHost comes
+    // back on that screen with no transition and never animates away from the old one. A
+    // recreated composition (after a rotation, say) closes the gate again and makes the move
+    // itself.
+    val sessionActive by sessionViewModel.isSessionActive.collectAsState()
+    if (!showsNavHost(sessionActive, currentBackStackEntry?.destination?.route)) {
+        Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+        LaunchedEffect(Unit) {
+            val route = sessionViewModel.routeAfterSessionEnd()
+            // Setup follows a wipe; this instance feeds the theme and every
+            // settings screen, so its cached values go too
+            if (route == Screen.SetupPassword.route) userPreferencesRepository.reload()
+            // An in-app lock ends the session and opens Unlock itself. A second
+            // Unlock entry would drop that entry's manual-lock mark and
+            // auto-open the fingerprint prompt.
+            if (navController.currentDestination?.route != route) {
+                navController.navigate(route) {
+                    popUpTo(0) { inclusive = true }
+                }
+            }
         }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
+        return
     }
 
     NavHost(
