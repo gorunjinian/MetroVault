@@ -233,9 +233,6 @@ class BitcoinService {
         acceptNothingToSign
     )
 
-    @Suppress("unused") // Public API for future use/testing
-    fun isPsbtFullySigned(psbtBase64: String): Boolean = psbtService.isPsbtFullySigned(psbtBase64)
-
     fun getPsbtDetails(
         psbtBase64: String,
         isTestnet: Boolean = false,
