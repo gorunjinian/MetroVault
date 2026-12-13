@@ -76,13 +76,18 @@ class BitcoinService {
 
     // ==================== Wallet Creation ====================
 
+    /**
+     * Keys of [mnemonicWords] + [passphrase] at [derivationPath]. [rule] is BIP-39 for anything
+     * new; [PassphraseRule.PRE_V4] only reopens a wallet made before v4.0.0 (#111).
+     */
     fun createWalletFromMnemonic(
         mnemonicWords: List<String>,
         passphrase: String = "",
-        derivationPath: String
+        derivationPath: String,
+        rule: PassphraseRule = PassphraseRule.BIP39
     ): DerivedWalletKeys? {
         return try {
-            val seed = MnemonicCode.toSeed(mnemonicWords, passphrase)
+            val seed = PassphraseSeeds.seed(mnemonicWords, passphrase, rule)
             // The ByteArray overload hashes the seed in place without copying it, so zeroing
             // it afterwards leaves no seed bytes behind once the master key exists.
             val masterPrivateKey = try {

@@ -176,8 +176,8 @@ The mnemonic phrase is converted to a 512-bit seed using PBKDF2:
 ├─────────────────────────────────────────────────────────────────┤
 │                                                                 │
 │  Input:                                                         │
-│    • Password: mnemonic words joined by spaces                  │
-│    • Salt: "mnemonic" + optional_passphrase                     │
+│    • Password: mnemonic words joined by spaces (UTF-8, NFKD)    │
+│    • Salt: "mnemonic" + optional_passphrase (UTF-8, NFKD)       │
 │                                                                 │
 │  Algorithm: PBKDF2-HMAC-SHA512                                  │
 │  Iterations: 2,048                                              │
@@ -210,6 +210,20 @@ The passphrase provides an additional layer of security:
 │                                                                 │
 └─────────────────────────────────────────────────────────────────┘
 ```
+
+### Passphrases Made Before v4.0.0
+
+BIP-39 puts the mnemonic and the passphrase in Unicode NFKD before hashing them ("From mnemonic to seed"). MetroVault up to v3.9.5 hashed the passphrase exactly as typed. The two agree on every passphrase NFKD leaves alone, ASCII included, but not on one holding an accented letter typed as one character (`é`, U+00E9), a ligature (U+FB01), a full-width letter (U+FF21) and the like: there the same words and passphrase give two different wallets. With `abandon` ×11 `about` and the passphrase `é`, BIP-39 gives master fingerprint `ea49649a` and v3.x gave `bce5986c` (pinned in `PassphraseRuleTest`).
+
+v4.0.0 moved to BIP-39 when the Bitcoin library moved to vaultovich, without a migration (#111). `PassphraseSeeds` (`domain/service/bitcoin/PassphraseRule.kt`) now derives under either `PassphraseRule`, and the app uses the old one only to reach a key made under it:
+
+- **New wallets** always use BIP-39.
+- **Entering a passphrase for a key the app knows** (a stored wallet, a multisig key, a cosigner seed at import or signing) derives the BIP-39 seed first. Only when that misses the key's stored fingerprint, or every cosigner's xpub, and NFKD changes the passphrase, is it read the pre-4.0 way, and that seed is used only if it gives the key. The passphrase dialog then shows a warning, and so does the wallet screen while the wallet is open: apps that follow BIP-39 restore a different wallet from those words and that passphrase, so the funds should move to a new wallet.
+- **The oldest storage format** (v1.0.0 to v3.0.5 kept a saved passphrase in plain text) migrates to the seed that gives the wallet's own fingerprint.
+- **A saved passphrase** is not needed to open its wallet, so the app can't tell such a wallet apart. Entering the passphrase through the Passphrase shortcut brings up the warning when it applies.
+- **Restoring from words and passphrase**: Import always uses BIP-39 and, when the pre-4.0 reading gives another wallet, shows its fingerprint. A stateless wallet can open that one ("Use the pre-4.0 reading", off by default) so its funds can be moved.
+
+Other software differs too: Sparrow's drongo library and Trezor's reference implementation apply NFKD, while bitcoinj hashes the passphrase as typed, as MetroVault v3.x did.
 
 ---
 

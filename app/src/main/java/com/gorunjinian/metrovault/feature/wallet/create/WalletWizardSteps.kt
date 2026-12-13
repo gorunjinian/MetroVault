@@ -317,6 +317,8 @@ private fun AccountNumberCard(
  * @param topContent optional content rendered above the step title.
  * @param aboveButtonContent optional content pinned between the scrollable
  *   content and the submit button.
+ * @param passphraseNote optional content under the fingerprint preview while a
+ *   passphrase is used, such as the pre-4.0 reading of it (#111).
  */
 @Composable
 internal fun Bip39PassphraseStep(
@@ -339,7 +341,8 @@ internal fun Bip39PassphraseStep(
     onSavePassphraseLocallyChange: (Boolean) -> Unit = {},
     onConfirmDone: (() -> Unit)? = null,
     topContent: (@Composable () -> Unit)? = null,
-    aboveButtonContent: (@Composable () -> Unit)? = null
+    aboveButtonContent: (@Composable () -> Unit)? = null,
+    passphraseNote: (@Composable () -> Unit)? = null
 ) {
     val confirmPassphraseFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -462,6 +465,8 @@ internal fun Bip39PassphraseStep(
                         }
                     }
                 }
+
+                passphraseNote?.invoke()
 
                 if (savePassphraseLocally != null) {
                     Row(

@@ -12,6 +12,7 @@ import com.gorunjinian.metrovault.domain.MultisigImportWallet
 import com.gorunjinian.metrovault.domain.Wallet
 import com.gorunjinian.metrovault.domain.manager.LocalCosignerCheck
 import com.gorunjinian.metrovault.domain.manager.PassphraseManager
+import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseFingerprint
 import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeedMatch
 import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeedMatcher
 import com.gorunjinian.metrovault.domain.service.multisig.MultisigDescriptorParser
@@ -287,7 +288,10 @@ class ImportMultisigViewModel internal constructor(
         val key = _uiState.value.keyAwaitingPassphrase ?: return
         _uiState.update { it.copy(keyAwaitingPassphrase = null, keyPassphraseError = "") }
         try {
-            val fingerprint = withContext(Dispatchers.Default) { wallet.calculateFingerprint(key.mnemonic, passphrase) }
+            // Either passphrase rule may give the key: one saved before v4.0.0 reads it as typed
+            val fingerprint = withContext(Dispatchers.Default) {
+                wallet.passphraseFingerprint(key.mnemonic, passphrase, listOf(key.fingerprint))?.fingerprint
+            }
             if (!key.fingerprint.equals(fingerprint, ignoreCase = true)) {
                 _uiState.update {
                     it.copy(
@@ -320,9 +324,11 @@ class ImportMultisigViewModel internal constructor(
     }
 
     /** The fingerprint the awaiting saved key has with [passphrase], for the dialog's preview. */
-    suspend fun keyPassphraseFingerprint(passphrase: String): String? {
+    suspend fun keyPassphraseFingerprint(passphrase: String): PassphraseFingerprint? {
         val key = _uiState.value.keyAwaitingPassphrase ?: return null
-        return withContext(Dispatchers.Default) { wallet.calculateFingerprint(key.mnemonic, passphrase) }
+        return withContext(Dispatchers.Default) {
+            wallet.passphraseFingerprint(key.mnemonic, passphrase, listOf(key.fingerprint))
+        }
     }
 
     // ========== Cosigners held off the phone ==========
@@ -366,9 +372,11 @@ class ImportMultisigViewModel internal constructor(
     }
 
     /** The master fingerprint the awaiting seed has with [passphrase], for the dialog's preview. */
-    suspend fun cosignerSeedFingerprint(passphrase: String): String? {
-        val seed = _uiState.value.seedAwaitingPassphrase ?: return null
-        return withContext(Dispatchers.Default) { wallet.calculateFingerprint(seed.words, passphrase) }
+    suspend fun cosignerSeedFingerprint(passphrase: String): PassphraseFingerprint? {
+        val state = _uiState.value
+        val seed = state.seedAwaitingPassphrase ?: return null
+        val expected = state.cosignersToProve.map { it.fingerprint }
+        return withContext(Dispatchers.Default) { wallet.passphraseFingerprint(seed.words, passphrase, expected) }
     }
 
     private fun checkCosignerSeed(seed: ScannedPayload.Seed, passphrase: String) {

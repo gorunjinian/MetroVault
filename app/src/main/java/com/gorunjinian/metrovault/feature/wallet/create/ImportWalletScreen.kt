@@ -6,6 +6,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.gorunjinian.metrovault.core.ui.components.MetroTopBar
+import com.gorunjinian.metrovault.core.ui.components.PreV4PassphraseOption
 import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
 import kotlinx.coroutines.delay
 import kotlin.time.Duration.Companion.milliseconds
@@ -101,7 +102,12 @@ fun ImportWalletScreen(
                     onPassphraseChange = { viewModel.setBip39Passphrase(it) },
                     onConfirmPassphraseChange = { viewModel.setConfirmBip39Passphrase(it) },
                     onSavePassphraseLocallyChange = { viewModel.setSavePassphraseLocally(it) },
-                    onSubmit = { viewModel.importWallet() }
+                    onSubmit = { viewModel.importWallet() },
+                    passphraseNote = {
+                        if (uiState.preV4Fingerprint.isNotEmpty()) {
+                            PreV4PassphraseOption(preV4Fingerprint = uiState.preV4Fingerprint)
+                        }
+                    }
                 )
             }
         }

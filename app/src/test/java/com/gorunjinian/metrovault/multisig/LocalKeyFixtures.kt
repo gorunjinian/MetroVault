@@ -3,12 +3,13 @@ package com.gorunjinian.metrovault.multisig
 import com.gorunjinian.metrovault.data.model.MultisigConfig
 import com.gorunjinian.metrovault.data.model.Result
 import com.gorunjinian.metrovault.data.model.WalletKeys
+import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseRule
+import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseSeeds
 import com.gorunjinian.metrovault.domain.service.multisig.MultisigDescriptorParser
 import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
 import com.gorunjinian.vaultovich.Descriptor
 import com.gorunjinian.vaultovich.DeterministicWallet
 import com.gorunjinian.vaultovich.KeyPath
-import com.gorunjinian.vaultovich.MnemonicCode
 
 /** Keys and setups for the tests of which multisig cosigners are saved keys. Public BIP-39 vectors only. */
 internal object LocalKeyVectors {
@@ -37,11 +38,12 @@ internal object LocalKeyVectors {
         }
 }
 
-internal class TestSeed(val phrase: String, passphrase: String = "") {
+/** [rule] PRE_V4 makes the seed as MetroVault up to v3.9.5 did (#111). */
+internal class TestSeed(val phrase: String, passphrase: String = "", rule: PassphraseRule = PassphraseRule.BIP39) {
     val words = phrase.split(" ")
-    val seedHex = MnemonicCode.toSeed(words, passphrase).toHexString()
-    val baseSeedHex = MnemonicCode.toSeed(words, "").toHexString()
-    val master = DeterministicWallet.generate(MnemonicCode.toSeed(words, passphrase))
+    val seedHex = PassphraseSeeds.seed(words, passphrase, rule).toHexString()
+    val baseSeedHex = PassphraseSeeds.seed(words, "", PassphraseRule.BIP39).toHexString()
+    val master = DeterministicWallet.generate(PassphraseSeeds.seed(words, passphrase, rule))
     val fingerprint = Descriptor.formatFingerprint(BitcoinUtils.computeFingerprintLong(master.publicKey))
 
     fun xpub(path: KeyPath = LocalKeyVectors.ACCOUNT_0, prefix: Int = DeterministicWallet.xpub): String =

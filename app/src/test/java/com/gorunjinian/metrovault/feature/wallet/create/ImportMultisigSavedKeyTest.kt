@@ -7,7 +7,8 @@ import com.gorunjinian.metrovault.data.model.WalletMetadata
 import com.gorunjinian.metrovault.domain.MultisigImportWallet
 import com.gorunjinian.metrovault.domain.manager.LocalCosignerCheck
 import com.gorunjinian.metrovault.domain.manager.LocalCosigners
-import com.gorunjinian.metrovault.domain.service.bitcoin.BitcoinService
+import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseRule
+import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseSeeds
 import com.gorunjinian.metrovault.domain.service.multisig.MultisigSetupFormat
 import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
 import com.gorunjinian.metrovault.domain.service.scan.ScannedPayload
@@ -19,7 +20,6 @@ import com.gorunjinian.metrovault.multisig.LocalKeyVectors.STRANGER
 import com.gorunjinian.metrovault.multisig.LocalKeyVectors.ZOO
 import com.gorunjinian.metrovault.multisig.LocalKeyVectors.wsh
 import com.gorunjinian.metrovault.multisig.TestSeed
-import com.gorunjinian.vaultovich.MnemonicCode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -57,11 +57,12 @@ class ImportMultisigSavedKeyTest {
         override suspend fun checkLocalCosigners(config: MultisigConfig): LocalCosignerCheck =
             LocalCosigners.check(config, keys, sessionSeeds::get)
         override suspend fun createMultisigWallet(name: String, config: MultisigConfig): String? = null
-        override fun calculateFingerprint(mnemonic: List<String>, passphrase: String): String? =
-            BitcoinService().calculateFingerprint(mnemonic, passphrase)
+        override fun passphraseFingerprint(mnemonic: List<String>, passphrase: String, expected: Collection<String>) =
+            PassphraseSeeds.fingerprintFor(mnemonic, passphrase, expected)
+        // As PassphraseManager.setKeyPassphrase does: the seed under the rule that gives the key
         override suspend fun setSessionKeyPassphrase(keyId: String, passphrase: String) {
-            val words = keys.first { it.keyId == keyId }.mnemonic.split(" ")
-            sessionSeeds[keyId] = MnemonicCode.toSeed(words, passphrase).toHexString()
+            val key = keys.first { it.keyId == keyId }
+            sessionSeeds[keyId] = PassphraseSeeds.seedFor(key.mnemonic.split(" "), passphrase, key.fingerprint).bytes.toHexString()
         }
         override fun clearSessionKeyPassphrase(keyId: String) {
             sessionSeeds.remove(keyId)
@@ -132,6 +133,30 @@ class ImportMultisigSavedKeyTest {
         assertNull(vm.state.keyAwaitingPassphrase)
         assertEquals(listOf(false, true, false), vm.localFlags)
         assertEquals(setOf("key-p"), wallet.sessionSeeds.keys)
+    }
+
+    /**
+     * A key saved before v4.0.0, whose passphrase NFKD changes: that version hashed it as typed, so
+     * only its rule gives the key's fingerprint and the xpub the setup lists (#111).
+     */
+    @Test
+    fun aKeySavedBeforeV4IsProvenWithThePassphraseItWasMadeWith() {
+        val preV4 = TestSeed(LEGAL, "caf\u00e9", PassphraseRule.PRE_V4)
+        assertTrue("premise: the rules give different keys", preV4.fingerprint != TestSeed(LEGAL, "caf\u00e9").fingerprint)
+        val wallet = SavedKeysWallet(listOf(preV4.saved("key-old", savePassphrase = false)))
+        val vm = viewModel(wallet)
+        vm.scan(wsh(abandon.key(), preV4.key(), zoo.key()))
+        assertEquals("key-old", vm.state.keyAwaitingPassphrase?.keyId)
+
+        // The dialog previews the key's own fingerprint, and says which rule gave it
+        val preview = runBlocking { vm.keyPassphraseFingerprint("caf\u00e9") }
+        assertEquals(preV4.fingerprint, preview?.fingerprint)
+        assertTrue(preview!!.isPreV4)
+
+        vm.enter("caf\u00e9")
+        assertNull(vm.state.keyAwaitingPassphrase)
+        assertEquals(listOf(false, true, false), vm.localFlags)
+        assertEquals(preV4.seedHex, wallet.sessionSeeds["key-old"])
     }
 
     @Test

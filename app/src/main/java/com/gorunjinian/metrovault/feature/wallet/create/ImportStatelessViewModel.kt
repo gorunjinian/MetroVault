@@ -6,6 +6,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.gorunjinian.metrovault.data.model.DerivationPaths
 import com.gorunjinian.metrovault.domain.Wallet
+import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseRule
+import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseSeeds
 import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
 import com.gorunjinian.metrovault.domain.service.scan.ScannedPayload
 import kotlinx.coroutines.Dispatchers
@@ -58,6 +60,10 @@ class ImportStatelessViewModel(application: Application) : AndroidViewModel(appl
         val passphrase: String = "",
         val confirmPassphrase: String = "",
         val realtimeFingerprint: String = "",
+        // The fingerprint the passphrase had in MetroVault before v4.0.0, when that is another
+        // one (#111), and whether to open that wallet instead
+        val preV4Fingerprint: String = "",
+        val usePreV4Rule: Boolean = false,
 
         // Common
         val errorMessage: String = "",
@@ -70,6 +76,14 @@ class ImportStatelessViewModel(application: Application) : AndroidViewModel(appl
         // Derived properties
         val isMnemonicComplete: Boolean get() = mnemonicWords.size == expectedWordCount
         val isMnemonicValid: Boolean get() = isMnemonicComplete && isValidBip39Mnemonic(mnemonicWords)
+
+        /** How the passphrase is hashed: the pre-4.0 way only when chosen and it differs. */
+        val passphraseRule: PassphraseRule
+            get() = if (usePassphrase && usePreV4Rule && PassphraseSeeds.rulesDiffer(passphrase)) {
+                PassphraseRule.PRE_V4
+            } else {
+                PassphraseRule.BIP39
+            }
     }
 
     private val _uiState = MutableStateFlow(UiState())
@@ -213,6 +227,11 @@ class ImportStatelessViewModel(application: Application) : AndroidViewModel(appl
         _uiState.update { it.copy(confirmPassphrase = passphrase) }
     }
 
+    /** Opens the wallet the passphrase gave in MetroVault before v4.0.0 (#111). */
+    fun setUsePreV4Rule(use: Boolean) {
+        _uiState.update { it.copy(usePreV4Rule = use) }
+    }
+
     /**
      * Updates the real-time fingerprint preview from the mnemonic and passphrase.
      * Uses computeFingerprintOnly to avoid race conditions with createStatelessWallet.
@@ -226,14 +245,21 @@ class ImportStatelessViewModel(application: Application) : AndroidViewModel(appl
             }
 
             val passphrase = if (state.usePassphrase) state.passphrase else ""
-            val fingerprint = withContext(Dispatchers.IO) {
+            val [fingerprint, preV4Fingerprint] = withContext(Dispatchers.IO) {
                 try {
-                    wallet.computeFingerprintOnly(state.mnemonicWords, passphrase, state.fullDerivationPath)
+                    wallet.computeFingerprintOnly(
+                        state.mnemonicWords, passphrase, state.fullDerivationPath, state.passphraseRule
+                    ) to wallet.preV4Fingerprint(state.mnemonicWords, passphrase)
                 } catch (_: Exception) {
-                    null
+                    null to null
                 }
             }
-            _uiState.update { it.copy(realtimeFingerprint = fingerprint?.uppercase() ?: "") }
+            _uiState.update {
+                it.copy(
+                    realtimeFingerprint = fingerprint?.uppercase() ?: "",
+                    preV4Fingerprint = preV4Fingerprint?.uppercase() ?: ""
+                )
+            }
         }
     }
 
@@ -260,7 +286,9 @@ class ImportStatelessViewModel(application: Application) : AndroidViewModel(appl
 
         viewModelScope.launch {
             val walletState = withContext(Dispatchers.IO) {
-                wallet.createStatelessWallet(state.mnemonicWords, finalPassphrase, state.fullDerivationPath)
+                wallet.createStatelessWallet(
+                    state.mnemonicWords, finalPassphrase, state.fullDerivationPath, state.passphraseRule
+                )
             }
             if (walletState != null) {
                 clearSensitiveData()
@@ -280,7 +308,9 @@ class ImportStatelessViewModel(application: Application) : AndroidViewModel(appl
                 currentWord = "",
                 passphrase = "",
                 confirmPassphrase = "",
-                realtimeFingerprint = ""
+                realtimeFingerprint = "",
+                preV4Fingerprint = "",
+                usePreV4Rule = false
             )
         }
     }

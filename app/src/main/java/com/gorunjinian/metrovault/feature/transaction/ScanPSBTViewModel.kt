@@ -13,6 +13,7 @@ import com.gorunjinian.metrovault.data.model.CosignerInfo
 import com.gorunjinian.metrovault.data.model.InputSigningRefusal
 import com.gorunjinian.metrovault.data.model.PsbtDetails
 import com.gorunjinian.metrovault.domain.Wallet
+import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseFingerprint
 import com.gorunjinian.metrovault.domain.service.bitcoin.WalletSigningService.SigningError
 import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeed
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtService
@@ -277,11 +278,15 @@ class ScanPSBTViewModel(application: Application) : AndroidViewModel(application
         setStage(waiting.copy(seedAwaitingPassphrase = null, error = ""))
     }
 
-    /** The master fingerprint the awaiting seed has with [passphrase], for the dialog's preview. */
-    suspend fun cosignerSeedFingerprint(passphrase: String): String? {
+    /**
+     * The master fingerprint the awaiting seed has with [passphrase], for the dialog's preview:
+     * the pre-4.0 reading's when only that gives a cosigner the wallet asks for (#111).
+     */
+    suspend fun cosignerSeedFingerprint(passphrase: String): PassphraseFingerprint? {
         val waiting = _uiState.value.stage as? Stage.ScanningCosignerSeed ?: return null
         val seed = waiting.seedAwaitingPassphrase ?: return null
-        return inBackground("Computing a fingerprint") { wallet.calculateFingerprint(seed.words, passphrase) }
+        val expected = waiting.review.cosignersToScan.map { it.fingerprint }
+        return inBackground("Computing a fingerprint") { wallet.passphraseFingerprint(seed.words, passphrase, expected) }
     }
 
     /** Signs with the saved keys alone, for a wallet that has some. */

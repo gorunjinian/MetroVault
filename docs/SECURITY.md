@@ -406,6 +406,15 @@ The **Passphrase** quick shortcut on an expanded single-sig or Silent Payments w
 └─────────────────────────────────────────────────────────────────┘
 ```
 
+#### Passphrases From Before v4.0.0
+
+MetroVault up to v3.9.5 hashed the BIP-39 passphrase as typed; BIP-39, and the app since v4.0.0, hash it in Unicode NFKD, so a passphrase NFKD changes (an accented letter typed as one character, a ligature, a full-width letter) gives a different wallet under each rule (#111, details in [SEED_GENERATION.md](./SEED_GENERATION.md#passphrases-made-before-v400)). The older reading is kept only to reach keys made with it, and it is narrow by design:
+
+- It is tried only after the BIP-39 seed misses a key the app already holds (the stored fingerprint, or a listed cosigner's xpub), and only for a passphrase NFKD changes. Its seed is used only if it gives that key, with the same xpub proof a cosigner seed always gets. Otherwise the BIP-39 wallet of what was typed opens, exactly as before, so a different passphrase still opens a different (hidden) wallet.
+- Nothing records the rule on disk. Which session seeds came from it is held next to them in RAM and wiped with them; the passphrase dialog and the wallet screen warn while it applies.
+- Restoring from words and passphrase never picks it on its own: a stateless wallet opens the pre-4.0 wallet only when the user turns on "Use the pre-4.0 reading".
+- A saved passphrase opens its wallet from the stored seed, which is unchanged; such a wallet is found only when its passphrase is entered again, through the Passphrase shortcut.
+
 #### Session Seed Memory Security
 
 When session seeds are stored in RAM, they use a specialized `SecureSeedCache` instead of plain String objects:

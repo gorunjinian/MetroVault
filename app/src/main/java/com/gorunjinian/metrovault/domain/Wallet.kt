@@ -27,6 +27,9 @@ import com.gorunjinian.metrovault.domain.service.bitcoin.AddressCheckResult
 import com.gorunjinian.metrovault.domain.service.bitcoin.AddressService
 import com.gorunjinian.metrovault.domain.service.bitcoin.BitcoinService
 import com.gorunjinian.metrovault.domain.service.bitcoin.KeyEncodingService
+import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseFingerprint
+import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseRule
+import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseSeeds
 import com.gorunjinian.metrovault.domain.service.bitcoin.CoordinatorExportService
 import com.gorunjinian.metrovault.domain.service.multisig.BSMS
 import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeed
@@ -533,20 +536,23 @@ class   Wallet(context: Context) : WalletPassphrases, MultisigImportWallet {
     fun computeFingerprintOnly(
         mnemonic: List<String>,
         passphrase: String = "",
-        derivationPath: String
-    ): String? = statelessWalletManager.computeFingerprintOnly(mnemonic, passphrase, derivationPath)
+        derivationPath: String,
+        rule: PassphraseRule = PassphraseRule.BIP39
+    ): String? = statelessWalletManager.computeFingerprintOnly(mnemonic, passphrase, derivationPath, rule)
     
     /**
      * Creates a stateless wallet from mnemonic and passphrase (memory-only).
      * Any loaded persisted wallet is unloaded first so exactly one wallet is ever active.
+     * [rule] is [PassphraseRule.PRE_V4] only to reach a wallet made before v4.0.0 (#111).
      */
     fun createStatelessWallet(
         mnemonic: List<String>,
         passphrase: String = "",
-        derivationPath: String
+        derivationPath: String,
+        rule: PassphraseRule = PassphraseRule.BIP39
     ): WalletState? {
         unloadAllWalletKeys()
-        return statelessWalletManager.create(mnemonic, passphrase, derivationPath)
+        return statelessWalletManager.create(mnemonic, passphrase, derivationPath, rule)
     }
     
     /** Wipes the stateless wallet from memory. */
@@ -1406,8 +1412,44 @@ class   Wallet(context: Context) : WalletPassphrases, MultisigImportWallet {
      * Calculates master fingerprint from mnemonic and passphrase.
      * Used for real-time fingerprint preview in passphrase dialogs.
      */
-    override fun calculateFingerprint(mnemonic: List<String>, passphrase: String): String? =
+    fun calculateFingerprint(mnemonic: List<String>, passphrase: String): String? =
         passphraseManager.calculateFingerprint(mnemonic, passphrase)
+
+    /**
+     * The fingerprint [mnemonic] + [passphrase] gives a key expected to have one of [expected]:
+     * under the BIP-39 rule, or under the pre-4.0 one when only that gives one of them.
+     */
+    override fun passphraseFingerprint(
+        mnemonic: List<String>,
+        passphrase: String,
+        expected: Collection<String>
+    ): PassphraseFingerprint? = passphraseManager.passphraseFingerprint(mnemonic, passphrase, expected)
+
+    /**
+     * The master fingerprint [mnemonic] + [passphrase] had in MetroVault before v4.0.0, which read
+     * the passphrase as typed (#111); null when that is the BIP-39 one too, or on error.
+     */
+    fun preV4Fingerprint(mnemonic: List<String>, passphrase: String): String? {
+        if (!PassphraseSeeds.rulesDiffer(passphrase)) return null
+        return try {
+            PassphraseSeeds.fingerprint(mnemonic, passphrase, PassphraseRule.PRE_V4)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Whether the open wallet's keys came from a passphrase under the rule of MetroVault before
+     * v4.0.0 (#111): the stateless wallet, the single-sig wallet's key, or any of a multisig's
+     * saved keys, as entered this session. Its words and passphrase then restore a different
+     * wallet in apps that follow BIP-39.
+     */
+    fun activeWalletUsesPreV4Passphrase(): Boolean {
+        if (statelessWalletManager.get() != null) return statelessWalletManager.usesPreV4Rule()
+        val walletId = activeWalletId ?: return false
+        val metadata = wallets.value.find { it.id == walletId } ?: return false
+        return metadata.keyIds.any { passphraseManager.usesPreV4Rule(it) }
+    }
 
     /**
      * Gets the mnemonic for a wallet by ID (for passphrase re-entry dialog).

@@ -5,12 +5,13 @@ import com.gorunjinian.metrovault.data.model.DerivationPaths
 import com.gorunjinian.metrovault.data.model.InputSigningRefusal
 import com.gorunjinian.metrovault.data.model.SigningResult
 import com.gorunjinian.metrovault.domain.service.bitcoin.BitcoinService
+import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseRule
+import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseSeeds
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtSigner
 import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
 import com.gorunjinian.vaultovich.Base58Check
 import com.gorunjinian.vaultovich.DeterministicWallet
 import com.gorunjinian.vaultovich.KeyPath
-import com.gorunjinian.vaultovich.MnemonicCode
 import com.gorunjinian.vaultovich.Psbt
 import com.gorunjinian.vaultovich.ScriptType
 import com.gorunjinian.vaultovich.utils.Either
@@ -85,16 +86,28 @@ sealed interface CosignerSeedMatch {
  */
 object CosignerSeedMatcher {
 
-    /** Matches the seed of [words] and [passphrase]; the seed bytes are wiped before returning. */
+    /**
+     * Matches the seed of [words] and [passphrase]; the seed bytes are wiped before returning.
+     *
+     * When the BIP-39 seed is none of [candidates], the passphrase is also read as MetroVault did
+     * before v4.0.0, which a key made then needs (#111). That seed counts only when it has a
+     * candidate's fingerprint, and it is held to the same proof: the exact xpub at the listed path.
+     */
     fun match(words: List<String>, passphrase: String, candidates: List<CosignerInfo>): CosignerSeedMatch {
-        val seed = MnemonicCode.toSeed(words, passphrase)
+        val bip39 = match(masterOf(words, passphrase, PassphraseRule.BIP39), candidates)
+        if (bip39 !is CosignerSeedMatch.NotACosigner || !PassphraseSeeds.rulesDiffer(passphrase)) return bip39
+        val preV4 = match(masterOf(words, passphrase, PassphraseRule.PRE_V4), candidates)
+        return if (preV4 is CosignerSeedMatch.NotACosigner) bip39 else preV4
+    }
+
+    private fun masterOf(words: List<String>, passphrase: String, rule: PassphraseRule): DeterministicWallet.ExtendedPrivateKey {
+        val seed = PassphraseSeeds.seed(words, passphrase, rule)
         // The ByteArray overload hashes the seed in place, so zeroing it leaves no copy behind
-        val master = try {
+        return try {
             DeterministicWallet.generate(seed)
         } finally {
             seed.fill(0)
         }
-        return match(master, candidates)
     }
 
     fun match(master: DeterministicWallet.ExtendedPrivateKey, candidates: List<CosignerInfo>): CosignerSeedMatch {

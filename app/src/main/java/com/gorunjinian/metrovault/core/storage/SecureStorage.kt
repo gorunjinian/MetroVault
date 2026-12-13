@@ -850,12 +850,13 @@ class SecureStorage(private val context: Context) {
     /**
      * Loads wallet secrets, decrypting with the session key.
      * Automatically migrates old format (passphrase) to new format (bip39Seed) and persists.
+     * [expectedFingerprint], the wallet's, picks the passphrase rule the old format needs.
      *
      * @deprecated Use WalletKeys instead. This is only for migration support.
      */
     @Suppress("DEPRECATION")
     @Deprecated("Use WalletKeys instead - kept for migration only")
-    fun loadWalletSecrets(walletId: String, isDecoy: Boolean): WalletSecrets? {
+    fun loadWalletSecrets(walletId: String, isDecoy: Boolean, expectedFingerprint: String? = null): WalletSecrets? {
         check(sessionKeyManager.isSessionActive.value) { "Session not active" }
 
         return try {
@@ -864,7 +865,7 @@ class SecureStorage(private val context: Context) {
             val encrypted = Base64.decode(encoded, Base64.NO_WRAP)
             val decrypted = sessionKeyManager.decrypt(encrypted)
             val json = String(decrypted)
-            val secrets = WalletSecrets.fromJson(json)
+            val secrets = WalletSecrets.fromJson(json, expectedFingerprint)
 
             // Auto-migrate: if old format (has passphrase, no bip39Seed), re-save in new format
             val isOldFormat = json.contains("\"passphrase\"") && !json.contains("\"bip39Seed\"")
@@ -1252,8 +1253,9 @@ class SecureStorage(private val context: Context) {
                     continue
                 }
 
-                // Load old WalletSecrets
-                val secrets = loadWalletSecrets(walletId, isDecoy)
+                // Load old WalletSecrets. A passphrase stored in the oldest format is hashed under
+                // the rule that gives this wallet's fingerprint (#111)
+                val secrets = loadWalletSecrets(walletId, isDecoy, metadata.masterFingerprint)
                 if (secrets == null) {
                     AppLog.w(TAG) { "No secrets found, skipping" }
                     continue

@@ -58,6 +58,9 @@ class ImportWalletViewModel(application: Application) : AndroidViewModel(applica
         val confirmBip39Passphrase: String = "",
         val savePassphraseLocally: Boolean = false, // true = save to disk, false = session only (default, as in Create)
         val realtimeFingerprint: String = "",
+        // The fingerprint the passphrase had in MetroVault before v4.0.0, when that is another
+        // one (#111). Import always uses BIP-39; a stateless wallet can open that one
+        val preV4Fingerprint: String = "",
 
         // Common
         val errorMessage: String = "",
@@ -216,15 +219,18 @@ class ImportWalletViewModel(application: Application) : AndroidViewModel(applica
         viewModelScope.launch {
             val state = _uiState.value
             if (!state.isMnemonicValid) {
-                _uiState.update { it.copy(realtimeFingerprint = "") }
+                _uiState.update { it.copy(realtimeFingerprint = "", preV4Fingerprint = "") }
                 return@launch
             }
 
             val passphrase = if (state.useBip39Passphrase) state.bip39Passphrase else ""
-            val fingerprint = withContext(Dispatchers.IO) {
-                wallet.calculateFingerprint(state.mnemonicWords, passphrase)
+            val [fingerprint, preV4Fingerprint] = withContext(Dispatchers.IO) {
+                wallet.calculateFingerprint(state.mnemonicWords, passphrase) to
+                    wallet.preV4Fingerprint(state.mnemonicWords, passphrase)
             }
-            _uiState.update { it.copy(realtimeFingerprint = fingerprint ?: "") }
+            _uiState.update {
+                it.copy(realtimeFingerprint = fingerprint ?: "", preV4Fingerprint = preV4Fingerprint ?: "")
+            }
         }
     }
 
@@ -269,7 +275,8 @@ class ImportWalletViewModel(application: Application) : AndroidViewModel(applica
                             mnemonicWords = emptyList(),
                             currentWord = "",
                             bip39Passphrase = "",
-                            confirmBip39Passphrase = ""
+                            confirmBip39Passphrase = "",
+                            preV4Fingerprint = ""
                         )
                     }
                     _events.emit(ImportWalletEvent.WalletImported)
