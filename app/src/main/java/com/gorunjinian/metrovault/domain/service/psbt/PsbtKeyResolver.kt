@@ -37,11 +37,14 @@ internal object PsbtKeyResolver {
     /**
      * A private key resolved for a given PSBT input, the public key it derives to, and — when the
      * match was found at a non-declared standard path — the alternative path string used.
+     * [keyPath] is where the key sits below the master key; null from [resolveFromAddressLookup],
+     * which derives below the account.
      */
     data class ResolvedKey(
         val privateKey: PrivateKey,
         val publicKey: PublicKey,
         val alternativePath: String?,
+        val keyPath: KeyPath? = null,
     )
 
     /**
@@ -63,14 +66,14 @@ internal object PsbtKeyResolver {
                         .privateKey
 
                     if (signingPrivateKey.publicKey() == publicKey && isOnWalletNetwork(keyPathWithMaster.keyPath, isTestnet)) {
-                        return ResolvedKey(signingPrivateKey, publicKey, null)
+                        return ResolvedKey(signingPrivateKey, publicKey, null, keyPathWithMaster.keyPath)
                     }
 
                     // Fingerprint matches but pubkey doesn't — try alternative standard paths.
                     val altResult = tryAlternativePaths(masterPrivateKey, publicKey, keyPathWithMaster.keyPath, isTestnet)
                     if (altResult != null) {
                         val (altSigningKey, altPath) = altResult
-                        return ResolvedKey(altSigningKey, publicKey, altPath)
+                        return ResolvedKey(altSigningKey, publicKey, altPath.toString(), altPath)
                     }
                 }
             }
@@ -82,7 +85,7 @@ internal object PsbtKeyResolver {
                         .privateKey
 
                     if (XonlyPublicKey(signingPrivateKey.publicKey()) == xOnlyPublicKey && isOnWalletNetwork(taprootPath.keyPath, isTestnet)) {
-                        return ResolvedKey(signingPrivateKey, signingPrivateKey.publicKey(), null)
+                        return ResolvedKey(signingPrivateKey, signingPrivateKey.publicKey(), null, taprootPath.keyPath)
                     }
 
                     // Match on the x-only key: a taproot input only tells us the x coordinate, so
@@ -92,7 +95,7 @@ internal object PsbtKeyResolver {
                     }
                     if (altResult != null) {
                         val (altSigningKey, altPath) = altResult
-                        return ResolvedKey(altSigningKey, altSigningKey.publicKey(), altPath)
+                        return ResolvedKey(altSigningKey, altSigningKey.publicKey(), altPath.toString(), altPath)
                     }
                 }
             }
@@ -175,14 +178,14 @@ internal object PsbtKeyResolver {
      * coordinator wallets convert paths (e.g., m/84' -> m/48' for multisig) and normalize the account
      * number, by sweeping common purposes / accounts while keeping the original change/index suffix.
      *
-     * @return Pair of (signing private key, path string) if found, null otherwise.
+     * @return Pair of (signing private key, the path it was derived at) if found, null otherwise.
      */
     fun tryAlternativePaths(
         masterPrivateKey: DeterministicWallet.ExtendedPrivateKey,
         expectedPublicKey: PublicKey,
         originalPath: KeyPath,
         isTestnet: Boolean,
-    ): Pair<PrivateKey, String>? =
+    ): Pair<PrivateKey, KeyPath>? =
         tryAlternativePathsMatching(masterPrivateKey, originalPath, isTestnet) { it == expectedPublicKey }
 
     /**
@@ -194,7 +197,7 @@ internal object PsbtKeyResolver {
         originalPath: KeyPath,
         isTestnet: Boolean,
         matches: (PublicKey) -> Boolean,
-    ): Pair<PrivateKey, String>? {
+    ): Pair<PrivateKey, KeyPath>? {
         val pathList = originalPath.path
         if (pathList.size < 3) return null  // Need at least purpose/coin/account
 
@@ -231,7 +234,7 @@ internal object PsbtKeyResolver {
                     )
                     val derivedKey = masterPrivateKey.derivePrivateKey(altPath)
                     if (matches(derivedKey.publicKey)) {
-                        return Pair(derivedKey.privateKey, altPath.toString())
+                        return Pair(derivedKey.privateKey, altPath)
                     }
                 } catch (_: Exception) {
                     // Silent - just try next
@@ -253,7 +256,7 @@ internal object PsbtKeyResolver {
                     )
                     val derivedKey = masterPrivateKey.derivePrivateKey(altPath)
                     if (matches(derivedKey.publicKey)) {
-                        return Pair(derivedKey.privateKey, altPath.toString())
+                        return Pair(derivedKey.privateKey, altPath)
                     }
                 } catch (_: Exception) {
                     // Silent - just try next
