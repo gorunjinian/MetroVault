@@ -75,7 +75,14 @@ class StrictMultisigDescriptorTest {
     @Test
     fun aKeyWithoutAnOriginIsRefusedRatherThanDropped() {
         // Valid BIP-380, a 2-of-3; it used to import as a 2-of-2 of the other two keys
-        assertRefused("origin-less key", wsh(2, a.key(), b.key(origin = false), c.key()))
+        assertRefused("origin-less key", wsh(2, a.key(), b.key(origin = false), c.key()), "Key 2 has no origin")
+    }
+
+    @Test
+    fun anEmptyKeyPlaceIsCalledMissingNotOriginless() {
+        // What a QR code's key that couldn't be written leaves behind
+        assertRefused("empty middle key", wsh(2, a.key(), "", c.key()), "Key 2 is missing")
+        assertRefused("empty last key", wsh(2, a.key(), c.key(), ""), "Key 3 is missing")
     }
 
     @Test

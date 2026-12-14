@@ -136,6 +136,10 @@ internal class MultisigDescriptor private constructor(
         }
 
         private fun readKey(reader: DescriptorReader, number: Int, allowTemplate: Boolean): Result<Pair<Key, Branches>, String> {
+            // Not "no origin": nothing is there at all, as when a QR code's key couldn't be written
+            if (reader.atEnd || reader.peek() == ',' || reader.peek() == ')') {
+                return Result.Error("Key $number is missing: the descriptor has nothing where it should be.")
+            }
             if (!reader.take("[")) {
                 return Result.Error(
                     "Key $number has no origin. MetroVault needs every key as [fingerprint/path]xpub, " +

@@ -7,6 +7,10 @@ import com.gorunjinian.bcur.registry.CryptoECKey
 import com.gorunjinian.bcur.registry.CryptoHDKey
 import com.gorunjinian.bcur.registry.CryptoKeypath
 import com.gorunjinian.bcur.registry.ScriptExpression
+import com.gorunjinian.bcur.registry.URCoinInfo
+import com.gorunjinian.bcur.registry.URHDKey
+import com.gorunjinian.bcur.registry.URKeypath
+import com.gorunjinian.bcur.registry.UROutputDescriptor
 import com.gorunjinian.bcur.registry.pathcomponent.IndexPathComponent
 import com.gorunjinian.bcur.registry.pathcomponent.PairPathComponent
 import com.gorunjinian.bcur.registry.pathcomponent.WildcardPathComponent
@@ -27,7 +31,8 @@ import org.junit.Test
 /**
  * A `ur:crypto-output` multisig becomes a setup only when every key in its list is read: a key
  * the library would skip (an unknown tag, no tag) or keep aside (an EC key), or a threshold
- * outside 1..n, must not leave a smaller wallet than the QR code lists.
+ * outside 1..n, must not leave a smaller wallet than the QR code lists. A key that is read but
+ * can't be a cosigner's is refused for what it lacks, in a `ur:output-descriptor` too.
  */
 class CryptoOutputKeysTest {
 
@@ -67,6 +72,31 @@ class CryptoOutputKeysTest {
 
         /** The same public key as a crypto-eckey. */
         fun ecKey(): CborItem = CryptoECKey(null, false, account.publickeybytes.toByteArray()).toCbor().tagged(306UL)
+
+        /** This signer's key for a `ur:output-descriptor` (BCR-2023-010), without children, as Sparrow writes it. */
+        fun urKey(
+            key: ByteArray = account.publickeybytes.toByteArray(),
+            chainCode: ByteArray? = account.chaincode.toByteArray()
+        ) = URHDKey(
+            privateKey = false,
+            key = key,
+            chainCode = chainCode,
+            useInfo = URCoinInfo(CryptoCoinInfo.Type.BITCOIN, CryptoCoinInfo.Network.MAINNET),
+            origin = URKeypath(
+                listOf(IndexPathComponent(48, true), IndexPathComponent(0, true), IndexPathComponent(0, true), IndexPathComponent(2, true)),
+                "%08x".format(master.fingerprint()).hexToByteArray(),
+                4
+            ),
+            children = null,
+            parentFingerprint = null
+        )
+    }
+
+    private companion object {
+        /** BIP-32 test vector 5: key data off the curve. */
+        val OFF_CURVE: ByteArray = Base58.decode(
+            "xpub661MyMwAqRbcEYS8w7XLSVeEsBXy79zSzH1J8vCdxAZningWLdN3zgtU6Q5JXayek4PRsn35jii4veMimro1xefsM58PgBMrvdYre8QyULY"
+        ).copyOfRange(45, 78)
     }
 
     // BIP-39 test vectors only
@@ -109,27 +139,58 @@ class CryptoOutputKeysTest {
     }
 
     @Test
-    fun aKeyThatCantBeWrittenAsAKeyExpressionIsRefused() {
+    fun aKeyThatCantBeWrittenAsAKeyExpressionIsRefusedForWhatItLacks() {
         // Tagged 303 and read by the library, but with no usable key expression in the descriptor
-        // text; it must not leave a wallet of the other two keys
-        val offCurve = Base58.decode(
-            "xpub661MyMwAqRbcEYS8w7XLSVeEsBXy79zSzH1J8vCdxAZningWLdN3zgtU6Q5JXayek4PRsn35jii4veMimro1xefsM58PgBMrvdYre8QyULY"
-        ).copyOfRange(45, 78) // BIP-32 test vector 5: a public key off the curve
+        // text; it must not leave a wallet of the other two keys, and the refusal names the reason.
+        // Each used to reach the import as an empty place, refused as a key with no origin.
         for ((label, middle) in listOf(
-            "no origin" to b.hdKey(withOrigin = false),
             "32 bytes of key data" to b.hdKey(key = b.account.publickeybytes.toByteArray().copyOfRange(1, 33)),
-            "a point off the curve" to b.hdKey(key = offCurve),
-            // Not to be written with a chain code of zeros, whose children no other signer derives
-            "no chain code" to b.hdKey(chainCode = null)
+            "a point off the curve" to b.hdKey(key = OFF_CURVE),
         )) {
-            when (val payload = scan(2, listOf(a.hdKey(), middle, c.hdKey()))) {
-                is ScannedPayload.MultisigSetup -> {
-                    val imported = import(payload)
-                    assertTrue("$label: imported as ${(imported as? Result.Success)?.value?.config?.n} keys", imported is Result.Error)
-                }
-                else -> assertTrue("$label: $payload", payload is ScannedPayload.Invalid)
-            }
+            assertRefusedBecause(label, scan(2, listOf(a.hdKey(), middle, c.hdKey())), "Key 2 of this multisig QR code isn't a valid public key.")
         }
+        // Not to be written with a chain code of zeros, whose children no other signer derives
+        assertRefusedBecause(
+            "no chain code", scan(2, listOf(a.hdKey(), b.hdKey(chainCode = null), c.hdKey())),
+            "Key 2 of this multisig QR code has no chain code, so no addresses can be derived from it."
+        )
+
+        // A key without an origin is written as it is, and the import says so
+        val payload = scan(2, listOf(a.hdKey(), b.hdKey(withOrigin = false), c.hdKey()))
+        assertTrue("no origin: $payload", payload is ScannedPayload.MultisigSetup)
+        val imported = import(payload as ScannedPayload.MultisigSetup)
+        assertTrue("no origin: $imported", imported is Result.Error && imported.error.startsWith("Key 2 has no origin."))
+    }
+
+    @Test
+    fun anOutputDescriptorsCosignerKeyIsCheckedTheSameWay() {
+        // ur:output-descriptor (BCR-2023-010): the keys sit in a list the source names as @0, @1, @2
+        for ((label, middle, because) in listOf(
+            Triple("no chain code", b.urKey(chainCode = null), "has no chain code"),
+            Triple("a point off the curve", b.urKey(key = OFF_CURVE), "isn't a valid public key"),
+        )) {
+            for (source in listOf("wsh(sortedmulti(2,@0,@1,@2))", "wsh(sortedmulti(2,@0/<0;1>/*,@1/<0;1>/*,@2/<0;1>/*))")) {
+                val record = UROutputDescriptor(source, keys = listOf(a.urKey(), middle, c.urKey()))
+                val payload = ScanPayloadClassifier.classify(AssembledQR.Ur(record.toUR(), isMultipart = false))
+                assertRefusedBecause("$label in $source", payload, "Key 2 of this multisig QR code $because")
+            }
+            // Numbered by place in the descriptor text, as the import numbers keys: @1 is written third
+            val record = UROutputDescriptor("wsh(sortedmulti(2,@0,@2,@1))", keys = listOf(a.urKey(), middle, c.urKey()))
+            val payload = ScanPayloadClassifier.classify(AssembledQR.Ur(record.toUR(), isMultipart = false))
+            assertRefusedBecause("$label as @1, written third", payload, "Key 3 of this multisig QR code $because")
+        }
+        // The control: the same record with all three keys whole is a setup of three keys
+        val whole = UROutputDescriptor("wsh(sortedmulti(2,@0,@1,@2))", keys = listOf(a.urKey(), b.urKey(), c.urKey()))
+        val payload = ScanPayloadClassifier.classify(AssembledQR.Ur(whole.toUR(), isMultipart = false))
+        assertTrue("$payload", payload is ScannedPayload.MultisigSetup)
+        val imported = import(payload as ScannedPayload.MultisigSetup)
+        assertTrue("$imported", imported is Result.Success && imported.value.config.n == 3)
+    }
+
+    private fun assertRefusedBecause(label: String, payload: ScannedPayload, because: String) {
+        assertRefused(label, payload)
+        val reason = (payload as ScannedPayload.Invalid).reason
+        assertTrue("$label: $reason", reason.startsWith(because))
     }
 
     @Test

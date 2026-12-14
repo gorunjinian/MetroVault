@@ -25,6 +25,7 @@ import com.gorunjinian.vaultovich.BIP39Wordlist
 import com.gorunjinian.vaultovich.Bip322
 import com.gorunjinian.vaultovich.Bitcoin
 import com.gorunjinian.vaultovich.Block
+import com.gorunjinian.vaultovich.Crypto
 import com.gorunjinian.vaultovich.Descriptor
 import com.gorunjinian.vaultovich.DeterministicWallet
 import com.gorunjinian.vaultovich.MnemonicCode
@@ -125,6 +126,8 @@ object ScanPayloadClassifier {
                         output.multiKey?.let { it.hdKeys + it.ecKeys }.orEmpty()
                     privateKeyRecord(keys)?.let { return it }
                     incompleteMultisigKeys(item, output)?.let { return it }
+                    output.multiKey?.let { unusableCosignerKey(it.hdKeys) }?.let { return it }
+                    keyWithoutChainCode(listOfNotNull(output.hdKey))?.let { return it }
                     val descriptor = URDescriptors.fromCryptoOutput(output)
                         ?: return unsupported("This output descriptor has no usable keys.")
                     classifyDescriptor(descriptor, walletName = null)
@@ -134,6 +137,13 @@ object ScanPayloadClassifier {
                     privateKeyRecord(record.keys.orEmpty())?.let { return it }
                     // The name becomes the wallet's suggested name, so it is no place for a secret either
                     record.name?.let { ScannedSecrets.privateKey(it) }?.let { return it }
+                    val hdKeys = URDescriptors.hdKeysInSourceOrder(record)
+                    if (URDescriptors.isMultisig(record)) {
+                        // Numbered as the import numbers them, by place in the descriptor text
+                        unusableCosignerKey(hdKeys)?.let { return it }
+                    } else {
+                        keyWithoutChainCode(hdKeys.filterNotNull())?.let { return it }
+                    }
                     classifyDescriptor(
                         URDescriptors.fromOutputDescriptor(record),
                         walletName = record.name?.trim()?.takeIf { it.isNotEmpty() }
@@ -143,10 +153,14 @@ object ScanPayloadClassifier {
                 "hdkey" -> hdKeysPayload(listOf(URHDKey.fromCbor(cbor(ur))), fallbackFingerprint = null)
                 "crypto-account" -> {
                     val account = CryptoAccount.fromCbor(cbor(ur))
+                    keyWithoutChainCode(account.outputDescriptors.flatMap { listOfNotNull(it.hdKey) + it.multiKey?.hdKeys.orEmpty() })
+                        ?.let { return it }
                     accountPayload(account.outputDescriptors.mapNotNull { URDescriptors.fromCryptoOutput(it) }, account.masterFingerprint)
                 }
                 "account-descriptor" -> {
                     val account = URAccountDescriptor.fromCbor(cbor(ur))
+                    keyWithoutChainCode(account.outputDescriptors.flatMap { URDescriptors.hdKeysInSourceOrder(it).filterNotNull() })
+                        ?.let { return it }
                     accountPayload(account.outputDescriptors.map { URDescriptors.fromOutputDescriptor(it) }, account.masterFingerprint)
                 }
                 "crypto-bip39" -> seedFromWords(CryptoBip39.fromCbor(cbor(ur)).words, SeedFormat.UR_BIP39)
@@ -173,8 +187,9 @@ object ScanPayloadClassifier {
      * doesn't compare the threshold with the number of keys; the descriptor is built from the HD
      * keys. A key under any other tag, untagged, or an EC key would leave the wallet without
      * saying so. So the raw key list of [item] is read too: every item an HD key, all of them
-     * read, and the threshold between 1 and their number. A key that is read but can't be written
-     * as a key expression (no origin, not a 33-byte point) is refused by the multisig import.
+     * read, and the threshold between 1 and their number. A key that is read but can't be a
+     * cosigner's (no chain code, not a public key) is refused next ([unusableCosignerKey]); one
+     * without an origin, by the multisig import.
      */
     private fun incompleteMultisigKeys(item: CborItem, output: CryptoOutput): ScannedPayload.Invalid? {
         val multiKey = output.multiKey ?: return null
@@ -197,6 +212,47 @@ object ScanPayloadClassifier {
             )
         }
         return null
+    }
+
+    /**
+     * The refusal for the first HD key in a multisig record's [keys] that can't be a cosigner's, or
+     * null. Key data that isn't a compressed point on the curve is no public key, and a key without
+     * a chain code is one nothing may be derived from (BCR-2020-007), while a cosigner's addresses
+     * are. [URDescriptors] can write neither, and the empty place it leaves in the descriptor
+     * text would reach the import as a key without an origin, so the key is named here instead.
+     * [keys] are in the order the descriptor text lists them, numbered from 1 as the import numbers
+     * them; a null is a key of another kind.
+     */
+    private fun unusableCosignerKey(keys: List<CryptoHDKey?>): ScannedPayload.Invalid? {
+        keys.forEachIndexed { index, key ->
+            val problem = when {
+                key == null -> null
+                !Crypto.isPubKeyCompressed(key.key) || !Crypto.isPubKeyValid(key.key) -> "isn't a valid public key"
+                key.chainCode == null -> "has no chain code, so no addresses can be derived from it"
+                else -> null
+            }
+            if (problem != null) {
+                return unsupported(
+                    "Key ${index + 1} of this multisig QR code $problem. Export the setup again from your coordinator."
+                )
+            }
+        }
+        return null
+    }
+
+    /**
+     * The refusal for a single-key record among [keys] that has no chain code, or null. Such a key
+     * is one nothing may be derived from (BCR-2020-007), so it isn't an extended public key:
+     * neither its addresses nor whether it is a wallet's own can be worked out from it.
+     * [URDescriptors.formatHDKey] writes no key for it; refused here so the reason is named.
+     */
+    private fun keyWithoutChainCode(keys: List<CryptoHDKey>): ScannedPayload.Invalid? {
+        if (keys.none { it.chainCode == null }) return null
+        return ScannedPayload.Invalid(
+            InvalidKind.EXTENDED_KEY,
+            "A key in this QR code has no chain code, so it isn't an extended public key and no " +
+                "addresses can be derived from it. Export the key again from its wallet."
+        )
     }
 
     /** `ur:bytes` is generic: sniff for a PSBT, then a transaction, then text. */
@@ -455,6 +511,7 @@ object ScanPayloadClassifier {
 
     private fun hdKeysPayload(hdKeys: List<CryptoHDKey>, fallbackFingerprint: String?): ScannedPayload {
         if (hdKeys.any { it.isPrivateKey }) return ScannedSecrets.EXTENDED_PRIVATE_KEY
+        keyWithoutChainCode(hdKeys)?.let { return it }
         val keys = hdKeys.map { hdKey ->
             val expression = KEY_EXPRESSION.find(URDescriptors.formatHDKey(hdKey))
                 ?: return unsupported("This key record has no usable extended public key.")

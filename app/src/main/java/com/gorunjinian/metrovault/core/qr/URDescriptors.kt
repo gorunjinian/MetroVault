@@ -55,7 +55,7 @@ object URDescriptors {
     fun fromOutputDescriptor(descriptor: UROutputDescriptor): String {
         val keys = descriptor.keys.orEmpty()
         if (keys.isEmpty()) return descriptor.source
-        val isMultisig = descriptor.source.contains("multi(")
+        val isMultisig = isMultisig(descriptor)
         return KEY_PLACEHOLDER.replace(descriptor.source) { match ->
             when (val key = keys.getOrNull(match.groupValues[1].toInt())) {
                 is CryptoHDKey -> if (isMultisig) {
@@ -69,18 +69,29 @@ object URDescriptors {
         }
     }
 
+    /** Whether [descriptor]'s HD keys are cosigners' keys, written as [formatMultisigKey] writes them. */
+    fun isMultisig(descriptor: UROutputDescriptor): Boolean = descriptor.source.contains("multi(")
+
+    /**
+     * The HD keys [descriptor]'s source names, in the order it names them, which is the order
+     * the descriptor text lists them in; a null for a placeholder naming no HD key.
+     */
+    fun hdKeysInSourceOrder(descriptor: UROutputDescriptor): List<CryptoHDKey?> {
+        val keys = descriptor.keys.orEmpty()
+        return KEY_PLACEHOLDER.findAll(descriptor.source).map { keys.getOrNull(it.groupValues[1].toInt()) as? CryptoHDKey }.toList()
+    }
+
     /**
      * A multisig cosigner's key expression. A key record without a children path stands for the
      * cosigner's receive and change chains: Sparrow writes its multisig keys that way and reads
      * absent children as the standard chains. Such a key is written with the step `<0;1>` and a
      * wildcard after it, so the descriptor names the chains the wallet derives rather than one
      * fixed key, unless [childrenInSource]: an output descriptor's source that writes the
-     * children after the key's placeholder. A key record without a chain code is one nothing is
-     * to be derived from (BCR-2020-007), so it can't stand for a cosigner's chains: it is written
-     * as nothing, which the descriptor reader refuses, rather than with a chain code of zeros.
+     * children after the key's placeholder. A key [formatHDKey] can't write (no chain code, say)
+     * is written as nothing, which the descriptor reader refuses. The scan refuses such a key
+     * first and names it (`ScanPayloadClassifier.unusableCosignerKey`).
      */
     private fun formatMultisigKey(hdKey: CryptoHDKey, childrenInSource: Boolean = false): String {
-        if (hdKey.chainCode == null) return ""
         val key = formatHDKey(hdKey)
         val defaultChildren = !childrenInSource && hdKey.children?.path.isNullOrEmpty()
         return if (key.isNotEmpty() && defaultChildren) "$key/<0;1>/*" else key
@@ -91,8 +102,15 @@ object URDescriptors {
      * depth, child number and parent field are rebuilt from the origin path and source
      * fingerprint, as the multisig import has always done; descriptor consumers read only the
      * key and chain code.
+     *
+     * A key record without a chain code is one nothing may be derived from (BCR-2020-007), so it
+     * is no extended public key and is written as nothing. A chain code of zeros in its place
+     * would make an xpub of another key: its addresses would be no one's, and a wallet would not
+     * know it as its own. The scan refuses such a key before it gets here
+     * (`ScanPayloadClassifier.keyWithoutChainCode`).
      */
     fun formatHDKey(hdKey: CryptoHDKey): String {
+        val chainCodeBytes = hdKey.chainCode ?: return ""
         val sb = StringBuilder()
 
         val origin = hdKey.origin
@@ -111,7 +129,6 @@ object URDescriptors {
         val isTestnet = hdKey.useInfo?.resolvedNetwork == CryptoCoinInfo.Network.TESTNET
 
         val keyBytes = hdKey.key
-        val chainCodeBytes = hdKey.chainCode ?: ByteArray(32)
 
         if (keyBytes.size == 33 && chainCodeBytes.size == 32) {
             try {
