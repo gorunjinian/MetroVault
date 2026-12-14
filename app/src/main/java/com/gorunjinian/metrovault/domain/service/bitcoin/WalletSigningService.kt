@@ -171,6 +171,8 @@ class WalletSigningService(
 
         val scriptType = DerivationPaths.getScriptType(walletState.derivationPath)
         val accountPath = KeyPath(walletState.derivationPath)
+        // One scope for both stages: the silent-payment sender sums only keys the signer will use
+        val scope = singleSigScope(walletState.derivationPath, messageSigning)
 
         // The BIP-352 spend key, for resolving/signing inputs that spend received SP outputs.
         val spSpendPrivateKey = if (DerivationPaths.getPurpose(walletState.derivationPath) == 352) {
@@ -183,7 +185,7 @@ class WalletSigningService(
         // derive the real taproot outputs from our input keys and splice them in before signing.
         // The output scripts are committed to in every input's sighash, so this must run first.
         // The spend key lets it resolve inputs that are themselves received SP outputs.
-        val psbtToSign = when (val resolved = resolveSilentPayments(psbtString, masterPrivateKey, accountPrivateKey, scriptType, isTestnet, spSpendPrivateKey)) {
+        val psbtToSign = when (val resolved = resolveSilentPayments(psbtString, masterPrivateKey, accountPrivateKey, scriptType, isTestnet, spSpendPrivateKey, scope)) {
             is Either.Left -> return SigningResult.Failure(SigningError.SILENT_PAYMENT_REJECTED, resolved.value)
             is Either.Right -> resolved.value
         }
@@ -212,7 +214,7 @@ class WalletSigningService(
             accountPath,
             trustWitnessUtxo = trustWitnessUtxo,
             acceptNothingToSign = spInputsSigned,
-            scope = singleSigScope(walletState.derivationPath, messageSigning),
+            scope = scope,
         )
 
         return when (signingResult) {
@@ -290,6 +292,8 @@ class WalletSigningService(
      *
      * Scope: single-sig only. Multi-sig SP sending is collaborative (needs every cosigner's input
      * keys to derive the shared secret) and is deliberately out of scope.
+     *
+     * @param scope the signer's, so that every input key in the sum is one it will sign with
      */
     private fun resolveSilentPayments(
         psbtString: String,
@@ -297,12 +301,13 @@ class WalletSigningService(
         accountPrivateKey: DeterministicWallet.ExtendedPrivateKey,
         scriptType: ScriptType,
         isTestnet: Boolean,
-        spSpendPrivateKey: PrivateKey? = null,
+        spSpendPrivateKey: PrivateKey?,
+        scope: SingleSigSigningScope?,
     ): Either<String, String> {
         val parsed = PsbtUtils.parsePsbt(psbtString) ?: return Either.Right(psbtString)
         if (!SilentPaymentSender.hasSilentPaymentRecipients(parsed)) return Either.Right(psbtString)
 
-        return when (val result = SilentPaymentSender.resolve(parsed, masterPrivateKey, accountPrivateKey, scriptType, isTestnet, spSpendPrivateKey)) {
+        return when (val result = SilentPaymentSender.resolve(parsed, masterPrivateKey, accountPrivateKey, scriptType, isTestnet, spSpendPrivateKey, scope)) {
             is Either.Right -> {
                 val bytes = Psbt.write(result.value).toByteArray()
                 Either.Right(android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))

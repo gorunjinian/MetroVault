@@ -75,6 +75,21 @@ sealed class SilentPaymentError {
         override val message = "Could not resolve the signing key for input $outpoint."
     }
 
+    /**
+     * SP-eligible inputs whose keys come from this wallet's seed but that the open wallet doesn't
+     * sign: another account or address type, or its own key in a script it doesn't make. The
+     * refusals are the signer's ([InputSigningRefusal.OutsideWallet],
+     * [InputSigningRefusal.NotWalletScript]), from the same `SingleSigSigningScope`. The outputs
+     * are derived from the keys of every eligible input together, so the whole payment is refused,
+     * rather than derived from keys the signer then refuses to use.
+     */
+    data class InputsOutsideWallet(val refusals: List<InputSigningRefusal>) : SilentPaymentError() {
+        override val message: String
+            get() = InputSigningRefusal.describe(refusals) + "\n\nA silent payment's outputs are " +
+                "worked out from the keys of all its inputs together, so MetroVault sends one only " +
+                "when every input is this wallet's own coin, and refused this one as a whole."
+    }
+
     /** BIP-374 DLEQ proof generation failed (statistically negligible for honest inputs). */
     data object ProofGenerationFailed : SilentPaymentError() {
         override val message = "Could not generate the silent payment ownership proof."

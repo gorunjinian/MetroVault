@@ -811,8 +811,10 @@ class   Wallet(context: Context) : WalletPassphrases, MultisigImportWallet {
                 DerivationPaths.isTestnet(state.derivationPath),
             ).spendPrivateKey
         } else null
+        // The scope Sign PSBT signs within, so the review derives outputs only as signing will
         return SilentPaymentDisplayContext(
-            master, account, DerivationPaths.getScriptType(state.derivationPath), spendKey
+            master, account, DerivationPaths.getScriptType(state.derivationPath), spendKey,
+            WalletSigningService.singleSigScope(state.derivationPath, messageSigning = false),
         )
     }
 

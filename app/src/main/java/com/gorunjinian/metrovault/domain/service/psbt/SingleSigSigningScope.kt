@@ -22,8 +22,19 @@ import com.gorunjinian.vaultovich.silentpayments.Bip374Fields
  * address types, multisig setups), and a transaction names none of them, so a key being the seed's
  * does not make an input the open wallet's. The signer checks every key it resolves here before it
  * signs. An input outside the wallet is refused with the reason, and the wallet's own inputs are
- * still signed. A received silent payment is left to the receive pre-stage that signed it
- * ([isReceivedSilentPayment]). A multisig wallet is checked by `MultisigChangeValidator` instead.
+ * still signed. The silent-payment sender checks the keys it sums here too, and refuses the whole
+ * payment for such an input, since its outputs depend on every input's key. A received silent
+ * payment is left to the receive pre-stage that signed it ([isReceivedSilentPayment]). A multisig
+ * wallet is checked by `MultisigChangeValidator` instead.
+ *
+ * The key check holds whatever the PSBT says, since it decides which private key signs. The script
+ * check compares the script the PSBT says the input spends, and that binds only when the signature
+ * commits to it: always for taproot (BIP-341 signs every spent script) and for a legacy input
+ * (its previous transaction is checked against the txid). A segwit v0 signature commits only to
+ * its scriptCode (BIP-143), which is the same for P2WPKH and P2SH-P2WPKH of one key, and for a
+ * P2WSH whose witness script is that P2PKH template. So when the previous transaction isn't
+ * required (a single input, or "Sign Anyway"), a PSBT that names the wrong one of those scripts
+ * still gets a signature that spends the other. The key in it is still one of this wallet's.
  */
 class SingleSigSigningScope(
     private val accountPath: KeyPath,

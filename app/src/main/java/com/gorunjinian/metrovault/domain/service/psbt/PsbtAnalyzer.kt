@@ -214,7 +214,7 @@ internal object PsbtAnalyzer {
 
         val resolved = SilentPaymentSender.resolve(
             psbt, context.masterPrivateKey, context.accountPrivateKey, context.scriptType, isTestnet,
-            context.spendPrivateKey
+            context.spendPrivateKey, context.scope
         )
         if (resolved is Either.Right) {
             val resolvedTx = resolved.value.global.tx
