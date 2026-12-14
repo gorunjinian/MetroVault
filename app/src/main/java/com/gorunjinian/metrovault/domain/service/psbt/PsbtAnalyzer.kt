@@ -37,21 +37,20 @@ internal object PsbtAnalyzer {
 
     /**
      * Whether [psbt] is complete. Every input must have what [analyzeInputSignatures] counts as
-     * enough, the same count the review screen shows:
+     * enough, the same count the review screen shows, all of it signatures that verify:
      * - Single-sig: a signature by the key its P2WPKH or P2PKH script pays to (or a taproot key-path signature)
      * - Multi-sig: at least m signatures by keys in its m-of-n script, which the spent output must hash
-     * - Already finalized: a final scriptSig or witness
+     * - Already finalized: a final scriptSig and witness that spend its output
      * - Missing UTXO data: never
      *
      * Then [PsbtFinalizer] must turn it into a transaction that passes standard script validation.
-     * That is the only place the signatures themselves are verified, so the count alone would still
-     * offer the finalized view for 64 junk bytes on a taproot input, or for a script the finalizer
-     * can't build (a segwit input known only by its previous transaction), and the view would then
-     * fail.
+     * The count can't tell whether the finalizer can build an input's script: it can't for a
+     * segwit input known only by its previous transaction, which vaultovich reads as a non-witness
+     * input that takes no witness.
      */
     internal fun canFinalize(psbt: Psbt): Boolean =
-        psbt.inputs.all { input ->
-            val info = analyzeInputSignatures(input)
+        psbt.inputs.indices.all { index ->
+            val info = analyzeInputSignatures(psbt, index)
             info.currentSignatures >= info.requiredSignatures
         } && PsbtFinalizer.finalizePsbt(psbt) is PsbtFinalizer.FinalizePsbtResult.Success
 
@@ -101,8 +100,9 @@ internal object PsbtAnalyzer {
                 val inputAddress = input?.let { PsbtUtils.getInputScriptPubKey(it) }
                     ?.let { PsbtUtils.describeScript(it, chainHash) } ?: "Unknown"
 
-                // Analyze input for multisig and signature count
-                val (inputIsMultisig, inputM, inputN, sigCount) = analyzeInputSignatures(input)
+                // Analyze input for multisig and signature count, against the PSBT's own
+                // transaction: signatures sign it, not the one with silent payments resolved
+                val (inputIsMultisig, inputM, inputN, sigCount) = analyzeInputSignatures(psbt, index)
 
                 if (inputIsMultisig) {
                     isMultisig = true
@@ -233,109 +233,109 @@ internal object PsbtAnalyzer {
     }
 
     /**
-     * Analyzes a PSBT input for multisig information and signature count.
+     * The multisig information and signature count of input [index] of [psbt]. Only signatures
+     * that sign the transaction count ([PsbtSignatureVerifier]), and only by the keys the input's
+     * script is locked to: a PSBT may carry PSBT_IN_PARTIAL_SIG entries under any key at all, with
+     * any bytes as the signature, and PSBT_IN_TAP_KEY_SIG on any witness input. Counting by key, or
+     * by entry, showed a stranger's signature or junk bytes as the input's own, and a multisig input
+     * as "2 of 2, ready to broadcast" that no cosigner had signed (#32).
+     *
+     * An input that declares a sighash type and carries a signature of another type counts none:
+     * BIP-174 forbids finalizing it ([PsbtSignatureVerifier.hasSignatureOfAnotherSighashType]).
      *
      * @return InputSignatureInfo with (isMultisig, m, n, currentSignatureCount)
      */
-    fun analyzeInputSignatures(input: Input?): InputSignatureInfo {
-        if (input == null) return InputSignatureInfo(false, 1, 1, 0)
-
-        return when (input) {
+    fun analyzeInputSignatures(psbt: Psbt, index: Int): InputSignatureInfo {
+        val input = psbt.inputs.getOrNull(index) ?: return InputSignatureInfo(false, 1, 1, 0)
+        val info = when (input) {
             is Input.WitnessInput.PartiallySignedWitnessInput -> {
                 // Check witness script for multisig pattern
                 val witnessScript = input.witnessScript
                 if (witnessScript != null) {
-                    scriptSignatures(input, witnessScript)
+                    scriptSignatures(psbt, index, witnessScript)
                 } else {
                     // Single-sig: P2WPKH, P2SH-P2WPKH or a taproot key path
-                    InputSignatureInfo(false, 1, 1, singleKeySignatures(input))
+                    InputSignatureInfo(false, 1, 1, singleKeySignatures(psbt, index))
                 }
             }
             is Input.NonWitnessInput.PartiallySignedNonWitnessInput -> {
                 // Check redeem script for multisig pattern
                 val redeemScript = input.redeemScript
                 if (redeemScript != null) {
-                    scriptSignatures(input, redeemScript)
+                    scriptSignatures(psbt, index, redeemScript)
                 } else {
                     // Single-sig P2PKH
-                    InputSignatureInfo(false, 1, 1, singleKeySignatures(input))
+                    InputSignatureInfo(false, 1, 1, singleKeySignatures(psbt, index))
                 }
             }
-            // Finalized: signed only if it carries the final scriptSig or witness that spends it
+            // Finalized: signed only if its final scriptSig and witness spend its output
             is Input.WitnessInput.FinalizedWitnessInput,
             is Input.NonWitnessInput.FinalizedNonWitnessInput,
-            is Input.FinalizedInputWithoutUtxo -> InputSignatureInfo(false, 1, 1, finalizedSignatures(input))
+            is Input.FinalizedInputWithoutUtxo ->
+                InputSignatureInfo(false, 1, 1, if (PsbtSignatureVerifier.verifiesFinalScripts(psbt, index)) 1 else 0)
             is Input.PartiallySignedInputWithoutUtxo -> {
                 InputSignatureInfo(false, 1, 1, 0)
             }
         }
+        return if (PsbtSignatureVerifier.hasSignatureOfAnotherSighashType(input)) info.copy(currentSignatures = 0) else info
     }
 
     /**
-     * The count for an input whose keys sit in [script], its witness script or else its redeem
-     * script: by the script's keys when it is an m-of-n multisig the spent output hashes, else as a
-     * single-key input. A multisig script the output doesn't hash says nothing about who must sign:
-     * a coordinator could attach `OP_1 <stranger> OP_1 OP_CHECKMULTISIG` to any input and have the
-     * stranger's signature read as "1 of 1".
+     * The count for input [index], whose keys sit in [script], its witness script or else its
+     * redeem script: by [multisigSignatures] when it is an m-of-n multisig the spent output hashes,
+     * else as a single-key input. A multisig script the output doesn't hash says nothing about who
+     * must sign: a coordinator could attach `OP_1 <stranger> OP_1 OP_CHECKMULTISIG` to any input
+     * and have the stranger's signature read as "1 of 1".
      */
-    private fun scriptSignatures(input: Input, script: List<ScriptElt>): InputSignatureInfo {
+    private fun scriptSignatures(psbt: Psbt, index: Int, script: List<ScriptElt>): InputSignatureInfo {
         val (isMs, m, n) = parseMultisigScript(script)
+        val input = psbt.inputs[index]
         return when {
-            !isMs -> InputSignatureInfo(false, 1, 1, singleKeySignatures(input))
-            committedProgram(input) == null -> InputSignatureInfo(false, 1, 1, 0)
-            else -> InputSignatureInfo(true, m, n, countSignaturesByScriptKeys(input.partialSigs, script))
+            !isMs -> InputSignatureInfo(false, 1, 1, singleKeySignatures(psbt, index))
+            PsbtSignatureVerifier.signingScript(input) == null -> InputSignatureInfo(false, 1, 1, 0)
+            else -> InputSignatureInfo(true, m, n, multisigSignatures(psbt, index).size)
         }
     }
 
     /**
-     * The serialized script that holds [input]'s keys: the spent output script, behind P2SH the
-     * redeem script, and behind P2WSH the witness script. Null when the spent output is unknown, or
-     * when the PSBT supplies a redeem or witness script that the layer below doesn't hash. BIP-174
-     * asks the same of a signer: "If a redeemScript is provided, the scriptPubKey must be for that
-     * redeemScript", and "If a witnessScript is provided, the scriptPubKey or the redeemScript must
-     * be for that witnessScript".
+     * The signature count of input [index] with a single key: 1 for a valid taproot key-path
+     * signature on a P2TR output, or for a [singleKeySignature], else 0.
      */
-    private fun committedProgram(input: Input): ByteArray? {
-        val spent = PsbtUtils.getInputScriptPubKey(input)?.toByteArray() ?: return null
-        val redeemScript = input.redeemScript
-        var program = when {
-            redeemScript == null -> spent
-            Script.write(Script.pay2sh(redeemScript)).contentEquals(spent) -> Script.write(redeemScript)
-            else -> return null
-        }
-        val witnessScript = input.witnessScript
-        if (witnessScript != null) {
-            if (!Script.write(Script.pay2wsh(witnessScript)).contentEquals(program)) return null
-            program = Script.write(witnessScript)
-        }
-        return program
+    private fun singleKeySignatures(psbt: Psbt, index: Int): Int = when {
+        PsbtSignatureVerifier.verifiesKeyPathSignature(psbt, index) -> 1
+        singleKeySignature(psbt, index) != null -> 1
+        else -> 0
     }
 
     /**
-     * The signature count of an input with a single key: 1 for a taproot key-path signature on a
-     * P2TR output, or for a [singleKeySignature], else 0. A PSBT may carry PSBT_IN_PARTIAL_SIG
-     * entries under any key at all, and PSBT_IN_TAP_KEY_SIG on any witness input; counting them
-     * showed a stranger's signature, or 64 bytes of anything, as the input's own. The signatures
-     * themselves are not verified.
+     * The valid partial signature of input [index] by the key it is locked to, with that key: the
+     * key a P2WPKH or P2PKH script pays to, natively, behind P2SH or as the witness script
+     * ([PsbtSignatureVerifier.signingScript]). Null when no partial signature by that key verifies.
+     * Any other script, even one that pushes the key (P2PK, `<A> OP_CHECKSIGVERIFY <B> OP_CHECKSIG`,
+     * a bare multisig output), has no single key whose signature completes it.
      */
-    private fun singleKeySignatures(input: Input): Int {
-        val spent = PsbtUtils.getInputScriptPubKey(input)?.toByteArray() ?: return 0
-        // PSBT_IN_TAP_KEY_SIG is read from any witness input; BIP-371 defines it for key path
-        // spending a Taproot output only
-        if (input.taprootKeySignature != null && runCatching { Script.isPay2tr(spent) }.getOrDefault(false)) return 1
-        return if (singleKeySignature(input) != null) 1 else 0
+    internal fun singleKeySignature(psbt: Psbt, index: Int): Pair<PublicKey, ByteVector>? {
+        val input = psbt.inputs.getOrNull(index) ?: return null
+        val script = PsbtSignatureVerifier.signingScript(input) ?: return null
+        return input.partialSigs.entries.firstOrNull { (key, sig) ->
+            paysTo(script.program, key) && PsbtSignatureVerifier.verifiesPartialSignature(psbt, index, script, key, sig)
+        }?.toPair()
     }
 
     /**
-     * The partial signature by the key [input] is locked to, with that key: the key a P2WPKH or
-     * P2PKH script pays to, natively, behind P2SH or as the witness script ([committedProgram]).
-     * Null when no partial signature is by that key. Any other script, even one that pushes the
-     * key (P2PK, `<A> OP_CHECKSIGVERIFY <B> OP_CHECKSIG`, a bare multisig output), has no single
-     * key whose signature completes it. The signature itself is not verified.
+     * The valid partial signatures of input [index] by the keys of its m-of-n multisig script, the
+     * one [PsbtSignatureVerifier.signingScript] finds the spent output committing to. Empty when
+     * that script is unknown or not a multisig.
      */
-    internal fun singleKeySignature(input: Input): Pair<PublicKey, ByteVector>? {
-        val program = committedProgram(input) ?: return null
-        return input.partialSigs.entries.firstOrNull { (key, _) -> paysTo(program, key) }?.toPair()
+    internal fun multisigSignatures(psbt: Psbt, index: Int): Map<PublicKey, ByteVector> {
+        val input = psbt.inputs.getOrNull(index) ?: return emptyMap()
+        val script = PsbtSignatureVerifier.signingScript(input) ?: return emptyMap()
+        val elements = runCatching { Script.parse(script.program) }.getOrNull() ?: return emptyMap()
+        if (!parseMultisigScript(elements).first) return emptyMap()
+        val keys = elements.filterIsInstance<OP_PUSHDATA>().map { it.data }.toSet()
+        return input.partialSigs.filter { (key, sig) ->
+            key.value in keys && PsbtSignatureVerifier.verifiesPartialSignature(psbt, index, script, key, sig)
+        }
     }
 
     /** Whether [program], a serialized script, is exactly the P2WPKH or the P2PKH script of [key]. */
@@ -344,27 +344,11 @@ internal object PsbtAnalyzer {
             Script.write(Script.pay2pkh(key)).contentEquals(program)
 
     /**
-     * 1 for a finalized input that carries the final scriptSig or witness spending it, or that
-     * spends a pay-to-anchor output, which needs neither; else 0. A PSBT can mark an input final
-     * with an empty one, which the finalized transaction could not spend.
-     */
-    private fun finalizedSignatures(input: Input): Int {
-        val hasFinalScript = input.scriptWitness?.stack.orEmpty().isNotEmpty() || input.scriptSig.orEmpty().isNotEmpty()
-        val spendsAnchor = PsbtUtils.getInputScriptPubKey(input)?.toByteArray()?.contentEquals(Script.write(Script.pay2anchor)) == true
-        return if (hasFinalScript || spendsAnchor) 1 else 0
-    }
-
-    /**
-     * Counts the partial signatures made by keys that [script] actually pushes. The PSBT may carry
-     * signatures from any key at all, and counting those would let a coordinator make a multisig
-     * input read "2 of 2 signatures" when none of its keys has signed.
-     */
-    private fun countSignaturesByScriptKeys(partialSigs: Map<PublicKey, ByteVector>, script: List<ScriptElt>): Int =
-        partialSigs.keys.count { key -> script.any { it is OP_PUSHDATA && it.data == key.value } }
-
-    /**
      * Parses a script to detect m-of-n multisig pattern.
-     * Looks for: OP_m <pubkey1> <pubkey2> ... OP_n OP_CHECKMULTISIG
+     * Looks for exactly: OP_m <pubkey1> <pubkey2> ... <pubkeyn> OP_n OP_CHECKMULTISIG
+     *
+     * Anything else between OP_m and OP_n is no multisig: OP_CHECKMULTISIG would not read n keys
+     * there, and an OP_CODESEPARATOR would change what its signatures hash.
      *
      * @return Triple of (isMultisig, m, n)
      */
@@ -379,7 +363,9 @@ internal object PsbtAnalyzer {
             val m = opNumToInt(script.firstOrNull())
             val n = opNumToInt(script.getOrNull(script.size - 2))
 
-            if (m != null && n != null && m in 1..16 && n in 1..16 && m <= n) {
+            if (m != null && n != null && m in 1..16 && n in 1..16 && m <= n &&
+                script.size == n + 3 && script.subList(1, n + 1).all { it is OP_PUSHDATA }
+            ) {
                 Triple(true, m, n)
             } else {
                 Triple(false, 1, 1)
