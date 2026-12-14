@@ -75,9 +75,12 @@ object URDescriptors {
      * absent children as the standard chains. Such a key is written with the step `<0;1>` and a
      * wildcard after it, so the descriptor names the chains the wallet derives rather than one
      * fixed key, unless [childrenInSource]: an output descriptor's source that writes the
-     * children after the key's placeholder.
+     * children after the key's placeholder. A key record without a chain code is one nothing is
+     * to be derived from (BCR-2020-007), so it can't stand for a cosigner's chains: it is written
+     * as nothing, which the descriptor reader refuses, rather than with a chain code of zeros.
      */
     private fun formatMultisigKey(hdKey: CryptoHDKey, childrenInSource: Boolean = false): String {
+        if (hdKey.chainCode == null) return ""
         val key = formatHDKey(hdKey)
         val defaultChildren = !childrenInSource && hdKey.children?.path.isNullOrEmpty()
         return if (key.isNotEmpty() && defaultChildren) "$key/<0;1>/*" else key
