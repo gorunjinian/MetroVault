@@ -153,8 +153,8 @@ class SecureStorage(private val context: Context) {
         private const val KEY_DURESS_PASSWORD_HASH = "duress_password_hash"
 
         // Shared rejection text for any password that collides with one of the
-        // other passwords. Deliberately neutral: in decoy mode it must not
-        // reveal that a main vault or a duress password exists.
+        // other passwords. Kept neutral, although only a main session sets or
+        // changes passwords: a decoy session must never see it (#91).
         private const val PASSWORD_UNAVAILABLE = "This password is unavailable — choose a different one"
 
         // EncryptedSharedPreferences keeps its Tink keysets in the same file
@@ -381,6 +381,11 @@ class SecureStorage(private val context: Context) {
      * main, then decoy, then duress (they never collide anyway), and while
      * locked out only the duress password is acted on.
      *
+     * Only the main password clears the failed-attempt count (#90). The decoy
+     * password is the one given out under coercion: if it cleared the count,
+     * its holder could guess twice for free, unlock the decoy to start over,
+     * and never reach a lockout or the wipe.
+     *
      * @param recordFailure false for machine-originated attempts (e.g. a
      *   biometric-stored password) so they don't count toward lockout/wipe
      * @param allowDuress false for machine-originated attempts: only a human
@@ -431,7 +436,7 @@ class SecureStorage(private val context: Context) {
                     return PasswordVerification(success = false, interrupted = true)
                 }
                 upgradeLegacyRecord(prefs, key, record, masterKey)
-                loginAttemptManager.resetAttempts()
+                if (!isDecoy) loginAttemptManager.resetAttempts()
                 AppLog.d(TAG) { "Password verified, session initialized" }
                 return PasswordVerification(success = true, isDecoy = isDecoy)
             }
@@ -562,14 +567,17 @@ class SecureStorage(private val context: Context) {
     /**
      * Changes the decoy password with atomic transaction safety.
      *
+     * Only a main session offers this (#91). Refusing a new password that is
+     * already in use answers whether it is the main or the duress password,
+     * and accepting it would only move that answer to the next unlock, where
+     * a guess that is the main password opens the main vault. A decoy session
+     * could test guesses that way with no lockout and no wipe.
+     *
      * @return Pair<success, errorMessage>
      */
     fun changeDecoyPassword(oldPassword: String, newPassword: String): Pair<Boolean, String?> {
         if (DuressSession.isActive) return changePasswordInDuressSession(oldPassword, newPassword)
         if (!matchPasswordRecords(oldPassword).decoy) return false to "Current password is incorrect"
-        // Deliberately the same neutral message as the main-side check: in
-        // decoy mode this dialog is just "Change Password" and the error must
-        // not reveal that another vault or a duress password exists.
         val newMatch = matchPasswordRecords(newPassword)
         if (newMatch.main || newMatch.duress) {
             return false to PASSWORD_UNAVAILABLE
@@ -588,7 +596,9 @@ class SecureStorage(private val context: Context) {
     }
 
     /**
-     * Password change inside a duress session. Nothing on disk is involved and
+     * Password change inside a duress session. No screen offers one, since a
+     * duress session runs in decoy mode (see [changeDecoyPassword]); this
+     * keeps any call off the disk. Nothing on disk is involved and
      * the in-memory wallet blobs stay under the random session key, so only
      * the RAM verifier is replaced; from then on prompts accept the new
      * password only. The response mirrors a real change so the fake session

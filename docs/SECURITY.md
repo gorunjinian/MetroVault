@@ -107,7 +107,7 @@ which re-derives everything at the current count.
 │  Session initialized from   │   │  Record Failed Attempt      │
 │  the already-derived master │   │  Apply exponential backoff  │
 │  key (no second PBKDF2 run) │   │  (skipped for biometric-    │
-│  Reset attempt counter      │   │   originated attempts)      │
+│  Reset counter (main only)  │   │   originated attempts)      │
 │  Upgrade legacy record      │   └─────────────────────────────┘
 └─────────────────────────────┘
 ```
@@ -617,6 +617,11 @@ Changing a vault's password re-encrypts that vault's key material atomically:
    duress password, with a deliberately neutral error message that reveals
    neither. Checking the old and the new password each derives against all
    three records, so how long the change takes doesn't show what is set up
+6. Passwords are changed from a main session only. In a decoy session that
+   rejection would answer, with no lockout, whether a guess is the main or the
+   duress password. Accepting any new password instead would not help: once
+   the decoy password is set to a guess, unlocking with it opens the main
+   vault if the guess is the main password
 
 ---
 
@@ -790,14 +795,41 @@ does not shorten a lockout; the only way to reset the monotonic deadline is a
 full reboot, after which the wall-clock deadline still applies. This raises
 the cost of clock-manipulation attacks without requiring secure time.
 
+### Only the Main Password Resets the Count
+
+The failed-attempt count is cleared by an unlock with the main password and by
+a wipe, never by a decoy unlock (typed or by fingerprint). The decoy password
+is the one given out under coercion. If a decoy unlock cleared the count, its
+holder could guess at the main password twice with no delay, unlock the decoy
+to start over, and repeat without ever reaching a lockout or the optional wipe.
+
+The same holder must not get around the count from inside a decoy session
+either, so a decoy session shows neither the password settings (see
+[Password Change](#password-change)) nor the wipe setting, which it could
+otherwise switch off.
+
+Two costs follow, and both are accepted:
+
+- **Typos add up**: wrong passwords typed on days the decoy is used count
+  until the next main unlock, so lockouts can start sooner than "in a row"
+  suggests, and with the wipe on, four of them erase everything
+- **A tell for someone who knows the app**: after a decoy unlock the count
+  goes on from where it was, so a person who mistypes on purpose before and
+  after it can see that it was not a main unlock. The Security screen of a
+  decoy session already shows the same thing (see
+  [Plausible Deniability](#technical-implementation))
+
 ### Optional Data Wipe on Failed Logins
 
-Users can enable **"Wipe Data on Failed Login"** in Security settings. When
-enabled, the 4th consecutive failed password attempt permanently destroys all
-app data (see [What a Wipe Destroys](#what-a-wipe-destroys)). Failed attempts
-originating from biometric unlock never count toward this threshold. This is
-an explicit opt-in, protected by a confirmation dialog, intended for
-high-threat models where seizure of the device is the primary concern.
+Users can enable **"Wipe Data on Failed Login"** in the Security settings of
+a main session. When enabled, the 4th failed password attempt since the last
+main unlock permanently destroys all app data (see
+[What a Wipe Destroys](#what-a-wipe-destroys)); a decoy unlock doesn't reset
+the count (see [above](#only-the-main-password-resets-the-count)). Failed
+attempts originating from biometric unlock never count toward this threshold.
+This is an explicit opt-in, protected by a confirmation dialog, intended for
+high-threat models where seizure of the device is the primary concern. A decoy
+session doesn't show the setting, so it can't switch the wipe off.
 
 ### Duress Password and Biometric Duress Wipe
 
@@ -833,8 +865,8 @@ Behavior:
   password itself) is the only thing carried across the wipe, copied into the
   RAM store and discarded with the session. After a biometric duress unlock
   with no duress password set, any non-empty password is accepted, since
-  there is nothing the user could know. An in-session password change
-  replaces the RAM verifier only.
+  there is nothing the user could know. Like any decoy-mode session, a
+  duress session offers no password change.
 - **Always available**: the duress password is honored even while the
   rate limiter has locked the screen, and independently of the
   "Wipe Data on Failed Login" toggle. A person under coercion must never be
@@ -847,8 +879,9 @@ Behavior:
   that token is the trigger.
 - **Never collides**: it must differ from both vault passwords at the time it
   is set, and changing a vault password to the duress value is rejected with
-  the same neutral message used for main/decoy collisions, so decoy mode never
-  learns that a duress password exists. A collision would otherwise wipe the
+  the same neutral message used for main/decoy collisions. Only a main session
+  sets or changes passwords, so a decoy session can't use that rejection to
+  learn whether a duress password exists. A collision would otherwise wipe the
   device on a legitimate unlock.
 - **Storage**: only a verifier is stored (same PBKDF2 → HKDF record format as
   the vault passwords, in the main vault file). Nothing is encrypted under it,
@@ -867,8 +900,7 @@ Behavior:
   acted on. Every later password prompt does the same work too (confirming a
   sensitive action, enabling the fingerprint, changing a password), so its
   timing doesn't show whether the session is a main, decoy or duress one. A
-  duress session checks its in-memory record the same way, and its password
-  change repeats a real change's derivations.
+  duress session checks its in-memory record the same way.
 - **Safety net**: whenever the app starts, or a session ends, with no main
   password but vault, settings, biometric or lockout data still on disk (a
   duress session's settings writes, or a wipe cut short by a process kill),
@@ -929,11 +961,17 @@ MetroVault supports a **decoy password** feature for plausible deniability under
 - **Separate Storage**: Main and decoy data stored in different EncryptedSharedPreferences files
 - **Independent Keys**: Each password derives its own session key
 - **No Cross-References**: Decoy mode has no access to main wallet data
-- **Identical UX**: App behavior is indistinguishable between modes
+- **Same wallet screens, different Security screen**: wallets look and work
+  the same in both modes. The Security screen does not: a decoy session shows
+  only what concerns it (fingerprint unlock of the decoy, tap to copy) and none
+  of the password, duress or wipe settings, so someone who knows the app can
+  tell a decoy session from a main one there. Those settings would let a decoy
+  session weaken the main vault's protection: switch the wipe off, or test
+  guesses at the main and duress passwords through a password change (see
+  [Only the Main Password Resets the Count](#only-the-main-password-resets-the-count))
 - **Collision Prevention**: No two of the main, decoy and duress passwords can
-  ever be set (or changed) to the same value; the rejection message is
-  deliberately neutral so a decoy-mode user never learns that another vault or
-  a duress password exists
+  ever be set (or changed) to the same value. Only a main session sets or
+  changes passwords, so the rejection never reaches a decoy session
 - **Isolated Password Changes**: Changing either vault's password derives keys
   from that vault's own stored record and only re-encrypts that vault — the
   operation is independent of which vault the current session belongs to
