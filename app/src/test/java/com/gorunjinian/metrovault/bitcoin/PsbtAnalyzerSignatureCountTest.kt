@@ -43,17 +43,25 @@ class PsbtAnalyzerSignatureCountTest {
     /** A placeholder DER signature with SIGHASH_ALL; the count never verifies signatures. */
     private val sig = ByteVector("300602010102010101")
 
-    private fun p2wshInput(partialSigs: Map<PublicKey, ByteVector>, witnessScript: List<ScriptElt> = script) =
-        Input.WitnessInput.PartiallySignedWitnessInput(
-            TxOut(Satoshi(100_000), Script.pay2wsh(witnessScript)), null, null, partialSigs, emptyMap(),
-            null, witnessScript, emptySet(), emptySet(), emptySet(), emptySet(), null, emptyMap(), null, emptyList()
-        )
+    private fun p2wshInput(
+        partialSigs: Map<PublicKey, ByteVector>,
+        witnessScript: List<ScriptElt> = script,
+        output: List<ScriptElt> = Script.pay2wsh(witnessScript),
+        redeemScript: List<ScriptElt>? = null,
+    ) = Input.WitnessInput.PartiallySignedWitnessInput(
+        TxOut(Satoshi(100_000), output), null, null, partialSigs, emptyMap(),
+        redeemScript, witnessScript, emptySet(), emptySet(), emptySet(), emptySet(), null, emptyMap(), null, emptyList()
+    )
 
-    private fun p2shInput(partialSigs: Map<PublicKey, ByteVector>, redeemScript: List<ScriptElt> = script): Input {
+    private fun p2shInput(
+        partialSigs: Map<PublicKey, ByteVector>,
+        redeemScript: List<ScriptElt> = script,
+        output: List<ScriptElt> = Script.pay2sh(redeemScript),
+    ): Input {
         val prevTx = Transaction(
             2,
             listOf(TxIn(OutPoint(TxId(ByteVector32.Zeroes), 0xffffffffL), ByteVector.empty, 0xffffffffL)),
-            listOf(TxOut(Satoshi(100_000), Script.pay2sh(redeemScript))),
+            listOf(TxOut(Satoshi(100_000), output)),
             0
         )
         return Input.NonWitnessInput.PartiallySignedNonWitnessInput(
@@ -97,5 +105,40 @@ class PsbtAnalyzerSignatureCountTest {
         val keyHashInWitnessScript = PsbtAnalyzer.analyzeInputSignatures(p2wshInput(mapOf(a to sig), Script.pay2pkh(a)))
         assertFalse(keyHashInWitnessScript.isMultisig)
         assertEquals(1, keyHashInWitnessScript.currentSignatures)
+    }
+
+    @Test
+    fun aMultisigScriptTheOutputDoesNotHashCountsNone() {
+        // BIP-174 has a signer check that the output is for the redeem and witness scripts the PSBT
+        // supplies. Without that check, a coordinator could attach a 1-of-1 over a stranger's key to
+        // any input and have the stranger's signature read as "1 of 1, ready to broadcast".
+        val stranger = strangers[0]
+        val strangersOneOfOne = Script.createMultiSigMofN(1, listOf(stranger))
+        val strangerSigns = mapOf(stranger to sig)
+
+        val onP2wpkh = PsbtAnalyzer.analyzeInputSignatures(p2wshInput(strangerSigns, strangersOneOfOne, Script.pay2wpkh(a)))
+        assertFalse(onP2wpkh.isMultisig)
+        assertEquals("a stranger's 1-of-1 made a P2WPKH input read as signed", 0, onP2wpkh.currentSignatures)
+
+        val onP2pkh = PsbtAnalyzer.analyzeInputSignatures(p2shInput(strangerSigns, strangersOneOfOne, Script.pay2pkh(a)))
+        assertFalse(onP2pkh.isMultisig)
+        assertEquals(0, onP2pkh.currentSignatures)
+
+        // Swapped in for the cosigners' 2-of-2, which is what the output hashes
+        val swapped = PsbtAnalyzer.analyzeInputSignatures(p2wshInput(strangerSigns, strangersOneOfOne, Script.pay2wsh(script)))
+        assertFalse(swapped.isMultisig)
+        assertEquals(0, swapped.currentSignatures)
+    }
+
+    @Test
+    fun nestedMultisigStillCountsItsCosigners() {
+        // P2SH-P2WSH: the output hashes the redeem script, which is the witness program of the script
+        val redeemScript = Script.pay2wsh(script)
+        val info = PsbtAnalyzer.analyzeInputSignatures(
+            p2wshInput(mapOf(a to sig, strangers[0] to sig), script, Script.pay2sh(redeemScript), redeemScript)
+        )
+        assertTrue(info.isMultisig)
+        assertEquals(2, info.requiredSignatures)
+        assertEquals(1, info.currentSignatures)
     }
 }

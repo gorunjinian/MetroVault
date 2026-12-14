@@ -7,6 +7,9 @@ import com.gorunjinian.vaultovich.DeterministicWallet
 import com.gorunjinian.vaultovich.Input
 import com.gorunjinian.vaultovich.KeyPath
 import com.gorunjinian.vaultovich.MnemonicCode
+import com.gorunjinian.vaultovich.OP_CHECKSIG
+import com.gorunjinian.vaultovich.OP_CHECKSIGVERIFY
+import com.gorunjinian.vaultovich.OP_PUSHDATA
 import com.gorunjinian.vaultovich.OutPoint
 import com.gorunjinian.vaultovich.PublicKey
 import com.gorunjinian.vaultovich.Satoshi
@@ -22,9 +25,10 @@ import org.junit.Test
 
 /**
  * The signature count of a single-sig input, which the review screen and `canFinalize` go by: a
- * signature counts only when its key is the one the spent script commits to, and a finalized input
- * only when it carries its final scriptSig or witness. A PSBT may carry PSBT_IN_PARTIAL_SIG entries
- * under any key at all, and a stranger's signature made the input read as signed.
+ * signature counts only when its key is the one the spent P2WPKH or P2PKH script pays to, and a
+ * finalized input only when it carries its final scriptSig or witness. A PSBT may carry
+ * PSBT_IN_PARTIAL_SIG entries under any key at all, and a stranger's signature made the input read
+ * as signed.
  */
 class PsbtAnalyzerSingleSigCountTest {
 
@@ -144,6 +148,35 @@ class PsbtAnalyzerSingleSigCountTest {
         assertEquals(0, count(legacyInput(Script.pay2wsh(multisig), listOf(stranger))))
         assertEquals(0, count(legacyInput(Script.pay2wsh(multisig), listOf(ours, stranger))))
         assertEquals(0, count(legacyInput(Script.pay2wsh(Script.pay2pkh(ours)), listOf(ours))))
+    }
+
+    @Test
+    fun aScriptThatOnlyPushesTheKeyCountsNone() {
+        // No single signature completes these scripts, and the finalizer builds a witness only for
+        // key-hash scripts, so a signature by a key they push is not the input's signature
+        val andV = listOf(OP_PUSHDATA(ours), OP_CHECKSIGVERIFY, OP_PUSHDATA(stranger), OP_CHECKSIG)
+        assertEquals(
+            "one of two required keys read as signed",
+            0, count(witnessInput(Script.pay2wsh(andV), listOf(ours), witnessScript = andV))
+        )
+
+        val bareMultisig = Script.createMultiSigMofN(2, listOf(ours, stranger))
+        assertEquals("a bare 2-of-2 output read as a signed 1-of-1", 0, count(legacyInput(bareMultisig, listOf(ours))))
+
+        val p2pk = listOf(OP_PUSHDATA(ours), OP_CHECKSIG)
+        assertEquals(0, count(witnessInput(Script.pay2wsh(p2pk), listOf(ours), witnessScript = p2pk)))
+    }
+
+    @Test
+    fun aPayToAnchorInputCountsWithoutAWitness() {
+        // BIP-433: a P2A output needs no signature or witness. vaultovich reads one as finalized
+        // with an empty witness, which would otherwise read as unsigned.
+        val anchor = Input.WitnessInput.FinalizedWitnessInput(
+            TxOut(Satoshi(240), Script.pay2anchor), null, Script.witnessPay2anchor, null,
+            emptySet(), emptySet(), emptySet(), emptySet(), emptyList()
+        )
+        assertEquals(0, Script.witnessPay2anchor.stack.size)
+        assertEquals(1, count(anchor))
     }
 
     @Test

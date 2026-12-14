@@ -54,11 +54,9 @@ class PsbtService {
     )
 
     /**
-     * Checks if a PSBT can be finalized (has all required signatures).
-     * A PSBT is finalizable if all inputs meet one of these criteria:
-     * - Single-sig: exactly 1 partial signature (or taproot key sig)
-     * - Multi-sig: at least m partial signatures for m-of-n multisig
-     * - Already finalized
+     * Checks if a PSBT can be finalized: every input has the signatures the review screen counts
+     * as enough, and the finalized transaction passes standard script validation. See
+     * [PsbtAnalyzer.canFinalize].
      *
      * @param psbtBase64 Base64 encoded PSBT
      * @return true if the PSBT has all required signatures and can be finalized
@@ -88,6 +86,7 @@ class PsbtService {
      * - P2WPKH: Creates witness with [signature, pubkey]
      * - P2TR: Creates witness with [schnorr_signature]
      * - P2PKH: Creates scriptSig with [signature] [pubkey]
+     * - P2SH-P2PKH: Creates scriptSig with [signature] [pubkey] [redeemScript]
      * - P2SH-P2WPKH: Creates witness + scriptSig with redeem script
      * - P2WSH (multisig): Creates witness with [empty, sig1, sig2, ..., sigM, witnessScript]
      * - P2SH-P2WSH (multisig): Creates witness with [empty, sig1, sig2, ..., sigM, witnessScript]
