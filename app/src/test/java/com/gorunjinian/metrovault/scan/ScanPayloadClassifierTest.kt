@@ -520,7 +520,7 @@ class ScanPayloadClassifierTest {
         val setup = scan(UREncoder.encode(output.toUR())).expect<ScannedPayload.MultisigSetup>()
 
         assertEquals(MultisigSetupFormat.DESCRIPTOR, setup.format)
-        assertTrue(setup.content.startsWith("wsh(sortedmulti(2,[$fingerprintHex/84'/0'/0']xpub"))
+        assertTrue(setup.content.startsWith("wsh(sortedmulti(2,[$fingerprintHex/84h/0h/0h]xpub"))
     }
 
     @Test
@@ -677,7 +677,7 @@ class ScanPayloadClassifierTest {
         val key = scan(UREncoder.encode(account.toUR())).expect<ScannedPayload.ExtendedKeys>().keys.single()
 
         assertEquals(fingerprintHex, key.fingerprint)
-        assertEquals("84'/0'/0'", key.derivationPath)
+        assertEquals("84h/0h/0h", key.derivationPath)
     }
 
     // ==================== Transactions ====================

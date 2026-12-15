@@ -127,9 +127,9 @@ class CryptoOutputKeysTest {
         val payload = scan(2, listOf(a.hdKey(), b.hdKey(), c.hdKey()))
         assertTrue("$payload", payload is ScannedPayload.MultisigSetup)
         val content = (payload as ScannedPayload.MultisigSetup).content
-        // Each key is written back with its origin (the xpub's depth and parent bytes are rebuilt from it)
+        // Each key is written back with its origin (the xpub's depth and child number are rebuilt from it)
         for (signer in listOf(a, b, c)) {
-            val origin = "[%08x/48'/0'/0'/2']".format(signer.master.fingerprint())
+            val origin = "[%08x/48h/0h/0h/2h]".format(signer.master.fingerprint())
             assertTrue("$origin missing from $content", origin in content)
         }
         when (val imported = import(payload)) {

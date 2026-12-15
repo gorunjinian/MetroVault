@@ -106,6 +106,6 @@ class KeyWithoutChainCodeTest {
     @Test
     fun aKeyWithoutAChainCodeIsWrittenAsNoKeyAtAll() {
         assertEquals("", URDescriptors.formatHDKey(hdKey(chainCode = null)))
-        assertTrue(URDescriptors.formatHDKey(hdKey(chainCode)).startsWith("[73c5da0a/84'/0'/0']xpub"))
+        assertTrue(URDescriptors.formatHDKey(hdKey(chainCode)).startsWith("[73c5da0a/84h/0h/0h]xpub"))
     }
 }
