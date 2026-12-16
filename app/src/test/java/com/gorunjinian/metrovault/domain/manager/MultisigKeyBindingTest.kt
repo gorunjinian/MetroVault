@@ -1,11 +1,7 @@
 package com.gorunjinian.metrovault.domain.manager
 
-import android.content.Context
-import android.content.ContextWrapper
-import android.content.SharedPreferences
 import com.gorunjinian.metrovault.core.crypto.SessionKeyManager
 import com.gorunjinian.metrovault.core.storage.DuressSession
-import com.gorunjinian.metrovault.core.storage.InMemorySharedPreferences
 import com.gorunjinian.metrovault.core.storage.SecureStorage
 import com.gorunjinian.metrovault.data.model.WalletKeys
 import com.gorunjinian.metrovault.data.model.WalletMetadata
@@ -20,6 +16,7 @@ import com.gorunjinian.metrovault.multisig.LocalKeyVectors.ZOO
 import com.gorunjinian.metrovault.multisig.LocalKeyVectors.parseSetup
 import com.gorunjinian.metrovault.multisig.LocalKeyVectors.wsh
 import com.gorunjinian.metrovault.multisig.TestSeed
+import com.gorunjinian.metrovault.storage.RamContext
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -54,14 +51,6 @@ class MultisigKeyBindingTest {
     private var decoyKeys = emptyList<WalletKeys>()
     private lateinit var storage: SecureStorage
     private lateinit var manager: WalletCreationManager
-
-    /** A Context whose SharedPreferences live in RAM; nothing else of it is used. */
-    private class RamContext : ContextWrapper(null) {
-        private val prefs = HashMap<String, SharedPreferences>()
-        override fun getApplicationContext(): Context = this
-        override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences =
-            prefs.getOrPut(name.orEmpty()) { InMemorySharedPreferences() }
-    }
 
     @Before
     fun open() {

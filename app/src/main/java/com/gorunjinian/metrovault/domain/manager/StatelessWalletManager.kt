@@ -84,7 +84,9 @@ class StatelessWalletManager(
      *   made before v4.0.0, whose funds the user then moves (#111)
      * @param since [wipeCount] read before the derivation. If the wallet is
      *   wiped after that (the app locked while the keys were derived), the new
-     *   wallet is wiped too and null is returned.
+     *   wallet is wiped too and null is returned. The default covers only the
+     *   derivation; a caller on a background thread passes the count read on
+     *   the main thread, when the user acted.
      * @return WalletState if successful, null on error
      */
     fun create(

@@ -544,15 +544,21 @@ class   Wallet(context: Context) : WalletPassphrases, MultisigImportWallet {
      * Creates a stateless wallet from mnemonic and passphrase (memory-only).
      * Any loaded persisted wallet is unloaded first so exactly one wallet is ever active.
      * [rule] is [PassphraseRule.PRE_V4] only to reach a wallet made before v4.0.0 (#111).
+     * Call it on the main thread, where the lock runs too: a lock from then on, while the keys are
+     * derived on a background thread, leaves no wallet behind and returns null.
      */
-    fun createStatelessWallet(
+    suspend fun createStatelessWallet(
         mnemonic: List<String>,
         passphrase: String = "",
         derivationPath: String,
         rule: PassphraseRule = PassphraseRule.BIP39
     ): WalletState? {
         unloadAllWalletKeys()
-        return statelessWalletManager.create(mnemonic, passphrase, derivationPath, rule)
+        // After the unload, which counts as a wipe itself
+        val since = statelessWalletManager.wipeCount()
+        return withContext(Dispatchers.IO) {
+            statelessWalletManager.create(mnemonic, passphrase, derivationPath, rule, since)
+        }
     }
     
     /** Wipes the stateless wallet from memory. */

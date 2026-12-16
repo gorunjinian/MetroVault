@@ -19,7 +19,8 @@ import java.util.concurrent.ConcurrentHashMap
  * Usage:
  * ```
  * val cache = SecureSeedCache()
- * cache.store("wallet-id", "hex-seed-string")
+ * val since = cache.clearCount()  // Before the seed is derived
+ * cache.store("wallet-id", "hex-seed-string", since)
  * val seed = cache.get("wallet-id")  // Returns the seed or null
  * cache.clear()  // Zeros all seeds immediately
  * ```
@@ -47,9 +48,9 @@ class SecureSeedCache {
      * @param seedHex Hex-encoded BIP39 seed (128 characters for 64 bytes)
      * @param since [clearCount] read before the seed was derived. If the cache
      *   has been cleared since (the session ended), nothing is stored and false
-     *   is returned.
+     *   is returned. It has no default: one read here would never differ.
      */
-    fun store(walletId: String, seedHex: String, since: Long = clearCount()): Boolean {
+    fun store(walletId: String, seedHex: String, since: Long): Boolean {
         // Convert hex string to bytes for secure storage
         val seedBytes = seedHex.toByteArray(Charsets.UTF_8)
 

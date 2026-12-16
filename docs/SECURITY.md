@@ -597,6 +597,16 @@ reopen it. One case isn't covered: an unlock that only begins after the
 pause, such as a fingerprint success that the system delivers after it. A
 duress unlock is an exception too (see Duress Password below).
 
+Secrets derived during a session are guarded the same way. The seed of an
+entered passphrase, a stateless wallet and the keys of a wallet being opened
+are all derived on a background thread and kept only at the end, so a lock can
+come in between. `SecureSeedCache`, `StatelessWalletManager` and
+`WalletRepository` each count how many times they have been cleared, and keep a
+result only if the count hasn't changed since the work began. The count is
+compared under the same lock that clears them, so a result either arrives
+before the clear and is wiped by it, or is dropped. Returning Home clears them
+too, and stops work in progress in the same way.
+
 ### Password Change
 
 Changing a vault's password re-encrypts that vault's key material atomically:

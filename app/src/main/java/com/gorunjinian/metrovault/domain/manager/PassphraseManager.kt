@@ -89,8 +89,9 @@ class PassphraseManager(
     }
 
     /**
-     * Loads a key for a passphrase check, or null when it is missing or the session ended
-     * meanwhile (SecureStorage then throws), so a check started from the UI never crashes it.
+     * Loads a key for a passphrase check or an entered passphrase, or null when it is missing or
+     * the session ended meanwhile (SecureStorage then throws), so work started from the UI never
+     * crashes it.
      */
     private fun loadKeyOrNull(keyId: String, isDecoyMode: Boolean): WalletKeys? = try {
         secureStorage.loadWalletKey(keyId, isDecoyMode)
@@ -115,7 +116,7 @@ class PassphraseManager(
         withContext(Dispatchers.IO) {
             val metadata = secureStorage.loadWalletMetadata(walletId, isDecoyMode) ?: return@withContext
             val keyId = metadata.keyIds.firstOrNull() ?: return@withContext
-            val walletKey = secureStorage.loadWalletKey(keyId, isDecoyMode) ?: return@withContext
+            val walletKey = loadKeyOrNull(keyId, isDecoyMode) ?: return@withContext
             storeSessionSeed(keyId, walletKey.mnemonic.split(" "), passphrase, metadata.masterFingerprint, since)
         }
     }
@@ -123,8 +124,9 @@ class PassphraseManager(
     /**
      * Stores the seed of [mnemonic] + [passphrase] as [keyId]'s session seed, under the rule that
      * gives [expectedFingerprint] ([PassphraseSeeds.seedFor]), and records which rule that was.
+     * Stores nothing if the seeds were cleared after [since] ([SecureSeedCache.clearCount]) was read.
      */
-    private fun storeSessionSeed(
+    internal fun storeSessionSeed(
         keyId: String,
         mnemonic: List<String>,
         passphrase: String,
@@ -271,7 +273,7 @@ class PassphraseManager(
     suspend fun setKeyPassphrase(keyId: String, passphrase: String, isDecoyMode: Boolean) {
         val since = sessionSeeds.clearCount()
         withContext(Dispatchers.IO) {
-            val walletKey = secureStorage.loadWalletKey(keyId, isDecoyMode) ?: return@withContext
+            val walletKey = loadKeyOrNull(keyId, isDecoyMode) ?: return@withContext
             storeSessionSeed(keyId, walletKey.mnemonic.split(" "), passphrase, walletKey.fingerprint, since)
         }
     }
@@ -312,7 +314,7 @@ class PassphraseManager(
         if (!metadata.isMultisig) return@withContext emptyList()
 
         metadata.keyIds.mapNotNull { keyId ->
-            val walletKey = secureStorage.loadWalletKey(keyId, isDecoyMode) ?: return@mapNotNull null
+            val walletKey = loadKeyOrNull(keyId, isDecoyMode) ?: return@mapNotNull null
             val originalFingerprint = walletKey.fingerprint.lowercase()
 
             val sessionSeed = sessionSeeds.get(keyId)

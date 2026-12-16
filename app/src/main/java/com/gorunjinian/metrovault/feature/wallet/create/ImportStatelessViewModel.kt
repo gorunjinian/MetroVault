@@ -285,11 +285,9 @@ class ImportStatelessViewModel(application: Application) : AndroidViewModel(appl
         val finalPassphrase = if (state.usePassphrase) state.passphrase else ""
 
         viewModelScope.launch {
-            val walletState = withContext(Dispatchers.IO) {
-                wallet.createStatelessWallet(
-                    state.mnemonicWords, finalPassphrase, state.fullDerivationPath, state.passphraseRule
-                )
-            }
+            val walletState = wallet.createStatelessWallet(
+                state.mnemonicWords, finalPassphrase, state.fullDerivationPath, state.passphraseRule
+            )
             if (walletState != null) {
                 clearSensitiveData()
                 _events.emit(ImportStatelessEvent.WalletCreated)
