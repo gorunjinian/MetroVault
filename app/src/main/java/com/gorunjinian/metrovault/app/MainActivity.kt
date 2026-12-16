@@ -20,6 +20,8 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.ViewModelProvider
 import com.gorunjinian.metrovault.data.repository.UserPreferencesRepository
 import com.gorunjinian.metrovault.domain.Wallet
+import com.gorunjinian.metrovault.feature.file.PsbtFilePicker
+import com.gorunjinian.metrovault.feature.file.PsbtFileViewModel
 import com.gorunjinian.metrovault.feature.settings.SettingsViewModel
 
 // FragmentActivity, not AppCompatActivity: nothing here uses AppCompatDelegate,
@@ -35,10 +37,16 @@ import com.gorunjinian.metrovault.feature.settings.SettingsViewModel
 class MainActivity : FragmentActivity() {
 
     private lateinit var settingsViewModel: SettingsViewModel
+    private lateinit var psbtFileViewModel: PsbtFileViewModel
+    private lateinit var psbtFilePicker: PsbtFilePicker
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         settingsViewModel = ViewModelProvider(this)[SettingsViewModel::class.java]
+        // Always set up, whatever the setting says: after a recreation, a picker result may be
+        // waiting to be delivered
+        psbtFileViewModel = ViewModelProvider(this)[PsbtFileViewModel::class.java]
+        psbtFilePicker = PsbtFilePicker(this, psbtFileViewModel.transfers)
 
         installSplashScreen().apply {
             setKeepOnScreenCondition {
@@ -109,6 +117,9 @@ class MainActivity : FragmentActivity() {
         // Lock the app and wipe all sensitive keys from memory when backgrounded
         // User will need to re-authenticate when returning to the app
         Wallet.getInstance(applicationContext).emergencyWipe()
+        // A PSBT read from a file waits for one unlock, so leaving the app before that drops it.
+        // A rotation pauses the app too, but nobody has left.
+        if (!isChangingConfigurations) psbtFileViewModel.transfers.dropImport()
     }
 
     override fun onDestroy() {

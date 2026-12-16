@@ -22,11 +22,13 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.gorunjinian.metrovault.R
-import com.gorunjinian.metrovault.core.qr.AnimatedQRResult
 import com.gorunjinian.metrovault.core.qr.OutputFormat
 import com.gorunjinian.metrovault.core.qr.QRDensity
+import com.gorunjinian.metrovault.core.qr.QrDrawing
+import com.gorunjinian.metrovault.core.qr.missingQrMessage
 import com.gorunjinian.metrovault.core.ui.components.QrFrameCounter
 import com.gorunjinian.metrovault.core.ui.components.QrPlaybackControls
 import com.gorunjinian.metrovault.core.ui.components.rememberQrPlayback
@@ -44,13 +46,16 @@ import com.gorunjinian.metrovault.data.model.InputSigningRefusal
  * Playback runs here; the screen owns which QR is drawn. QR density is picked with
  * [QrDensityButton] in the screen's top bar.
  *
+ * @param drawing The QR, or why there is none: a message then stands in its place, with the format
+ *   still to be picked
  * @param errorMessage Shown under the title when not empty, such as a finalization that failed
  * @param qrDescription What the QR holds, for screen readers
  */
 @Composable
 fun SignedPSBTDisplay(
-    signedQRResult: AnimatedQRResult,
+    drawing: QrDrawing,
     selectedFormat: OutputFormat,
+    selectedDensity: QRDensity,
     isLoading: Boolean = false,
     errorMessage: String = "",
     title: String = "Transaction Signed",
@@ -68,7 +73,9 @@ fun SignedPSBTDisplay(
     onScanAnother: () -> Unit,
     onDone: () -> Unit
 ) {
-    val playback = rememberQrPlayback(signedQRResult)
+    val qr = (drawing as? QrDrawing.Drawn)?.qr
+    val missingQr = drawing.missingQrMessage(selectedFormat, selectedDensity)
+    val playback = rememberQrPlayback(qr)
 
     Column(
         modifier = Modifier
@@ -356,8 +363,16 @@ fun SignedPSBTDisplay(
                         modifier = Modifier.size(48.dp),
                         color = MaterialTheme.colorScheme.surfaceContainer
                     )
+                } else if (missingQr != null) {
+                    Text(
+                        text = missingQr,
+                        modifier = Modifier.padding(24.dp),
+                        style = MaterialTheme.typography.bodyLarge,
+                        textAlign = TextAlign.Center,
+                        color = Color.Black // On the white the QR would have
+                    )
                 } else {
-                    val displayBitmap = signedQRResult.frames.getOrNull(playback.frame)
+                    val displayBitmap = qr?.frames?.getOrNull(playback.frame)
                     if (displayBitmap != null) {
                         Image(
                             bitmap = displayBitmap.asImageBitmap(),
@@ -377,11 +392,11 @@ fun SignedPSBTDisplay(
         }
         
         // Frame counter and playback controls for animated QR
-        if (signedQRResult.isAnimated) {
+        if (qr?.isAnimated == true) {
             Spacer(modifier = Modifier.height(8.dp))
             QrPlaybackControls(playback)
             Spacer(modifier = Modifier.height(8.dp))
-            QrFrameCounter(playback, signedQRResult.totalParts)
+            QrFrameCounter(playback, qr.totalParts)
         }
 
         Spacer(modifier = Modifier.height(12.dp))

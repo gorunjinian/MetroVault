@@ -133,8 +133,9 @@ fun ScanPSBTScreen(
                 }
 
                 is Stage.Signed -> SignedPSBTDisplay(
-                    signedQRResult = stage.qr,
+                    drawing = stage.drawing,
                     selectedFormat = uiState.outputFormat,
+                    selectedDensity = uiState.density,
                     isLoading = stage.isDrawingQr,
                     errorMessage = stage.error,
                     alternativePathsUsed = stage.signing.alternativePathsUsed,

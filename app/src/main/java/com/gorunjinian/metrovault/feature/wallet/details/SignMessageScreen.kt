@@ -86,7 +86,7 @@ fun SignMessageScreen(
                     },
                 actions = {
                     // QR density control, only while the signed message PSBT is displayed
-                    if (uiState.showSignedPsbtDisplay && uiState.signedQRResult != null) {
+                    if (uiState.showSignedPsbtDisplay && uiState.signedDrawing != null) {
                         QrDensityButton(selected = uiState.selectedDensity, onSelect = viewModel::setDensity)
                     }
                 }
@@ -116,15 +116,17 @@ fun SignMessageScreen(
             }
 
             // The signed message PSBT, with the full format/playback controls of the PSBT flow.
-            uiState.showSignedPsbtDisplay && uiState.signedQRResult != null -> {
+            uiState.showSignedPsbtDisplay && uiState.signedDrawing != null -> {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(padding)
                 ) {
                     SignedPSBTDisplay(
-                        signedQRResult = uiState.signedQRResult!!,
+                        drawing = uiState.signedDrawing!!,
                         selectedFormat = uiState.selectedOutputFormat,
+                        selectedDensity = uiState.selectedDensity,
+                        errorMessage = uiState.signedQrError,
                         isLoading = uiState.isRegeneratingQR,
                         title = "Message Signed",
                         scanAnotherLabel = "Scan Another Message PSBT",
@@ -290,7 +292,7 @@ fun SignMessageScreen(
                     }
 
                     // After signing a scanned message PSBT, the watching wallet needs the PSBT back.
-                    if (uiState.signedQRResult != null) {
+                    if (uiState.signedDrawing != null) {
                         IconTextButton(
                             text = "Show Signed PSBT QR",
                             iconRes = R.drawable.ic_qr_code_2,

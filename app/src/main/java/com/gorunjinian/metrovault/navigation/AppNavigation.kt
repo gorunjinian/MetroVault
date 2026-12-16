@@ -38,6 +38,7 @@ import com.gorunjinian.metrovault.domain.service.scan.KeyDetailsReason
 import com.gorunjinian.metrovault.data.repository.UserPreferencesRepository
 import com.gorunjinian.metrovault.feature.auth.SetupPasswordScreen
 import com.gorunjinian.metrovault.feature.auth.UnlockScreen
+import com.gorunjinian.metrovault.feature.file.PsbtFileViewModel
 import com.gorunjinian.metrovault.feature.home.HomeScreen
 import com.gorunjinian.metrovault.feature.scan.KeyCheckScreen
 import com.gorunjinian.metrovault.feature.scan.ScanScreen
@@ -207,6 +208,8 @@ fun AppNavigation(
     val secureStorage = remember { SecureStorage(context) }
     val wallet = remember { Wallet.getInstance(context) }
     val sessionViewModel: AppSessionViewModel = viewModel()
+    // The activity's own: MainActivity feeds it what the file picker returns
+    val psbtFileViewModel: PsbtFileViewModel = viewModel()
 
     val scope = rememberCoroutineScope()
 
@@ -255,6 +258,9 @@ fun AppNavigation(
         composable(Screen.SetupPassword.route) {
             SetupPasswordScreen(
                 onPasswordSet = {
+                    // A PSBT picked before setup belongs to whoever used the app until then. Opening
+                    // the picker ends a duress session, so one can be waiting here.
+                    psbtFileViewModel.transfers.dropImport()
                     navController.navigate(Screen.Home.route) {
                         popUpTo(Screen.SetupPassword.route) { inclusive = true }
                     }
@@ -270,6 +276,8 @@ fun AppNavigation(
                 onDataWiped = {
                     // Data was wiped due to failed login attempts - navigate to setup
                     userPreferencesRepository.reload()
+                    // Everything else is gone, so a PSBT waiting for an unlock goes too
+                    psbtFileViewModel.transfers.dropImport()
                     navController.navigate(Screen.SetupPassword.route) {
                         popUpTo(0) { inclusive = true }
                     }

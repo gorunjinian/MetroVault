@@ -5,10 +5,11 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.gorunjinian.metrovault.core.logging.AppLog
-import com.gorunjinian.metrovault.core.qr.AnimatedQRResult
 import com.gorunjinian.metrovault.core.qr.OutputFormat
-import com.gorunjinian.metrovault.core.qr.QRCodeUtils
 import com.gorunjinian.metrovault.core.qr.QRDensity
+import com.gorunjinian.metrovault.core.qr.QrDrawing
+import com.gorunjinian.metrovault.core.qr.givesWayTo
+import com.gorunjinian.metrovault.core.qr.keptQrMessage
 import com.gorunjinian.metrovault.data.model.CosignerInfo
 import com.gorunjinian.metrovault.data.model.InputSigningRefusal
 import com.gorunjinian.metrovault.data.model.PsbtDetails
@@ -41,8 +42,6 @@ private const val TAG = "ScanPSBTViewModel"
 private const val SIGN_ANYWAY_NOTE =
     "Sign anyway only if you have not signed any of these inputs before, in this or any other " +
         "PSBT. Signing the same inputs twice enables a fee attack."
-
-private const val QR_FAILED = "Couldn't draw that QR code. The previous one is still shown."
 
 /** What this screen takes, to follow "This QR code holds …, not". */
 private const val EXPECTED = "a transaction to sign"
@@ -124,13 +123,17 @@ class ScanPSBTViewModel(application: Application) : AndroidViewModel(application
         }
 
         /**
+         * Reached whenever signing succeeded, with a QR or without: a signature must not be lost
+         * because it can't be drawn.
+         *
+         * @property drawing The signed PSBT or [finalizedTx] as a QR, or why there is none
          * @property finalizedTx The raw transaction, once the user has asked for it
-         * @property showsFinalized Whether [qr] shows [finalizedTx] rather than the signed PSBT
+         * @property showsFinalized Whether [drawing] is of [finalizedTx] rather than the signed PSBT
          */
         data class Signed(
             val signing: Wallet.PsbtSigningResult.Success,
             val canFinalize: Boolean,
-            val qr: AnimatedQRResult,
+            val drawing: QrDrawing,
             val finalizedTx: String? = null,
             val showsFinalized: Boolean = false,
             val isDrawingQr: Boolean = false,
@@ -241,12 +244,11 @@ class ScanPSBTViewModel(application: Application) : AndroidViewModel(application
                 signAnywayAvailable = signing.canSignAnyway
             )
             is Wallet.PsbtSigningResult.Success -> {
-                val shown = inBackground("Drawing the signed PSBT") {
-                    val canFinalize = wallet.canFinalize(signing.signedPsbt)
-                    drawQr(signing.signedPsbt, isTransaction = false, state.outputFormat, state.density)
-                        ?.let { qr -> Stage.Signed(signing, canFinalize, qr) }
-                }
-                shown ?: review.copy(error = "Failed to generate QR code")
+                val canFinalize = inBackground("Checking for a complete transaction") {
+                    wallet.canFinalize(signing.signedPsbt)
+                } ?: false
+                val drawing = drawQr(signing.signedPsbt, isTransaction = false, state.outputFormat, state.density)
+                Stage.Signed(signing, canFinalize, drawing)
             }
         }
     }
@@ -339,8 +341,8 @@ class ScanPSBTViewModel(application: Application) : AndroidViewModel(application
     fun showFinalized(finalized: Boolean) = redraw(finalized = finalized)
 
     /**
-     * Draws the signed QR with what changed. The choice is kept only once its QR is drawn, so the
-     * selectors and the QR on screen never disagree.
+     * Draws the signed QR with what changed. Another format or density is kept only once its QR is
+     * drawn, so the selectors and the QR on screen never disagree ([givesWayTo]).
      */
     private fun redraw(
         format: OutputFormat = _uiState.value.outputFormat,
@@ -351,8 +353,9 @@ class ScanPSBTViewModel(application: Application) : AndroidViewModel(application
         val current = state.stage as? Stage.Signed ?: return
         val showsFinalized = finalized ?: current.showsFinalized
         val unchanged = format == state.outputFormat && density == state.density && showsFinalized == current.showsFinalized
-        // A drawing in progress still has to be replaced, even by what's already shown
-        if (unchanged && !current.isDrawingQr) return
+        // A drawing in progress still has to be replaced, even by what's already shown, and one
+        // that failed may be tried again
+        if (unchanged && !current.isDrawingQr && current.drawing != QrDrawing.Failed) return
         // What every outcome builds on
         val signed = current.copy(isDrawingQr = false, error = "")
         setStage(signed.copy(isDrawingQr = true))
@@ -375,13 +378,13 @@ class ScanPSBTViewModel(application: Application) : AndroidViewModel(application
                 }
             }
             val content = if (showsFinalized && tx != null) tx else signed.signing.signedPsbt
-            val qr = inBackground("Drawing the QR") { drawQr(content, showsFinalized, format, density) }
-            if (qr == null) {
-                setStage(signed.copy(finalizedTx = tx, error = QR_FAILED))
+            val drawing = drawQr(content, showsFinalized, format, density)
+            if (!signed.drawing.givesWayTo(drawing, sameContent = showsFinalized == signed.showsFinalized)) {
+                setStage(signed.copy(finalizedTx = tx, error = keptQrMessage(drawing).orEmpty()))
             } else {
                 _uiState.update {
                     it.copy(
-                        stage = signed.copy(qr = qr, finalizedTx = tx, showsFinalized = showsFinalized),
+                        stage = signed.copy(drawing = drawing, finalizedTx = tx, showsFinalized = showsFinalized),
                         outputFormat = format,
                         density = density
                     )
@@ -390,12 +393,8 @@ class ScanPSBTViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun drawQr(content: String, isTransaction: Boolean, format: OutputFormat, density: QRDensity) =
-        if (isTransaction) {
-            QRCodeUtils.generateRawTxQR(content, format = format, density = density)
-        } else {
-            QRCodeUtils.generateSmartPSBTQR(content, format = format, density = density)
-        }
+    private suspend fun drawQr(content: String, isTransaction: Boolean, format: OutputFormat, density: QRDensity) =
+        if (isTransaction) QrDrawing.transaction(content, format, density) else QrDrawing.psbt(content, format, density)
 
     // ==================== Helpers ====================
 
