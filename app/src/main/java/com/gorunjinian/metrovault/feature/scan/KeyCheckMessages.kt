@@ -124,6 +124,9 @@ private fun issueLine(issue: KeyIssue, key: ScannedExtendedKey, foundAt: KeyPath
         KeyIssue.BRANCH ->
             "It derives addresses at /${key.childPath}, outside the receive (0) and change (1) branches, " +
                 "so a watch-only wallet would show other addresses."
+        KeyIssue.FOREIGN_KEY ->
+            "This QR code also holds a key that isn't from this wallet. A watch-only wallet built from the " +
+                "whole code could show addresses this wallet can't spend from."
     }
 
 /**
@@ -146,7 +149,8 @@ fun ScannedExtendedKey.facts(): List<KeyFact> = listOfNotNull(
  * The key checks in the order the screen shows them: the verdict that matters most first (the
  * open account's key, else the worst problem), and the rest folded away.
  *
- * @property shown Always visible: the first verdict, and any other match or forged origin
+ * @property shown Always visible: the first verdict, any other match or forged origin, and next to
+ *   a match any key that isn't from this wallet, since the match is cautioned about it
  * @property more Folded under [moreKeysLabel]
  */
 class KeyCheckLayout(val shown: List<KeyCheck>, val more: List<KeyCheck>)
@@ -154,8 +158,13 @@ class KeyCheckLayout(val shown: List<KeyCheck>, val more: List<KeyCheck>)
 fun arrangeKeyChecks(checks: List<KeyCheck>): KeyCheckLayout {
     val sorted = checks.sortedBy { it.ownership.rank }
     if (sorted.isEmpty()) return KeyCheckLayout(emptyList(), emptyList())
+    val hasMatch = sorted.first().ownership is KeyOwnership.WalletAccount
     val (alsoShown, more) = sorted.drop(1).partition {
-        it.ownership is KeyOwnership.WalletAccount || it.ownership is KeyOwnership.ClaimMismatch
+        when (it.ownership) {
+            is KeyOwnership.WalletAccount, is KeyOwnership.ClaimMismatch -> true
+            KeyOwnership.NotOurs -> hasMatch
+            is KeyOwnership.SameSeed -> false
+        }
     }
     return KeyCheckLayout(listOf(sorted.first()) + alsoShown, more)
 }

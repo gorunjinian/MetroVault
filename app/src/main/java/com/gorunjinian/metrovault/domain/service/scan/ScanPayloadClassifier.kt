@@ -155,7 +155,7 @@ object ScanPayloadClassifier {
                     val account = CryptoAccount.fromCbor(cbor(ur))
                     keyWithoutChainCode(account.outputDescriptors.flatMap { listOfNotNull(it.hdKey) + it.multiKey?.hdKeys.orEmpty() })
                         ?.let { return it }
-                    accountPayload(account.outputDescriptors.mapNotNull { URDescriptors.fromCryptoOutput(it) }, account.masterFingerprint)
+                    accountPayload(account.outputDescriptors.map { URDescriptors.fromCryptoOutput(it) }, account.masterFingerprint)
                 }
                 "account-descriptor" -> {
                     val account = URAccountDescriptor.fromCbor(cbor(ur))
@@ -471,8 +471,9 @@ object ScanPayloadClassifier {
 
     /**
      * A bare key expression, or single-key descriptors one per line. A descriptor with anything
-     * besides its one key (a taproot script tree, a second key) is refused whole: those can spend
-     * too, so no key in it says what a watch-only wallet built from it would hold.
+     * besides its one key (a taproot script tree, a second key) is refused whole: those change its
+     * addresses and who can spend from them, so no key in it says what a watch-only wallet built
+     * from it would hold.
      */
     private fun classifyExtendedKeys(trimmed: String): ScannedPayload? {
         // Text was checked already; a UR account's descriptors come straight here
@@ -532,14 +533,27 @@ object ScanPayloadClassifier {
         return ScannedPayload.ExtendedKeys(keys)
     }
 
-    /** An account export: one single-key descriptor per script type, all from one seed. */
-    private fun accountPayload(descriptors: List<String>, masterFingerprint: ByteArray): ScannedPayload {
+    /**
+     * An account export: one single-key descriptor per script type, all from one seed, and the
+     * seed's multisig cosigner keys, which are left out ([isCosignerPlaceholder]). Any other
+     * descriptor, a null for one that can't be written included, refuses the account: left out
+     * without a word, its keys would be missing from what the key check answers for.
+     */
+    private fun accountPayload(descriptors: List<String?>, masterFingerprint: ByteArray): ScannedPayload {
         val accountFingerprint = masterFingerprint.takeIf { it.size == 4 }?.toHex()
         val keys = descriptors.flatMap { descriptor ->
-            when (val payload = classifyExtendedKeys(descriptor)) {
+            when (val payload = descriptor?.let { classifyExtendedKeys(it) }) {
                 is ScannedPayload.ExtendedKeys -> payload.keys
                 is ScannedPayload.Invalid -> return payload
-                else -> emptyList()
+                else -> if (descriptor != null && isCosignerPlaceholder(descriptor)) {
+                    emptyList()
+                } else {
+                    return ScannedPayload.Invalid(
+                        InvalidKind.EXTENDED_KEY,
+                        "This account export holds a descriptor that isn't a single key's. MetroVault checks " +
+                            "only single-key descriptors, so it can't check this account."
+                    )
+                }
             }
         }.map { key -> if (key.fingerprint == null) key.copy(fingerprint = accountFingerprint) else key }
         if (keys.isEmpty()) return unsupported("This account export has no usable keys.")
@@ -581,21 +595,38 @@ object ScanPayloadClassifier {
      * `tr(` with a script tree after its key, or a second key anywhere, isn't one.
      */
     private fun singleKeyDescriptor(line: String): Pair<MatchResult, ScriptType>? =
-        SINGLE_SIG_SCRIPTS.firstNotNullOfOrNull { (wrapper, script) ->
-            // Every wrapper ends in '(' and every closer is ')', so the two never overlap
-            val closers = ")".repeat(wrapper.count { it == '(' })
-            if (line.startsWith(wrapper, ignoreCase = true) && line.endsWith(closers)) {
-                KEY_EXPRESSION.matchEntire(line.substring(wrapper.length, line.length - closers.length))?.let { it to script }
-            } else {
-                null
-            }
-        }
+        SINGLE_SIG_SCRIPTS.firstNotNullOfOrNull { (wrapper, script) -> keyWrappedIn(wrapper, line)?.let { it to script } }
 
+    /**
+     * Whether [descriptor] only hands over a key for a multisig to be made later: `cosigner(KEY)`
+     * (BCR-2023-019) in `sh()`, `wsh()` or both, or the same without `cosigner()`, as some signers
+     * write it. It gives no addresses: `cosigner()` is a placeholder that derives no script, and
+     * `sh()` and `wsh()` take a script, never a key (BIP-381, BIP-382).
+     */
+    private fun isCosignerPlaceholder(descriptor: String): Boolean {
+        val line = descriptorLines(descriptor).singleOrNull() ?: return false
+        return COSIGNER_WRAPPERS.any { keyWrappedIn(it, line) != null }
+    }
+
+    /** The key expression of [line] if it is exactly [wrapper], one key expression and its closing brackets. */
+    private fun keyWrappedIn(wrapper: String, line: String): MatchResult? {
+        // Every wrapper ends in '(' and every closer is ')', so the two never overlap
+        val closers = ")".repeat(wrapper.count { it == '(' })
+        if (!line.startsWith(wrapper, ignoreCase = true) || !line.endsWith(closers)) return null
+        return KEY_EXPRESSION.matchEntire(line.substring(wrapper.length, line.length - closers.length))
+    }
+
+    /**
+     * The taproot wording has to hold for a script tree (BIP-386), which may let another key spend
+     * alone, and for `musig()` (BIP-390), an n-of-n where every key has to sign (BIP-327). Both
+     * change the output key, and so the addresses.
+     */
     private fun notSingleKey(line: String) = ScannedPayload.Invalid(
         InvalidKind.EXTENDED_KEY,
         if (line.startsWith("tr(", ignoreCase = true) && ',' in line) {
-            "This taproot descriptor adds other keys or scripts to its own key, and they can spend too. " +
-                "MetroVault checks only single-key descriptors, so it can't check this one."
+            "This taproot descriptor isn't just one key. The other keys or scripts in it change its " +
+                "addresses and who can spend from them. MetroVault checks only single-key descriptors, so " +
+                "it can't check this one."
         } else {
             "This isn't a single-key descriptor. MetroVault checks only single-key descriptors, one per " +
                 "line, so it can't check this one."
@@ -742,6 +773,8 @@ object ScanPayloadClassifier {
         "sh(wpkh(" to ScriptType.P2SH_P2WPKH,
         "tr(" to ScriptType.P2TR
     )
+    private val COSIGNER_WRAPPERS =
+        listOf("sh(", "wsh(", "sh(wsh(", "sh(cosigner(", "wsh(cosigner(", "sh(wsh(cosigner(")
 
     private val WHITESPACE = Regex("\\s+")
     private val HEX = Regex("^[0-9a-fA-F]+$")

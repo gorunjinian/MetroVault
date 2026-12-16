@@ -49,7 +49,7 @@ sealed interface KeyOwnership {
     data object NotOurs : KeyOwnership
 }
 
-/** Why a key that is ours would still not give the addresses or PSBTs this wallet expects. */
+/** Why a key that is ours, or the scan it came in, would still not give what this wallet expects. */
 enum class KeyIssue {
     /** Its version bytes are for the other network, so it would give that network's addresses. */
     NETWORK,
@@ -64,7 +64,15 @@ enum class KeyIssue {
     ORIGIN,
 
     /** Its descriptor derives addresses outside the receive (0) and change (1) branches. */
-    BRANCH
+    BRANCH,
+
+    /**
+     * The scan also holds a key that isn't from this wallet's seed. Several descriptors in one scan
+     * describe one wallet, typically one for receiving and one for change, with keys from the same
+     * master key (BIP-389), and a UR account's are all from its one master key (BCR-2023-019). So a
+     * wallet built from the whole scan could receive, or take its change, at another key's addresses.
+     */
+    FOREIGN_KEY
 }
 
 data class KeyCheck(val key: ScannedExtendedKey, val ownership: KeyOwnership)
@@ -72,10 +80,26 @@ data class KeyCheck(val key: ScannedExtendedKey, val ownership: KeyOwnership)
 
 object ExtendedKeyChecker {
 
+    /**
+     * What each of one scan's [keys] is to [wallet]. Each is derived on its own, but the open
+     * account's key also answers for the rest of the scan (see [KeyIssue.FOREIGN_KEY]).
+     */
     fun check(keys: List<ScannedExtendedKey>, wallet: KeyCheckWallet): List<KeyCheck> {
         val search = Search(wallet)
-        return keys.map { KeyCheck(it, search.ownership(it)) }
+        val checks = keys.map { KeyCheck(it, search.ownership(it)) }
+        if (checks.none { it.ownership.isForeign }) return checks
+        return checks.map { check ->
+            val account = check.ownership as? KeyOwnership.WalletAccount ?: return@map check
+            check.copy(ownership = KeyOwnership.WalletAccount(account.issues + KeyIssue.FOREIGN_KEY))
+        }
     }
+
+    /** Not from this wallet's seed, whatever its origin claims. */
+    private val KeyOwnership.isForeign: Boolean
+        get() = when (this) {
+            is KeyOwnership.ClaimMismatch, KeyOwnership.NotOurs -> true
+            is KeyOwnership.WalletAccount, is KeyOwnership.SameSeed -> false
+        }
 
     /** One check's derivations, kept for the keys after it: an account export repeats paths. */
     private class Search(private val wallet: KeyCheckWallet) {
