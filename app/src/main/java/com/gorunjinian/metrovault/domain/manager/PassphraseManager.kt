@@ -109,22 +109,34 @@ class PassphraseManager(
      * @param walletId Wallet ID
      * @param passphrase User-entered passphrase
      */
-    suspend fun setWalletPassphrase(walletId: String, passphrase: String, isDecoyMode: Boolean) =
+    suspend fun setWalletPassphrase(walletId: String, passphrase: String, isDecoyMode: Boolean) {
+        // Read when the user acts: if the session ends while the seed is derived, it is not kept
+        val since = sessionSeeds.clearCount()
         withContext(Dispatchers.IO) {
             val metadata = secureStorage.loadWalletMetadata(walletId, isDecoyMode) ?: return@withContext
             val keyId = metadata.keyIds.firstOrNull() ?: return@withContext
             val walletKey = secureStorage.loadWalletKey(keyId, isDecoyMode) ?: return@withContext
-            storeSessionSeed(keyId, walletKey.mnemonic.split(" "), passphrase, metadata.masterFingerprint)
+            storeSessionSeed(keyId, walletKey.mnemonic.split(" "), passphrase, metadata.masterFingerprint, since)
         }
+    }
 
     /**
      * Stores the seed of [mnemonic] + [passphrase] as [keyId]'s session seed, under the rule that
      * gives [expectedFingerprint] ([PassphraseSeeds.seedFor]), and records which rule that was.
      */
-    private fun storeSessionSeed(keyId: String, mnemonic: List<String>, passphrase: String, expectedFingerprint: String) {
+    private fun storeSessionSeed(
+        keyId: String,
+        mnemonic: List<String>,
+        passphrase: String,
+        expectedFingerprint: String,
+        since: Long
+    ) {
         val seed = PassphraseSeeds.seedFor(mnemonic, passphrase, expectedFingerprint)
         try {
-            sessionSeeds.store(keyId, seed.bytes.toHexString())
+            if (!sessionSeeds.store(keyId, seed.bytes.toHexString(), since)) {
+                AppLog.d(TAG) { "Session ended while the seed was derived - not kept" }
+                return
+            }
             if (seed.rule == PassphraseRule.PRE_V4) {
                 preV4Keys += keyId
                 AppLog.w(TAG) { "Session seed activated under the pre-4.0 passphrase rule" }
@@ -256,11 +268,13 @@ class PassphraseManager(
      * Used when user enters passphrase for a multi-sig key. The seed is the one that gives the
      * key's fingerprint, under either [PassphraseRule].
      */
-    suspend fun setKeyPassphrase(keyId: String, passphrase: String, isDecoyMode: Boolean) =
+    suspend fun setKeyPassphrase(keyId: String, passphrase: String, isDecoyMode: Boolean) {
+        val since = sessionSeeds.clearCount()
         withContext(Dispatchers.IO) {
             val walletKey = secureStorage.loadWalletKey(keyId, isDecoyMode) ?: return@withContext
-            storeSessionSeed(keyId, walletKey.mnemonic.split(" "), passphrase, walletKey.fingerprint)
+            storeSessionSeed(keyId, walletKey.mnemonic.split(" "), passphrase, walletKey.fingerprint, since)
         }
+    }
 
     /**
      * Gets the session seed for a WalletKey (if passphrase was entered this session).
