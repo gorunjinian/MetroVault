@@ -67,6 +67,14 @@ class PsbtFilesTest {
     }
 
     @Test
+    fun whatIsReadSaysItCameFromAFile() {
+        // Or a refusal further on would start the camera, whose permission request locks the app
+        for (content in listOf(psbt, PsbtFixtures.message)) {
+            assertTrue((PsbtFiles.read(FakeDocument(content)) as PsbtFiles.ReadResult.Loaded).scan.fromFile)
+        }
+    }
+
+    @Test
     fun aMessageSigningPsbtIsKeptApartFromATransaction() {
         assertTrue(loaded(PsbtFixtures.message) is ScannedPayload.MessagePsbt)
     }

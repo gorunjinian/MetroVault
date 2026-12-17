@@ -11,10 +11,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * Carries PSBTs across the lock that the file picker causes. Opening the picker pauses the app, and
@@ -38,7 +41,8 @@ import kotlin.time.Duration.Companion.minutes
 class PsbtFileTransfers(
     private val scope: CoroutineScope,
     private val io: CoroutineDispatcher = Dispatchers.IO,
-    private val waitLimit: Duration = WAIT_LIMIT
+    private val waitLimit: Duration = WAIT_LIMIT,
+    private val readLimit: Duration = READ_LIMIT
 ) {
 
     sealed interface ImportState {
@@ -90,6 +94,23 @@ class PsbtFileTransfers(
                 }
             }
         }
+    }
+
+    /** Opening failed before there was a document: [problem] says why. */
+    fun refuse(problem: PsbtReadProblem) {
+        dropImport()
+        _importState.value = ImportState.Refused(problem)
+    }
+
+    /**
+     * How opening a file ended, for right after the unlock: that can be quicker than a slow card.
+     * One still being read after [READ_LIMIT] is given up on, so that it can't hold up the unlock or
+     * turn up later, when nobody expects it.
+     */
+    suspend fun awaitImport(): ImportState {
+        withTimeoutOrNull(readLimit) { importState.first { it != ImportState.Reading } }
+        if (importState.value == ImportState.Reading) refuse(PsbtReadProblem.UNREADABLE)
+        return importState.value
     }
 
     /** The waiting PSBT, once: the caller has it now and nothing is kept here. Null if none waits. */
@@ -149,5 +170,8 @@ class PsbtFileTransfers(
     companion object {
         /** Enough to type a long password, and to mistype it. */
         val WAIT_LIMIT: Duration = 5.minutes
+
+        /** Far more than the largest file takes from a slow card. */
+        val READ_LIMIT: Duration = 10.seconds
     }
 }

@@ -8,6 +8,7 @@ import com.gorunjinian.metrovault.core.file.PickDocument
 import com.gorunjinian.metrovault.core.file.PickSaveLocation
 import com.gorunjinian.metrovault.domain.service.file.PsbtFileExport
 import com.gorunjinian.metrovault.domain.service.file.PsbtFileTransfers
+import com.gorunjinian.metrovault.domain.service.file.PsbtReadProblem
 
 /**
  * Opens the system file picker and passes what the user picked to [transfers]. Opening it locks the
@@ -24,8 +25,10 @@ class PsbtFilePicker(activity: ComponentActivity, private val transfers: PsbtFil
     private val open = activity.registerForActivityResult(PickDocument()) { transfers.open(it?.document()) }
     private val create = activity.registerForActivityResult(PickSaveLocation()) { transfers.save(it?.document()) }
 
-    /** Asks for a PSBT file. False if this phone has no file picker. */
-    fun pickPsbt(): Boolean = launch { open.launch(Unit) }
+    /** Asks for a PSBT file. How that ends shows in [PsbtFileTransfers.importState]. */
+    fun pickPsbt() {
+        if (!launch { open.launch(Unit) }) transfers.refuse(PsbtReadProblem.NO_FILE_PICKER)
+    }
 
     /** Asks where to save [export]. False if this phone has no file picker. */
     fun pickSaveLocation(export: PsbtFileExport): Boolean {

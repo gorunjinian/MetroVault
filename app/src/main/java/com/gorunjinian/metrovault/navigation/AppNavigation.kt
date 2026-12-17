@@ -1,5 +1,6 @@
 package com.gorunjinian.metrovault.navigation
 
+import android.widget.Toast
 import androidx.compose.animation.*
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -39,6 +40,7 @@ import com.gorunjinian.metrovault.data.repository.UserPreferencesRepository
 import com.gorunjinian.metrovault.feature.auth.SetupPasswordScreen
 import com.gorunjinian.metrovault.feature.auth.UnlockScreen
 import com.gorunjinian.metrovault.feature.file.PsbtFileViewModel
+import com.gorunjinian.metrovault.feature.file.unlockMessage
 import com.gorunjinian.metrovault.feature.home.HomeScreen
 import com.gorunjinian.metrovault.feature.scan.KeyCheckScreen
 import com.gorunjinian.metrovault.feature.scan.ScanScreen
@@ -200,7 +202,8 @@ sealed class Screen(val route: String) {
 
 @Composable
 fun AppNavigation(
-    userPreferencesRepository: UserPreferencesRepository = UserPreferencesRepository(LocalContext.current)
+    userPreferencesRepository: UserPreferencesRepository = UserPreferencesRepository(LocalContext.current),
+    onOpenPsbtFile: () -> Unit
 ) {
     val navController = rememberNavController()
     val context = LocalContext.current
@@ -247,6 +250,23 @@ fun AppNavigation(
                         launchSingleTop = true // Prevent duplicate entries
                     }
                 }
+                AppSessionViewModel.NavigationEvent.ToHomeThenPsbt -> {
+                    navController.navigate(Screen.Home.route) {
+                        popUpTo(Screen.Unlock.route) { inclusive = true }
+                    }
+                    // Not after a lock that got in first: the gate leads back to Unlock then, and a
+                    // PSBT that is still there waits for the next unlock. Otherwise straight away,
+                    // since Home drops a scan nobody has taken as it comes up.
+                    if (sessionViewModel.isSessionActive.value) {
+                        psbtFileViewModel.transfers.take()?.let { psbt ->
+                            navController.navigateWithScan(
+                                Screen.Scan.createRoute(inWallet = false), psbt, wallet.scanHandoff
+                            )
+                        }
+                    }
+                }
+                is AppSessionViewModel.NavigationEvent.FileNotOpened ->
+                    Toast.makeText(context, event.reason.unlockMessage, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -269,10 +289,13 @@ fun AppNavigation(
         }
 
         composable(Screen.Unlock.route) { backStackEntry ->
+            val importState by psbtFileViewModel.transfers.importState.collectAsState()
             UnlockScreen(
                 userPreferencesRepository = userPreferencesRepository,
+                importState = importState,
+                onOpenFile = onOpenPsbtFile,
                 lockedManually = backStackEntry.savedStateHandle.get<Boolean>(LOCKED_MANUALLY) == true,
-                onUnlockSuccess = sessionViewModel::onUnlockSuccess,
+                onUnlockSuccess = { autoOpen -> sessionViewModel.onUnlockSuccess(autoOpen, psbtFileViewModel.transfers) },
                 onDataWiped = {
                     // Data was wiped due to failed login attempts - navigate to setup
                     userPreferencesRepository.reload()
@@ -477,6 +500,7 @@ fun AppNavigation(
             ScanScreen(
                 wallet = wallet,
                 inWallet = inWallet,
+                takeScan = backStackEntry.rememberScanTaker(wallet.scanHandoff),
                 onBack = { navController.navigateBackOr(Screen.Home) },
                 onOpen = { action, scan ->
                     // On Home, the scan screen has opened the wallet the action needs, if any

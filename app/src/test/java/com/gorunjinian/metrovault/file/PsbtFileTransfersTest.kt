@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -146,6 +147,60 @@ class PsbtFileTransfersTest {
         storage.finish()
         assertEquals(ImportState.Waiting, transfers.importState.value)
         assertNotNull(transfers.take())
+    }
+
+    // ==================== Right after the unlock ====================
+
+    @Test
+    fun anUnlockQuickerThanTheStorageWaitsForIt() = runBlocking {
+        val transfers = transfers()
+        transfers.open(file())
+        val outcome = scope.async { transfers.awaitImport() }
+        assertFalse(outcome.isCompleted)
+        storage.finish()
+        assertEquals(ImportState.Waiting, outcome.await())
+        assertNotNull(transfers.take())
+    }
+
+    @Test
+    fun withNothingBeingReadTheUnlockIsNotHeldUp() = runBlocking {
+        val transfers = transfers()
+        assertEquals(ImportState.None, transfers.awaitImport())
+        transfers.open(file("no psbt".encodeToByteArray()))
+        storage.finish()
+        assertEquals(ImportState.Refused(PsbtReadProblem.NOT_A_PSBT), transfers.awaitImport())
+    }
+
+    @Test
+    fun storageThatHangsIsGivenUpOnForGood() = runBlocking {
+        val transfers = PsbtFileTransfers(scope, storage, readLimit = 50.milliseconds)
+        transfers.open(file())
+        assertEquals(ImportState.Refused(PsbtReadProblem.UNREADABLE), withTimeout(5.seconds) { transfers.awaitImport() })
+        // It comes back to life, long after the user has gone on to something else
+        storage.finish()
+        assertNull(transfers.take())
+        assertEquals(ImportState.Refused(PsbtReadProblem.UNREADABLE), transfers.importState.value)
+    }
+
+    @Test
+    fun aLockWhileTheUnlockWaitsLeavesNothingToOpen() = runBlocking {
+        val transfers = transfers()
+        transfers.open(file())
+        val outcome = scope.async { transfers.awaitImport() }
+        transfers.dropImport()
+        assertEquals(ImportState.None, outcome.await())
+        storage.finish()
+        assertNull(transfers.take())
+    }
+
+    @Test
+    fun aPhoneWithoutAFilePickerSaysSo() {
+        val transfers = transfers()
+        transfers.open(file())
+        storage.finish()
+        transfers.refuse(PsbtReadProblem.NO_FILE_PICKER)
+        assertEquals(ImportState.Refused(PsbtReadProblem.NO_FILE_PICKER), transfers.importState.value)
+        assertNull(transfers.take())
     }
 
     // ==================== Saving ====================

@@ -34,6 +34,7 @@ import com.gorunjinian.metrovault.core.ui.components.MetroTopBar
 import com.gorunjinian.metrovault.core.ui.dialogs.PassphraseEntryDialog
 import com.gorunjinian.metrovault.data.model.CosignerInfo
 import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
+import com.gorunjinian.metrovault.feature.file.FileProblem
 import com.gorunjinian.metrovault.feature.scan.components.ScannerView
 import com.gorunjinian.metrovault.feature.transaction.ScanPSBTViewModel.Stage
 import com.gorunjinian.metrovault.feature.transaction.components.QrDensityButton
@@ -88,11 +89,15 @@ fun ScanPSBTScreen(
                 // Blank for the moment until the screen knows whether a scan was handed over
                 Stage.Starting -> {}
 
-                is Stage.Scanning -> ScannerView(
-                    onScan = viewModel::onScan,
-                    errorMessage = stage.error,
-                    modifier = Modifier.weight(1f)
-                )
+                is Stage.Scanning -> if (uiState.openedFromFile) {
+                    FileProblem(stage.error, onBack)
+                } else {
+                    ScannerView(
+                        onScan = viewModel::onScan,
+                        errorMessage = stage.error,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
 
                 Stage.Parsing -> ParsingIndicator()
 
@@ -107,7 +112,7 @@ fun ScanPSBTScreen(
                     } else {
                         null
                     },
-                    onCancel = viewModel::scanAgain,
+                    onCancel = if (uiState.openedFromFile) onBack else viewModel::scanAgain,
                     signBlockedReason = stage.signBlockedReason
                 )
 

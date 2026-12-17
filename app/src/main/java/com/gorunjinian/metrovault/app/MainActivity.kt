@@ -88,7 +88,8 @@ class MainActivity : FragmentActivity() {
                         color = MaterialTheme.colorScheme.background
                     ) {
                         AppNavigation(
-                            userPreferencesRepository = prefs
+                            userPreferencesRepository = prefs,
+                            onOpenPsbtFile = psbtFilePicker::pickPsbt
                         )
                     }
                 }

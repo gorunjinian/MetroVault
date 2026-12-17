@@ -10,6 +10,9 @@ import com.gorunjinian.metrovault.domain.service.scan.ScannedPayload
 
 /** Why a picked file wasn't taken. */
 enum class PsbtReadProblem {
+    /** The phone has no app that answers the request for a file. */
+    NO_FILE_PICKER,
+
     /** Not from one of Android's own document providers, so it was never opened. */
     UNSUPPORTED_LOCATION,
     TOO_LARGE,
@@ -60,7 +63,7 @@ object PsbtFiles {
                 ?: return ReadResult.Refused(PsbtReadProblem.TOO_LARGE)
             when (val payload = ScanPayloadClassifier.classifyPsbtFile(bytes)) {
                 null -> ReadResult.Refused(PsbtReadProblem.NOT_A_PSBT)
-                is ScannedPayload.Psbt, is ScannedPayload.MessagePsbt -> ReadResult.Loaded(CompletedScan(payload, text = null))
+                is ScannedPayload.Psbt, is ScannedPayload.MessagePsbt -> ReadResult.Loaded(CompletedScan(payload, text = null, fromFile = true))
                 else -> ReadResult.Refused(PsbtReadProblem.DAMAGED_PSBT)
             }
         } catch (e: Throwable) {

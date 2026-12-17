@@ -112,4 +112,22 @@ class ScanPSBTViewModelTest {
         val note = failure(InputSigningRefusal.MissingPreviousTransaction(0)).reviewMessage
         assertTrue(note, "Signing the same inputs twice enables a fee attack." in note)
     }
+
+    @Test
+    fun aPsbtFromAFileNeverStartsTheCameraUntilTheUserScans() {
+        // One that is refused, since opening a transaction needs the wallet
+        val refused = ScannedPayload.MessagePsbt("cHNidP8BAAoCAAAAAAAAAAAAAA==", OutputFormat.UR_MODERN, emptySet())
+        val fromFile = viewModel()
+        fromFile.begin(CompletedScan(refused, null, fromFile = true))
+        // With this set, the screen shows the reason alone where the camera would be
+        assertTrue(fromFile.uiState.value.openedFromFile)
+        assertTrue((fromFile.uiState.value.stage as Stage.Scanning).error.isNotEmpty())
+        fromFile.scanAgain()
+        assertFalse(fromFile.uiState.value.openedFromFile)
+        assertEquals(Stage.Scanning(), fromFile.uiState.value.stage)
+
+        val scanned = viewModel()
+        scanned.begin(CompletedScan(refused, null))
+        assertFalse(scanned.uiState.value.openedFromFile)
+    }
 }

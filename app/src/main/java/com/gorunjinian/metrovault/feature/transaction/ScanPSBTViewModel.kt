@@ -141,11 +141,16 @@ class ScanPSBTViewModel(application: Application) : AndroidViewModel(application
         ) : Stage
     }
 
-    /** [outputFormat] starts as the scanned PSBT's format, so the reply goes back the same way. */
+    /**
+     * @property outputFormat Starts as the scanned PSBT's format, so the reply goes back the same way
+     * @property openedFromFile The PSBT came from a file, so there is no camera to go back to until
+     *   the user asks to scan
+     */
     data class UiState(
         val stage: Stage = Stage.Starting,
         val outputFormat: OutputFormat = OutputFormat.UR_LEGACY,
-        val density: QRDensity = QRDensity.HIGH
+        val density: QRDensity = QRDensity.HIGH,
+        val openedFromFile: Boolean = false
     )
 
     private val _uiState = MutableStateFlow(UiState())
@@ -162,6 +167,7 @@ class ScanPSBTViewModel(application: Application) : AndroidViewModel(application
 
     /** Whether [scan] is a PSBT to review; otherwise says why not, and the camera keeps scanning. */
     fun onScan(scan: CompletedScan): Boolean {
+        _uiState.update { it.copy(openedFromFile = scan.fromFile) }
         when (val payload = scan.payload) {
             is ScannedPayload.Psbt -> open(payload.base64, payload.replyFormat)
             is ScannedPayload.MessagePsbt -> {
@@ -179,7 +185,7 @@ class ScanPSBTViewModel(application: Application) : AndroidViewModel(application
     /** Back to the camera, for Cancel on the review and "Sign Another Transaction". */
     fun scanAgain() {
         work?.cancel()
-        setStage(Stage.Scanning())
+        _uiState.update { it.copy(stage = Stage.Scanning(), openedFromFile = false) }
     }
 
     private fun open(psbt: String, replyFormat: OutputFormat) {
