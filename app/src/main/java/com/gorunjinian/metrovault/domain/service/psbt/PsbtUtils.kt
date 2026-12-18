@@ -24,16 +24,20 @@ internal object PsbtUtils {
             return null
         }
 
-        return when (val psbtResult = Psbt.read(psbtBytes)) {
-            is Either.Right -> psbtResult.value
-            is Either.Left -> {
-                // Retry with stripped global xpubs
-                val strippedBytes = stripGlobalXpubs(psbtBytes) ?: return null
-                when (val retryResult = Psbt.read(strippedBytes)) {
-                    is Either.Right -> retryResult.value
-                    is Either.Left -> null
-                }
-            }
+        return readPsbt(psbtBytes)
+    }
+
+    /**
+     * Reads a PSBT the one way the whole app does: signing, the scanner and files. One whose
+     * global xpubs fail vaultovich's strict check is read again without them, since signing never
+     * uses them. Some coordinators write those xpubs with metadata that disagrees with their path,
+     * such as a depth-3 key recorded at a 4-level path.
+     */
+    fun readPsbt(psbtBytes: ByteArray): Psbt? = when (val read = Psbt.read(psbtBytes)) {
+        is Either.Right -> read.value
+        is Either.Left -> {
+            AppLog.w(TAG) { "PSBT rejected: ${read.value::class.simpleName}; retrying without global xpubs" }
+            stripGlobalXpubs(psbtBytes)?.let { (Psbt.read(it) as? Either.Right)?.value }
         }
     }
 

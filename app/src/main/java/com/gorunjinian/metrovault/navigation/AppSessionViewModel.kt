@@ -8,6 +8,9 @@ import com.gorunjinian.metrovault.core.logging.AppLog
 import com.gorunjinian.metrovault.core.storage.SecureStorage
 import com.gorunjinian.metrovault.data.model.WalletMetadata
 import com.gorunjinian.metrovault.domain.Wallet
+import com.gorunjinian.metrovault.domain.service.file.PsbtFileTransfers
+import com.gorunjinian.metrovault.domain.service.file.PsbtFileTransfers.ImportState
+import com.gorunjinian.metrovault.navigation.AppSessionViewModel.NavigationEvent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.StateFlow
@@ -36,6 +39,12 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
 
         /** Auto-open unlock: Home then WalletDetails, so back returns to Home. */
         data object ToHomeThenWalletDetails : NavigationEvent
+
+        /** A PSBT picked before the unlock is waiting: Home, then that PSBT, so back returns to Home. */
+        data object ToHomeThenPsbt : NavigationEvent
+
+        /** The file picked before the unlock gave no PSBT, for [reason]; the unlock goes on. */
+        data class FileNotOpened(val reason: ImportState) : NavigationEvent
     }
 
     private val _navigationEvents = Channel<NavigationEvent>(Channel.BUFFERED)
@@ -77,18 +86,29 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     /**
-     * Post-unlock: with auto-open requested and exactly one wallet that needs
-     * no passphrase entered, load it before navigating so WalletDetails opens
-     * ready; otherwise go to Home.
+     * Post-unlock: a PSBT picked from a file comes first, since it's what the
+     * user unlocked for. Otherwise, with auto-open requested and exactly one
+     * wallet that needs no passphrase entered, load it before navigating so
+     * WalletDetails opens ready; else go to Home.
+     *
+     * Asks nothing about which password was used: the PSBT must come up the
+     * same way whichever it was (see [PsbtFileTransfers]).
      */
-    fun onUnlockSuccess(autoOpenRequested: Boolean) {
+    fun onUnlockSuccess(autoOpenRequested: Boolean, psbtFiles: PsbtFileTransfers) {
         if (isProcessingAutoOpen) {
             AppLog.d(TAG) { "Already processing auto-open, skipping" }
             return
         }
         isProcessingAutoOpen = true
+        // Said on the unlock screen, and over once past it: a later lock must not bring it back
+        psbtFiles.forgetSaveResult()
         viewModelScope.launch {
             try {
+                val fileEvent = eventForPickedFile(psbtFiles) { isSessionActive.value }
+                if (fileEvent != null) {
+                    _navigationEvents.send(fileEvent)
+                    if (fileEvent !is NavigationEvent.FileNotOpened) return@launch
+                }
                 if (autoOpenRequested) {
                     val wallets = wallet.wallets.value
                     AppLog.d(TAG) { "Checking wallets: size=${wallets.size}" }
@@ -127,5 +147,31 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
 
     private companion object {
         private const val TAG = "AppSessionViewModel"
+    }
+}
+
+/**
+ * What a file picked before the unlock changes about where the unlock leads, once the file is read;
+ * null for nothing. After [NavigationEvent.FileNotOpened] the unlock goes on as usual, after any
+ * other event it is done.
+ */
+internal suspend fun eventForPickedFile(
+    files: PsbtFileTransfers,
+    isSessionActive: () -> Boolean
+): NavigationEvent? {
+    val outcome = files.awaitImport()
+    return when {
+        // Locked while the file was being read. The session gate answers Home with a new Unlock
+        // screen; the old one would go on showing that it's authenticating. A PSBT that is still
+        // there (the lock was a rotation) waits for the next unlock.
+        !isSessionActive() -> NavigationEvent.ToHome
+        outcome == ImportState.Waiting -> NavigationEvent.ToHomeThenPsbt
+        outcome == ImportState.None -> null
+        else -> {
+            // Told here even if the unlock screen has shown it: it may have come while the password
+            // was being checked, and Home opening instead of a PSBT needs a reason
+            files.dropImport()
+            NavigationEvent.FileNotOpened(outcome)
+        }
     }
 }

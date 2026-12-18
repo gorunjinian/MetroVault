@@ -6,9 +6,11 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -17,8 +19,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -32,16 +38,31 @@ import com.gorunjinian.metrovault.BuildConfig
 import com.gorunjinian.metrovault.R
 import com.gorunjinian.metrovault.core.crypto.BiometricAuthManager
 import com.gorunjinian.metrovault.core.ui.components.SecurePasswordTextField
+import com.gorunjinian.metrovault.core.ui.components.wipe
 import com.gorunjinian.metrovault.core.util.findActivity
+import com.gorunjinian.metrovault.domain.service.file.PsbtFileTransfers.ImportState
+import com.gorunjinian.metrovault.domain.service.file.PsbtFileTransfers.SaveState
+import com.gorunjinian.metrovault.feature.file.FileNotice
+import com.gorunjinian.metrovault.feature.file.fileNotice
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.time.Duration.Companion.milliseconds
 
+/**
+ * @param importState How far opening a PSBT file has come. A PSBT that is ready opens after the
+ *   unlock, whichever password that uses.
+ * @param saveState How saving a file ended: the picker locked the app, so it is told here.
+ * @param onOpenFile Opens the file picker. It's offered here so that a PSBT can be picked first and
+ *   one unlock is enough: the picker locks the app, so picked from inside it takes a second one.
+ */
 @Composable
 fun UnlockScreen(
     viewModel: AuthViewModel = viewModel(),
     userPreferencesRepository: UserPreferencesRepository,
     lockedManually: Boolean = false,
+    importState: ImportState = ImportState.None,
+    saveState: SaveState = SaveState.None,
+    onOpenFile: () -> Unit = {},
     onUnlockSuccess: (autoOpenRequested: Boolean) -> Unit,
     onDataWiped: () -> Unit = {}
 ) {
@@ -54,6 +75,8 @@ fun UnlockScreen(
     val lifecycleState by lifecycleOwner.lifecycle.currentStateAsState()
     val customUnlockTitle by userPreferencesRepository.customUnlockTitle.collectAsState()
     val biometricAutoPrompt by userPreferencesRepository.biometricAutoPrompt.collectAsState()
+    val psbtFilesEnabled by userPreferencesRepository.psbtFilesEnabled.collectAsState()
+    val fileNotice = fileNotice(importState, saveState)
 
     // Collect state from ViewModel
     val uiState by viewModel.unlockState.collectAsStateWithLifecycle()
@@ -146,7 +169,8 @@ fun UnlockScreen(
     // Auto-open: the prompt opens by itself once each time the app comes to the
     // foreground on this screen; cancelling it leaves the button. Not straight after
     // an in-app lock, and never for the duress target, where a finger resting on the
-    // sensor would wipe everything.
+    // sensor would wipe everything. Nor over a file still being read or saved, or the news that
+    // that failed: unlocking would leave it unseen.
     var autoPromptArmed by rememberSaveable { mutableStateOf(!lockedManually) }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
         // A rotation stops the activity too, but the user never left the app
@@ -157,6 +181,7 @@ fun UnlockScreen(
         canUnlockWithBiometrics &&
         uiState.biometricTarget != UserPreferencesRepository.BIOMETRIC_TARGET_DURESS &&
         !uiState.isAuthenticating &&
+        fileNotice?.holdsAutoPrompt != true &&
         lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
     LaunchedEffect(shouldAutoPrompt) {
         if (shouldAutoPrompt) {
@@ -165,12 +190,16 @@ fun UnlockScreen(
         }
     }
 
-    Box(
-        modifier = Modifier.fillMaxSize()
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        // Scrolls where it doesn't fit, so that what is pinned below never lies over it
         Column(
             modifier = Modifier
-                .fillMaxSize()
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(24.dp)
                 .padding(top = 48.dp),
             verticalArrangement = Arrangement.Top,
@@ -199,9 +228,14 @@ fun UnlockScreen(
             Spacer(modifier = Modifier.height(8.dp))
 
             Text(
-                text = "Enter your password to unlock",
+                text = fileNotice?.text ?: "Enter your password to unlock",
                 style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                textAlign = TextAlign.Center,
+                color = if (fileNotice?.kind == FileNotice.Kind.PROBLEM) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
             )
 
             Spacer(modifier = Modifier.height(40.dp))
@@ -316,15 +350,61 @@ fun UnlockScreen(
             }
         }
 
+        if (psbtFilesEnabled && !uiState.isAuthenticating) {
+            OpenFileCard(
+                onClick = {
+                    keyboardController?.hide()
+                    // A half-typed password must not stay in memory behind another app
+                    viewModel.unlockPasswordField.wipe()
+                    onOpenFile()
+                },
+                modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 16.dp)
+            )
+        }
+
         // App version pinned to the bottom of the screen
         Text(
             text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier
-                .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(bottom = 16.dp)
         )
+    }
+}
+
+/** A button in the frame of the login form above it. */
+@Composable
+private fun OpenFileCard(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Card(
+        onClick = onClick,
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics { role = Role.Button },
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_desciption),
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.primary
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "Open file",
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
     }
 }

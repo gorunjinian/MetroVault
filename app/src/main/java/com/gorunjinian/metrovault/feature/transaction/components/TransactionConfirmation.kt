@@ -8,6 +8,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,7 +52,9 @@ fun TransactionConfirmation(
      * When non-null, [errorMessage] describes a refusal the user may waive, and this signs again
      * with the check relaxed. Null for every other error, so no button is offered.
      */
-    onSignAnyway: (() -> Unit)? = null
+    onSignAnyway: (() -> Unit)? = null,
+    /** The name of the file the PSBT was read from, shown under the title; null for a scan. */
+    fileName: String? = null
 ) {
     // Unit toggle state: true = sats, false = BTC
     var showInSats by remember { mutableStateOf(true) }
@@ -98,6 +102,18 @@ fun TransactionConfirmation(
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold
             )
+
+            if (fileName != null) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "From file: $fileName",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             
             Spacer(modifier = Modifier.height(16.dp))
             

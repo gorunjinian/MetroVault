@@ -1,5 +1,6 @@
 package com.gorunjinian.metrovault.navigation
 
+import android.widget.Toast
 import androidx.compose.animation.*
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -34,10 +35,13 @@ import androidx.navigation.navArgument
 import com.gorunjinian.metrovault.core.logging.AppLog
 import com.gorunjinian.metrovault.core.storage.SecureStorage
 import com.gorunjinian.metrovault.domain.Wallet
+import com.gorunjinian.metrovault.domain.service.file.PsbtFileExport
 import com.gorunjinian.metrovault.domain.service.scan.KeyDetailsReason
 import com.gorunjinian.metrovault.data.repository.UserPreferencesRepository
 import com.gorunjinian.metrovault.feature.auth.SetupPasswordScreen
 import com.gorunjinian.metrovault.feature.auth.UnlockScreen
+import com.gorunjinian.metrovault.feature.file.PsbtFileViewModel
+import com.gorunjinian.metrovault.feature.file.unlockMessage
 import com.gorunjinian.metrovault.feature.home.HomeScreen
 import com.gorunjinian.metrovault.feature.scan.KeyCheckScreen
 import com.gorunjinian.metrovault.feature.scan.ScanScreen
@@ -199,7 +203,9 @@ sealed class Screen(val route: String) {
 
 @Composable
 fun AppNavigation(
-    userPreferencesRepository: UserPreferencesRepository = UserPreferencesRepository(LocalContext.current)
+    userPreferencesRepository: UserPreferencesRepository = UserPreferencesRepository(LocalContext.current),
+    onOpenPsbtFile: () -> Unit,
+    onSavePsbtFile: (PsbtFileExport) -> Boolean
 ) {
     val navController = rememberNavController()
     val context = LocalContext.current
@@ -207,6 +213,8 @@ fun AppNavigation(
     val secureStorage = remember { SecureStorage(context) }
     val wallet = remember { Wallet.getInstance(context) }
     val sessionViewModel: AppSessionViewModel = viewModel()
+    // The activity's own: MainActivity feeds it what the file picker returns
+    val psbtFileViewModel: PsbtFileViewModel = viewModel()
 
     val scope = rememberCoroutineScope()
 
@@ -244,6 +252,23 @@ fun AppNavigation(
                         launchSingleTop = true // Prevent duplicate entries
                     }
                 }
+                AppSessionViewModel.NavigationEvent.ToHomeThenPsbt -> {
+                    navController.navigate(Screen.Home.route) {
+                        popUpTo(Screen.Unlock.route) { inclusive = true }
+                    }
+                    // Not after a lock that got in first: the gate leads back to Unlock then, and a
+                    // PSBT that is still there waits for the next unlock. Otherwise straight away,
+                    // since Home drops a scan nobody has taken as it comes up.
+                    if (sessionViewModel.isSessionActive.value) {
+                        psbtFileViewModel.transfers.take()?.let { psbt ->
+                            navController.navigateWithScan(
+                                Screen.Scan.createRoute(inWallet = false), psbt, wallet.scanHandoff
+                            )
+                        }
+                    }
+                }
+                is AppSessionViewModel.NavigationEvent.FileNotOpened ->
+                    Toast.makeText(context, event.reason.unlockMessage, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -255,6 +280,10 @@ fun AppNavigation(
         composable(Screen.SetupPassword.route) {
             SetupPasswordScreen(
                 onPasswordSet = {
+                    // A PSBT picked before setup belongs to whoever used the app until then. Opening
+                    // the picker ends a duress session, so one can be waiting here, or a save ending.
+                    psbtFileViewModel.transfers.dropImport()
+                    psbtFileViewModel.transfers.forgetSaveResult()
                     navController.navigate(Screen.Home.route) {
                         popUpTo(Screen.SetupPassword.route) { inclusive = true }
                     }
@@ -263,13 +292,21 @@ fun AppNavigation(
         }
 
         composable(Screen.Unlock.route) { backStackEntry ->
+            val importState by psbtFileViewModel.transfers.importState.collectAsState()
+            val saveState by psbtFileViewModel.transfers.saveState.collectAsState()
             UnlockScreen(
                 userPreferencesRepository = userPreferencesRepository,
+                importState = importState,
+                saveState = saveState,
+                onOpenFile = onOpenPsbtFile,
                 lockedManually = backStackEntry.savedStateHandle.get<Boolean>(LOCKED_MANUALLY) == true,
-                onUnlockSuccess = sessionViewModel::onUnlockSuccess,
+                onUnlockSuccess = { autoOpen -> sessionViewModel.onUnlockSuccess(autoOpen, psbtFileViewModel.transfers) },
                 onDataWiped = {
                     // Data was wiped due to failed login attempts - navigate to setup
                     userPreferencesRepository.reload()
+                    // Everything else is gone, so a PSBT waiting for an unlock goes too
+                    psbtFileViewModel.transfers.dropImport()
+                    psbtFileViewModel.transfers.forgetSaveResult()
                     navController.navigate(Screen.SetupPassword.route) {
                         popUpTo(0) { inclusive = true }
                     }
@@ -447,6 +484,7 @@ fun AppNavigation(
         composable(Screen.ScanPSBT.route) { backStackEntry ->
             ScanPSBTScreen(
                 takeScan = backStackEntry.rememberScanTaker(wallet.scanHandoff),
+                pickSaveLocation = savePsbtFileIfEnabled(userPreferencesRepository, onSavePsbtFile),
                 onBack = { navController.navigateBackOr(Screen.Home) }
             )
         }
@@ -469,6 +507,7 @@ fun AppNavigation(
             ScanScreen(
                 wallet = wallet,
                 inWallet = inWallet,
+                takeScan = backStackEntry.rememberScanTaker(wallet.scanHandoff),
                 onBack = { navController.navigateBackOr(Screen.Home) },
                 onOpen = { action, scan ->
                     // On Home, the scan screen has opened the wallet the action needs, if any
@@ -714,7 +753,8 @@ fun AppNavigation(
                 onBack = { navController.navigateBackOr(Screen.Home) },
                 prefilledAddress = address,
                 verifyOnly = backStackEntry.arguments?.getBoolean("verifyOnly") ?: false,
-                takeScan = backStackEntry.rememberScanTaker(wallet.scanHandoff)
+                takeScan = backStackEntry.rememberScanTaker(wallet.scanHandoff),
+                pickSaveLocation = savePsbtFileIfEnabled(userPreferencesRepository, onSavePsbtFile)
             )
         }
 
@@ -906,6 +946,20 @@ fun NavHostController.navigateToUnlockAfterManualLock() {
         popUpTo(0) { inclusive = true }
     }
     currentBackStackEntry?.savedStateHandle?.set(LOCKED_MANUALLY, true)
+}
+
+/**
+ * [pickSaveLocation] while PSBT files are on, else null. Read in the screen, since the graph is
+ * built once and the setting can change meanwhile. Only asked before a picker opens: a duress
+ * unlock resets every setting, so a save already under way never depends on it.
+ */
+@Composable
+private fun savePsbtFileIfEnabled(
+    preferences: UserPreferencesRepository,
+    pickSaveLocation: (PsbtFileExport) -> Boolean
+): ((PsbtFileExport) -> Boolean)? {
+    val enabled by preferences.psbtFilesEnabled.collectAsState()
+    return pickSaveLocation.takeIf { enabled }
 }
 
 /** Pop the back stack, or navigate to [fallback] when there is nothing to pop. */

@@ -29,7 +29,6 @@ import com.gorunjinian.vaultovich.Crypto
 import com.gorunjinian.vaultovich.Descriptor
 import com.gorunjinian.vaultovich.DeterministicWallet
 import com.gorunjinian.vaultovich.MnemonicCode
-import com.gorunjinian.vaultovich.Psbt
 import com.gorunjinian.vaultovich.ScriptType
 import com.gorunjinian.vaultovich.ScriptWitness
 import com.gorunjinian.vaultovich.Transaction
@@ -108,6 +107,23 @@ object ScanPayloadClassifier {
         classifySignature(trimmed)?.let { return it }
 
         return ScannedPayload.Text(text)
+    }
+
+    /**
+     * Classify a file the user picked, which may hold only a PSBT: binary (BIP-174), or its base64
+     * or hex text. The content decides, never the file's name. Returns a [ScannedPayload.Psbt], a
+     * [ScannedPayload.MessagePsbt], an [ScannedPayload.Invalid] for a PSBT that can't be read, a
+     * [ScannedPayload.RawTransaction] for a finished transaction (hex text or binary), only to say
+     * that the file holds one, or null for anything else: a file is no way in for a seed, a key, a
+     * setup or text, so it isn't looked into any further.
+     */
+    fun classifyPsbtFile(bytes: ByteArray): ScannedPayload? {
+        if (bytes.hasPsbtMagic()) return classifyPsbtBytes(bytes, OutputFormat.UR_MODERN)
+        // Binary can be valid UTF-8 too, so a transaction's bytes are tried whatever the decoding
+        val text = decodeUtf8(bytes)?.trim()
+        return text?.let { psbtFromText(it, OutputFormat.UR_MODERN) }
+            ?: text?.let { transactionFromHex(it) }
+            ?: transactionFromBytes(bytes)
     }
 
     // ==================== Transports ====================
@@ -279,7 +295,8 @@ object ScanPayloadClassifier {
         if (!bytes.hasPsbtMagic()) {
             return ScannedPayload.Invalid(InvalidKind.PSBT, "The scanned data isn't a PSBT.")
         }
-        val psbt = readAsSigned(bytes) ?: return ScannedPayload.Invalid(
+        // Read the way signing reads it, so the two can't disagree; the scan keeps the original bytes
+        val psbt = PsbtUtils.readPsbt(bytes) ?: return ScannedPayload.Invalid(
             InvalidKind.PSBT,
             "This PSBT couldn't be read. It may be damaged or of an unsupported version."
         )
@@ -298,20 +315,6 @@ object ScanPayloadClassifier {
         } else {
             ScannedPayload.Psbt(base64, replyFormat, fingerprints)
         }
-    }
-
-    /**
-     * Reads a PSBT the way signing does (`PsbtUtils.parsePsbt`): one whose global xpubs fail
-     * vaultovich's strict check is read again without them, since signing never uses them. Some
-     * coordinators write those xpubs with metadata that disagrees with their path, such as a
-     * depth-3 key recorded at a 4-level path. The scan keeps the original bytes.
-     */
-    private fun readAsSigned(bytes: ByteArray): Psbt? {
-        val read = Psbt.read(bytes)
-        if (read is Either.Right) return read.value
-        AppLog.w(TAG) { "PSBT rejected: ${(read as Either.Left).value::class.simpleName}; retrying without global xpubs" }
-        val stripped = PsbtUtils.stripGlobalXpubs(bytes) ?: return null
-        return (Psbt.read(stripped) as? Either.Right)?.value
     }
 
     // ==================== Addresses ====================
