@@ -100,6 +100,8 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
         isProcessingAutoOpen = true
+        // Said on the unlock screen, and over once past it: a later lock must not bring it back
+        psbtFiles.forgetSaveResult()
         viewModelScope.launch {
             try {
                 val fileEvent = eventForPickedFile(psbtFiles) { isSessionActive.value }

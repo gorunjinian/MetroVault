@@ -15,6 +15,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.gorunjinian.metrovault.domain.service.file.PsbtFileExport
+import com.gorunjinian.metrovault.feature.file.rememberSaveToFile
 import com.gorunjinian.metrovault.R
 import com.gorunjinian.metrovault.core.ui.components.MetroTopBar
 import com.gorunjinian.metrovault.core.ui.components.SecureOutlinedTextField
@@ -38,6 +40,7 @@ import com.gorunjinian.vaultovich.MessageSigning
  *
  * @param verifyOnly Opened with no wallet (a signature scanned on Home), so it only verifies
  * @param takeScan Returns, once, the scan another screen opened this one with; null when there is none
+ * @param pickSaveLocation Opens the file picker to save the signed message PSBT; null while PSBT files are off
  */
 
 @Composable
@@ -46,7 +49,8 @@ fun SignMessageScreen(
     onBack: () -> Unit,
     prefilledAddress: String? = null,
     verifyOnly: Boolean = false,
-    takeScan: (() -> CompletedScan?)? = null
+    takeScan: (() -> CompletedScan?)? = null,
+    pickSaveLocation: ((PsbtFileExport) -> Boolean)? = null
 ) {
     val uiState by viewModel.uiState.collectAsState()
 
@@ -129,6 +133,7 @@ fun SignMessageScreen(
                         errorMessage = uiState.signedQrError,
                         isLoading = uiState.isRegeneratingQR,
                         title = "Message Signed",
+                        onSaveToFile = rememberSaveToFile(pickSaveLocation, uiState::fileToSave),
                         scanAnotherLabel = "Scan Another Message PSBT",
                         onFormatChange = { viewModel.setOutputFormat(it) },
                         onScanAnother = { viewModel.scanAnother() },

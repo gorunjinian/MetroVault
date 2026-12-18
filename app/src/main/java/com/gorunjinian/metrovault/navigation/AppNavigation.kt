@@ -35,6 +35,7 @@ import androidx.navigation.navArgument
 import com.gorunjinian.metrovault.core.logging.AppLog
 import com.gorunjinian.metrovault.core.storage.SecureStorage
 import com.gorunjinian.metrovault.domain.Wallet
+import com.gorunjinian.metrovault.domain.service.file.PsbtFileExport
 import com.gorunjinian.metrovault.domain.service.scan.KeyDetailsReason
 import com.gorunjinian.metrovault.data.repository.UserPreferencesRepository
 import com.gorunjinian.metrovault.feature.auth.SetupPasswordScreen
@@ -203,7 +204,8 @@ sealed class Screen(val route: String) {
 @Composable
 fun AppNavigation(
     userPreferencesRepository: UserPreferencesRepository = UserPreferencesRepository(LocalContext.current),
-    onOpenPsbtFile: () -> Unit
+    onOpenPsbtFile: () -> Unit,
+    onSavePsbtFile: (PsbtFileExport) -> Boolean
 ) {
     val navController = rememberNavController()
     val context = LocalContext.current
@@ -279,8 +281,9 @@ fun AppNavigation(
             SetupPasswordScreen(
                 onPasswordSet = {
                     // A PSBT picked before setup belongs to whoever used the app until then. Opening
-                    // the picker ends a duress session, so one can be waiting here.
+                    // the picker ends a duress session, so one can be waiting here, or a save ending.
                     psbtFileViewModel.transfers.dropImport()
+                    psbtFileViewModel.transfers.forgetSaveResult()
                     navController.navigate(Screen.Home.route) {
                         popUpTo(Screen.SetupPassword.route) { inclusive = true }
                     }
@@ -290,9 +293,11 @@ fun AppNavigation(
 
         composable(Screen.Unlock.route) { backStackEntry ->
             val importState by psbtFileViewModel.transfers.importState.collectAsState()
+            val saveState by psbtFileViewModel.transfers.saveState.collectAsState()
             UnlockScreen(
                 userPreferencesRepository = userPreferencesRepository,
                 importState = importState,
+                saveState = saveState,
                 onOpenFile = onOpenPsbtFile,
                 lockedManually = backStackEntry.savedStateHandle.get<Boolean>(LOCKED_MANUALLY) == true,
                 onUnlockSuccess = { autoOpen -> sessionViewModel.onUnlockSuccess(autoOpen, psbtFileViewModel.transfers) },
@@ -301,6 +306,7 @@ fun AppNavigation(
                     userPreferencesRepository.reload()
                     // Everything else is gone, so a PSBT waiting for an unlock goes too
                     psbtFileViewModel.transfers.dropImport()
+                    psbtFileViewModel.transfers.forgetSaveResult()
                     navController.navigate(Screen.SetupPassword.route) {
                         popUpTo(0) { inclusive = true }
                     }
@@ -478,6 +484,7 @@ fun AppNavigation(
         composable(Screen.ScanPSBT.route) { backStackEntry ->
             ScanPSBTScreen(
                 takeScan = backStackEntry.rememberScanTaker(wallet.scanHandoff),
+                pickSaveLocation = savePsbtFileIfEnabled(userPreferencesRepository, onSavePsbtFile),
                 onBack = { navController.navigateBackOr(Screen.Home) }
             )
         }
@@ -746,7 +753,8 @@ fun AppNavigation(
                 onBack = { navController.navigateBackOr(Screen.Home) },
                 prefilledAddress = address,
                 verifyOnly = backStackEntry.arguments?.getBoolean("verifyOnly") ?: false,
-                takeScan = backStackEntry.rememberScanTaker(wallet.scanHandoff)
+                takeScan = backStackEntry.rememberScanTaker(wallet.scanHandoff),
+                pickSaveLocation = savePsbtFileIfEnabled(userPreferencesRepository, onSavePsbtFile)
             )
         }
 
@@ -938,6 +946,20 @@ fun NavHostController.navigateToUnlockAfterManualLock() {
         popUpTo(0) { inclusive = true }
     }
     currentBackStackEntry?.savedStateHandle?.set(LOCKED_MANUALLY, true)
+}
+
+/**
+ * [pickSaveLocation] while PSBT files are on, else null. Read in the screen, since the graph is
+ * built once and the setting can change meanwhile. Only asked before a picker opens: a duress
+ * unlock resets every setting, so a save already under way never depends on it.
+ */
+@Composable
+private fun savePsbtFileIfEnabled(
+    preferences: UserPreferencesRepository,
+    pickSaveLocation: (PsbtFileExport) -> Boolean
+): ((PsbtFileExport) -> Boolean)? {
+    val enabled by preferences.psbtFilesEnabled.collectAsState()
+    return pickSaveLocation.takeIf { enabled }
 }
 
 /** Pop the back stack, or navigate to [fallback] when there is nothing to pop. */

@@ -34,7 +34,9 @@ import com.gorunjinian.metrovault.core.ui.components.MetroTopBar
 import com.gorunjinian.metrovault.core.ui.dialogs.PassphraseEntryDialog
 import com.gorunjinian.metrovault.data.model.CosignerInfo
 import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
+import com.gorunjinian.metrovault.domain.service.file.PsbtFileExport
 import com.gorunjinian.metrovault.feature.file.FileProblem
+import com.gorunjinian.metrovault.feature.file.rememberSaveToFile
 import com.gorunjinian.metrovault.feature.scan.components.ScannerView
 import com.gorunjinian.metrovault.feature.transaction.ScanPSBTViewModel.Stage
 import com.gorunjinian.metrovault.feature.transaction.components.QrDensityButton
@@ -47,11 +49,13 @@ import com.gorunjinian.metrovault.feature.transaction.components.TransactionConf
  * file shows the stage it is at.
  *
  * @param takeScan Returns, once, the scan another screen opened this one with; null when there is none
+ * @param pickSaveLocation Opens the file picker to save the signed result; null while PSBT files are off
  */
 @Composable
 fun ScanPSBTScreen(
     onBack: () -> Unit,
     takeScan: (() -> CompletedScan?)? = null,
+    pickSaveLocation: ((PsbtFileExport) -> Boolean)? = null,
     viewModel: ScanPSBTViewModel = viewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -138,6 +142,7 @@ fun ScanPSBTScreen(
                 }
 
                 is Stage.Signed -> SignedPSBTDisplay(
+                    onSaveToFile = rememberSaveToFile(pickSaveLocation, stage::fileToSave),
                     drawing = stage.drawing,
                     selectedFormat = uiState.outputFormat,
                     selectedDensity = uiState.density,

@@ -158,6 +158,20 @@ class QrDrawingTest {
             val message = QrDrawing.TooLarge.missingQrMessage(format, density)!!
             assertEquals("$format $density", format != OutputFormat.BBQR, "BBQr" in message)
             if (density == QRDensity.HIGH) assertFalse("$format $density", "higher density" in message)
+            assertFalse("file" in message)
+        }
+    }
+
+    @Test
+    fun withASaveButtonTheMessageRecommendsAFile() {
+        for (format in OutputFormat.entries) for (density in QRDensity.entries) {
+            val message = QrDrawing.TooLarge.missingQrMessage(format, density, canSaveFile = true)!!
+            assertTrue(message, "Save it to a file below" in message)
+            // The other ways out stay, and still never suggest what is already picked
+            assertEquals("$format $density", format != OutputFormat.BBQR, "BBQr" in message)
+            if (density == QRDensity.HIGH) assertFalse(message, "higher density" in message)
+            assertTrue("save it to a file below" in QrDrawing.Failed.missingQrMessage(format, density, canSaveFile = true)!!.lowercase())
+            assertNull(drawn.missingQrMessage(format, density, canSaveFile = true))
         }
     }
 }

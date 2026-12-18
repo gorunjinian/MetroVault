@@ -162,6 +162,16 @@ class PsbtFileTransfers(
         }
     }
 
+    /**
+     * Forgets how the last save ended, and won't tell how one still writing ends: for when nobody
+     * is looking any more (the app was left, or unlocked). What [prepareSave] set aside stays, since
+     * the pause that opening the picker causes comes before the save.
+     */
+    fun forgetSaveResult() {
+        savesStarted++
+        _saveState.value = SaveState.None
+    }
+
     /** The user has seen how the last save ended. */
     fun dismissSaveResult() {
         if (_saveState.value is SaveState.Done) _saveState.value = SaveState.None

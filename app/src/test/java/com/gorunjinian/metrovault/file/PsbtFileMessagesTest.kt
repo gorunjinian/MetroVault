@@ -1,6 +1,8 @@
 package com.gorunjinian.metrovault.file
 
 import com.gorunjinian.metrovault.domain.service.file.PsbtFileTransfers.ImportState
+import com.gorunjinian.metrovault.domain.service.file.PsbtFileTransfers.SaveState
+import com.gorunjinian.metrovault.domain.service.file.PsbtSaveResult
 import com.gorunjinian.metrovault.domain.service.file.PsbtFiles
 import com.gorunjinian.metrovault.domain.service.file.PsbtReadProblem
 import com.gorunjinian.metrovault.domain.service.scan.ChooseReason
@@ -10,6 +12,8 @@ import com.gorunjinian.metrovault.domain.service.scan.ScanContext
 import com.gorunjinian.metrovault.domain.service.scan.ScanRouter
 import com.gorunjinian.metrovault.domain.service.scan.ScannedPayload
 import com.gorunjinian.metrovault.domain.service.scan.WalletTarget
+import com.gorunjinian.metrovault.feature.file.FileNotice
+import com.gorunjinian.metrovault.feature.file.fileNotice
 import com.gorunjinian.metrovault.feature.file.message
 import com.gorunjinian.metrovault.feature.file.unlockMessage
 import com.gorunjinian.metrovault.feature.scan.HomeScanStep
@@ -42,10 +46,56 @@ class PsbtFileMessagesTest {
         assertNull(ImportState.None.unlockMessage)
         val states = listOf(ImportState.Reading, ImportState.Waiting, ImportState.TimedOut) +
             PsbtReadProblem.entries.map { ImportState.Refused(it) }
-        for (state in states) {
-            val message = state.unlockMessage!!
+        val messages = states.map { it.unlockMessage!! } + PsbtSaveResult.entries.map { it.message } +
+            fileNotice(ImportState.None, SaveState.Saving)!!.text
+        for (message in messages) {
             for (word in listOf("vault", "decoy", "duress", "main ")) assertFalse(message, word in message.lowercase())
         }
+    }
+
+    @Test
+    fun everySaveResultHasItsOwnMessage() {
+        val messages = PsbtSaveResult.entries.map { it.message }
+        assertEquals(messages.size, messages.toSet().size)
+        for (result in PsbtSaveResult.entries.filter { it != PsbtSaveResult.SAVED }) {
+            assertTrue(result.message, "saved" !in result.message.lowercase() || "nothing was saved" in result.message.lowercase())
+        }
+    }
+
+    @Test
+    fun theUnlockScreenSaysHowASaveEnded() {
+        assertNull(fileNotice(ImportState.None, SaveState.None))
+        assertEquals(FileNotice("Saving the file…", FileNotice.Kind.WORKING), fileNotice(ImportState.None, SaveState.Saving))
+        assertEquals(
+            FileNotice("File saved.", FileNotice.Kind.DONE),
+            fileNotice(ImportState.None, SaveState.Done(PsbtSaveResult.SAVED))
+        )
+        for (result in PsbtSaveResult.entries.filter { it != PsbtSaveResult.SAVED }) {
+            assertEquals(FileNotice.Kind.PROBLEM, fileNotice(ImportState.None, SaveState.Done(result))!!.kind)
+        }
+    }
+
+    @Test
+    fun theUnlockScreenSaysHowOpeningAFileWent() {
+        assertEquals(FileNotice.Kind.WORKING, fileNotice(ImportState.Reading, SaveState.None)!!.kind)
+        assertEquals(FileNotice.Kind.DONE, fileNotice(ImportState.Waiting, SaveState.None)!!.kind)
+        assertEquals(FileNotice.Kind.PROBLEM, fileNotice(ImportState.TimedOut, SaveState.None)!!.kind)
+        for (problem in PsbtReadProblem.entries) {
+            assertEquals(FileNotice(problem.message, FileNotice.Kind.PROBLEM), fileNotice(ImportState.Refused(problem), SaveState.None))
+        }
+        // Opening is the later of the two: the pause that the picker causes forgets how a save ended
+        assertEquals(FileNotice.Kind.WORKING, fileNotice(ImportState.Reading, SaveState.Done(PsbtSaveResult.FAILED))!!.kind)
+    }
+
+    @Test
+    fun theFingerprintPromptWaitsForWorkAndProblemsOnly() {
+        // Unlocking forgets the notice: a failure would go unseen, and work unfinished
+        val notices = listOf(ImportState.Reading, ImportState.Waiting, ImportState.TimedOut).map { fileNotice(it, SaveState.None)!! } +
+            PsbtReadProblem.entries.map { fileNotice(ImportState.Refused(it), SaveState.None)!! } +
+            fileNotice(ImportState.None, SaveState.Saving)!! +
+            PsbtSaveResult.entries.map { fileNotice(ImportState.None, SaveState.Done(it))!! }
+        for (notice in notices) assertEquals(notice.text, notice.kind != FileNotice.Kind.DONE, notice.holdsAutoPrompt)
+        assertEquals(2, notices.count { !it.holdsAutoPrompt })
     }
 
     @Test

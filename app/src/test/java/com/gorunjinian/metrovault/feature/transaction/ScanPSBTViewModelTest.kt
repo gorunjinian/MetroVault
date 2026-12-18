@@ -1,5 +1,7 @@
 package com.gorunjinian.metrovault.feature.transaction
 
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertArrayEquals
 import android.app.Application
 import com.gorunjinian.metrovault.core.qr.OutputFormat
 import com.gorunjinian.metrovault.data.model.InputSigningRefusal
@@ -11,6 +13,10 @@ import com.gorunjinian.metrovault.feature.transaction.ScanPSBTViewModel.Stage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import com.gorunjinian.metrovault.core.qr.QrDrawing
+import com.gorunjinian.metrovault.file.PsbtFixtures
+import com.gorunjinian.vaultovich.Transaction
+import java.util.Base64
 import org.junit.Test
 
 /**
@@ -129,5 +135,36 @@ class ScanPSBTViewModelTest {
         val scanned = viewModel()
         scanned.begin(CompletedScan(refused, null))
         assertFalse(scanned.uiState.value.openedFromFile)
+    }
+
+    private val signedPsbt = Base64.getEncoder().encodeToString(PsbtFixtures.spend)
+    private val finalizedHex = Transaction.write(PsbtFixtures.transaction).toHexString()
+
+    private fun signed(finalizedTx: String? = null, showsFinalized: Boolean = false) = Stage.Signed(
+        signing = Wallet.PsbtSigningResult.Success(signedPsbt),
+        canFinalize = true,
+        drawing = QrDrawing.TooLarge,
+        finalizedTx = finalizedTx,
+        showsFinalized = showsFinalized
+    )
+
+    @Test
+    fun saveToFileSavesTheVersionOnScreen() {
+        val psbt = signed().fileToSave()!!
+        assertTrue(psbt.suggestedName.endsWith("-signed.psbt"))
+        assertArrayEquals(PsbtFixtures.spend, psbt.bytes())
+
+        // Finalized once, then switched back: the PSBT again
+        assertTrue(signed(finalizedHex, showsFinalized = false).fileToSave()!!.suggestedName.endsWith("-signed.psbt"))
+
+        val transaction = signed(finalizedHex, showsFinalized = true).fileToSave()!!
+        assertTrue(transaction.suggestedName.endsWith("-final.txn"))
+        assertEquals(finalizedHex, transaction.bytes().decodeToString())
+    }
+
+    @Test
+    fun aFinalizedViewWithNoTransactionSavesNothing() {
+        // Never shown this way, but the PSBT must not be saved under the transaction's name either
+        assertNull(signed(finalizedTx = null, showsFinalized = true).fileToSave())
     }
 }

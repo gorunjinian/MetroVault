@@ -50,6 +50,8 @@ import com.gorunjinian.metrovault.data.model.InputSigningRefusal
  *   still to be picked
  * @param errorMessage Shown under the title when not empty, such as a finalization that failed
  * @param qrDescription What the QR holds, for screen readers
+ * @param onSaveToFile Saves what is shown, the signed PSBT or the finalized transaction, to a file;
+ *   null for no button. It works with or without a QR.
  */
 @Composable
 fun SignedPSBTDisplay(
@@ -69,12 +71,13 @@ fun SignedPSBTDisplay(
     isFinalized: Boolean = false,
     onFinalize: () -> Unit = {},
     onToggleView: () -> Unit = {},
+    onSaveToFile: (() -> Unit)? = null,
     onFormatChange: (OutputFormat) -> Unit,
     onScanAnother: () -> Unit,
     onDone: () -> Unit
 ) {
     val qr = (drawing as? QrDrawing.Drawn)?.qr
-    val missingQr = drawing.missingQrMessage(selectedFormat, selectedDensity)
+    val missingQr = drawing.missingQrMessage(selectedFormat, selectedDensity, canSaveFile = onSaveToFile != null)
     val playback = rememberQrPlayback(qr)
 
     Column(
@@ -397,6 +400,22 @@ fun SignedPSBTDisplay(
             QrPlaybackControls(playback)
             Spacer(modifier = Modifier.height(8.dp))
             QrFrameCounter(playback, qr.totalParts)
+        }
+
+        if (onSaveToFile != null) {
+            Spacer(modifier = Modifier.height(12.dp))
+            FilledTonalButton(
+                onClick = onSaveToFile,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_download),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Save to File")
+            }
         }
 
         Spacer(modifier = Modifier.height(12.dp))

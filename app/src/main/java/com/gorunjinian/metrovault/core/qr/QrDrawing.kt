@@ -97,13 +97,27 @@ fun keptQrMessage(next: QrDrawing): String? = when (next) {
     QrDrawing.Failed -> "Couldn't draw that QR code. The previous one is still shown."
 }
 
-/** What stands in the QR's place when there is none, for the user. Null when there is one. */
-fun QrDrawing.missingQrMessage(format: OutputFormat, density: QRDensity): String? = when (this) {
-    is QrDrawing.Drawn -> null
-    QrDrawing.Failed -> "Couldn't draw this as a QR code. Try another format."
-    QrDrawing.TooLarge -> "This would take more than ${QrDrawing.MAX_FRAMES} QR codes." + when {
-        format != OutputFormat.BBQR -> " BBQr needs far fewer, if your other wallet can read it."
-        density != QRDensity.HIGH -> " A higher density needs fewer."
-        else -> ""
+/**
+ * What stands in the QR's place when there is none, for the user. Null when there is one.
+ *
+ * @param canSaveFile A Save to File button is under the QR, which is then what to use instead
+ */
+fun QrDrawing.missingQrMessage(format: OutputFormat, density: QRDensity, canSaveFile: Boolean = false): String? =
+    when (this) {
+        is QrDrawing.Drawn -> null
+        QrDrawing.Failed -> "Couldn't draw this as a QR code. Try another format." +
+            if (canSaveFile) " Or save it to a file below." else ""
+        QrDrawing.TooLarge -> "This would take more than ${QrDrawing.MAX_FRAMES} QR codes." + if (canSaveFile) {
+            when {
+                format != OutputFormat.BBQR -> " Save it to a file below, or try BBQr, which needs far fewer, if your other wallet can read it."
+                density != QRDensity.HIGH -> " Save it to a file below, or try a higher density, which needs fewer."
+                else -> " Save it to a file below instead."
+            }
+        } else {
+            when {
+                format != OutputFormat.BBQR -> " BBQr needs far fewer, if your other wallet can read it."
+                density != QRDensity.HIGH -> " A higher density needs fewer."
+                else -> ""
+            }
+        }
     }
-}

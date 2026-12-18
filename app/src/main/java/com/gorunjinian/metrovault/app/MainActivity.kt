@@ -89,7 +89,8 @@ class MainActivity : FragmentActivity() {
                     ) {
                         AppNavigation(
                             userPreferencesRepository = prefs,
-                            onOpenPsbtFile = psbtFilePicker::pickPsbt
+                            onOpenPsbtFile = psbtFilePicker::pickPsbt,
+                            onSavePsbtFile = psbtFilePicker::pickSaveLocation
                         )
                     }
                 }
@@ -118,9 +119,13 @@ class MainActivity : FragmentActivity() {
         // Lock the app and wipe all sensitive keys from memory when backgrounded
         // User will need to re-authenticate when returning to the app
         Wallet.getInstance(applicationContext).emergencyWipe()
-        // A PSBT read from a file waits for one unlock, so leaving the app before that drops it.
-        // A rotation pauses the app too, but nobody has left.
-        if (!isChangingConfigurations) psbtFileViewModel.transfers.dropImport()
+        // A PSBT read from a file waits for one unlock, so leaving the app before that drops it, and
+        // how a save ended is no one's business once the app is left. A rotation pauses the app too,
+        // but nobody has left.
+        if (!isChangingConfigurations) {
+            psbtFileViewModel.transfers.dropImport()
+            psbtFileViewModel.transfers.forgetSaveResult()
+        }
     }
 
     override fun onDestroy() {

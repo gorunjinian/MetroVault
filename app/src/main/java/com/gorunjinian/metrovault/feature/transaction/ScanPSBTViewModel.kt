@@ -18,6 +18,7 @@ import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseFingerprint
 import com.gorunjinian.metrovault.domain.service.bitcoin.WalletSigningService.SigningError
 import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeed
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtService
+import com.gorunjinian.metrovault.domain.service.file.PsbtFileExport
 import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
 import com.gorunjinian.metrovault.domain.service.scan.ScannedPayload
 import com.gorunjinian.metrovault.feature.scan.mismatchMessage
@@ -51,6 +52,18 @@ private const val EXPECTED = "a transaction to sign"
  * that moves nothing, with no place for the message, so the user would sign a message unseen.
  */
 private const val SIGN_IN_SIGN_MESSAGE = "Sign it from Sign/Verify Message, which shows you the message first."
+
+/**
+ * What Save to File saves: the version on screen, the signed PSBT or the finalized transaction.
+ * Null only if it doesn't parse, which what signing returned always does. Parses, so call it off
+ * the main thread.
+ */
+internal fun ScanPSBTViewModel.Stage.Signed.fileToSave(): PsbtFileExport? =
+    if (showsFinalized) {
+        finalizedTx?.let(PsbtFileExport::finalizedTransaction)
+    } else {
+        PsbtFileExport.signedPsbt(signing.signedPsbt)
+    }
 
 /** Whether "Sign Anyway" may waive this refusal: only previous transactions are missing. */
 internal val Wallet.PsbtSigningResult.Failure.canSignAnyway: Boolean

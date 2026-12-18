@@ -296,4 +296,56 @@ class PsbtFileTransfersTest {
         transfers.dismissSaveResult()
         assertEquals(SaveState.None, transfers.saveState.value)
     }
+
+    // ==================== Forgetting how a save ended ====================
+
+    @Test
+    fun whatIsToBeSavedOutlivesThePauseThatOpeningThePickerCauses() {
+        val transfers = transfers()
+        val document = FakeDocument()
+        transfers.prepareSave(export)
+        // MainActivity.onPause, as the picker comes up
+        transfers.dropImport()
+        transfers.forgetSaveResult()
+        transfers.save(document)
+        storage.finish()
+        assertArrayEquals(PsbtFixtures.spend, document.content)
+        assertEquals(SaveState.Done(PsbtSaveResult.SAVED), transfers.saveState.value)
+    }
+
+    @Test
+    fun howASaveEndedIsForgottenOnce() {
+        val transfers = transfers()
+        transfers.prepareSave(export)
+        transfers.save(FakeDocument())
+        storage.finish()
+        transfers.forgetSaveResult()
+        assertEquals(SaveState.None, transfers.saveState.value)
+    }
+
+    @Test
+    fun aSaveStillWritingIsNeverToldAfterwards() {
+        // Or a lock long after the unlock would bring "File saved." back
+        val transfers = transfers()
+        val document = FakeDocument()
+        transfers.prepareSave(export)
+        transfers.save(document)
+        transfers.forgetSaveResult()
+        assertEquals(SaveState.None, transfers.saveState.value)
+        storage.finish()
+        assertEquals(SaveState.None, transfers.saveState.value)
+        assertArrayEquals("written all the same", PsbtFixtures.spend, document.content)
+    }
+
+    @Test
+    fun aSaveAfterForgettingIsToldAgain() {
+        val transfers = transfers()
+        transfers.prepareSave(export)
+        transfers.save(FakeDocument())
+        transfers.forgetSaveResult()
+        transfers.prepareSave(export)
+        transfers.save(FakeDocument { failing("ENOSPC") })
+        storage.finish()
+        assertEquals(SaveState.Done(PsbtSaveResult.FAILED), transfers.saveState.value)
+    }
 }

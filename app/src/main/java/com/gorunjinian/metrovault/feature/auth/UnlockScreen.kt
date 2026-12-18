@@ -41,7 +41,9 @@ import com.gorunjinian.metrovault.core.ui.components.SecurePasswordTextField
 import com.gorunjinian.metrovault.core.ui.components.wipe
 import com.gorunjinian.metrovault.core.util.findActivity
 import com.gorunjinian.metrovault.domain.service.file.PsbtFileTransfers.ImportState
-import com.gorunjinian.metrovault.feature.file.unlockMessage
+import com.gorunjinian.metrovault.domain.service.file.PsbtFileTransfers.SaveState
+import com.gorunjinian.metrovault.feature.file.FileNotice
+import com.gorunjinian.metrovault.feature.file.fileNotice
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.time.Duration.Companion.milliseconds
@@ -49,6 +51,7 @@ import kotlin.time.Duration.Companion.milliseconds
 /**
  * @param importState How far opening a PSBT file has come. A PSBT that is ready opens after the
  *   unlock, whichever password that uses.
+ * @param saveState How saving a file ended: the picker locked the app, so it is told here.
  * @param onOpenFile Opens the file picker. It's offered here so that a PSBT can be picked first and
  *   one unlock is enough: the picker locks the app, so picked from inside it takes a second one.
  */
@@ -58,6 +61,7 @@ fun UnlockScreen(
     userPreferencesRepository: UserPreferencesRepository,
     lockedManually: Boolean = false,
     importState: ImportState = ImportState.None,
+    saveState: SaveState = SaveState.None,
     onOpenFile: () -> Unit = {},
     onUnlockSuccess: (autoOpenRequested: Boolean) -> Unit,
     onDataWiped: () -> Unit = {}
@@ -72,6 +76,7 @@ fun UnlockScreen(
     val customUnlockTitle by userPreferencesRepository.customUnlockTitle.collectAsState()
     val biometricAutoPrompt by userPreferencesRepository.biometricAutoPrompt.collectAsState()
     val psbtFilesEnabled by userPreferencesRepository.psbtFilesEnabled.collectAsState()
+    val fileNotice = fileNotice(importState, saveState)
 
     // Collect state from ViewModel
     val uiState by viewModel.unlockState.collectAsStateWithLifecycle()
@@ -164,8 +169,8 @@ fun UnlockScreen(
     // Auto-open: the prompt opens by itself once each time the app comes to the
     // foreground on this screen; cancelling it leaves the button. Not straight after
     // an in-app lock, and never for the duress target, where a finger resting on the
-    // sensor would wipe everything. Nor over a file still being read, or the news that it
-    // can't be opened: unlocking would leave that unseen.
+    // sensor would wipe everything. Nor over a file still being read or saved, or the news that
+    // that failed: unlocking would leave it unseen.
     var autoPromptArmed by rememberSaveable { mutableStateOf(!lockedManually) }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
         // A rotation stops the activity too, but the user never left the app
@@ -176,8 +181,7 @@ fun UnlockScreen(
         canUnlockWithBiometrics &&
         uiState.biometricTarget != UserPreferencesRepository.BIOMETRIC_TARGET_DURESS &&
         !uiState.isAuthenticating &&
-        importState != ImportState.Reading &&
-        importState !is ImportState.Refused &&
+        fileNotice?.holdsAutoPrompt != true &&
         lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
     LaunchedEffect(shouldAutoPrompt) {
         if (shouldAutoPrompt) {
@@ -223,12 +227,15 @@ fun UnlockScreen(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            val isFileProblem = importState is ImportState.Refused || importState == ImportState.TimedOut
             Text(
-                text = importState.unlockMessage ?: "Enter your password to unlock",
+                text = fileNotice?.text ?: "Enter your password to unlock",
                 style = MaterialTheme.typography.bodyLarge,
                 textAlign = TextAlign.Center,
-                color = if (isFileProblem) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (fileNotice?.kind == FileNotice.Kind.PROBLEM) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
             )
 
             Spacer(modifier = Modifier.height(40.dp))

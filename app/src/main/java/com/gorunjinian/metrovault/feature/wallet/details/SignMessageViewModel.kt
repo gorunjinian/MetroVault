@@ -11,6 +11,7 @@ import com.gorunjinian.metrovault.core.qr.QRDensity
 import com.gorunjinian.metrovault.core.qr.QrDrawing
 import com.gorunjinian.metrovault.core.qr.givesWayTo
 import com.gorunjinian.metrovault.core.qr.keptQrMessage
+import com.gorunjinian.metrovault.domain.service.file.PsbtFileExport
 import com.gorunjinian.metrovault.domain.Wallet
 import com.gorunjinian.metrovault.domain.service.bitcoin.SignMessageRequest
 import com.gorunjinian.metrovault.domain.service.bitcoin.WalletMessageSigner
@@ -89,6 +90,9 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
             get() = addressInput.isNotBlank() && messageInput.isNotBlank() && signatureInput.isBlank()
         val canVerify: Boolean
             get() = addressInput.isNotBlank() && messageInput.isNotBlank() && signatureInput.isNotBlank()
+
+        /** What Save to File saves: the signed message PSBT. Parses, so call it off the main thread. */
+        fun fileToSave(): PsbtFileExport? = signedMessagePsbt?.let(PsbtFileExport::signedPsbt)
     }
 
     private val _uiState = MutableStateFlow(UiState())
