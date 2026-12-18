@@ -80,6 +80,20 @@ class KeyCheckMessagesTest {
     }
 
     @Test
+    fun `a foreign key in the same scan cautions the match`() {
+        val verdict = check(KeyOwnership.WalletAccount(setOf(KeyIssue.FOREIGN_KEY))).verdict(wallet)
+        assertEquals(KeyVerdictTone.CAUTION, verdict.tone)
+        assertEquals("This wallet's key, but…", verdict.title)
+        assertEquals(
+            listOf(
+                "This QR code also holds a key that isn't from this wallet. A watch-only wallet built from the " +
+                    "whole code could show addresses this wallet can't spend from."
+            ),
+            verdict.issues
+        )
+    }
+
+    @Test
     fun `another key of the same seed says where it sits`() {
         val other = check(KeyOwnership.SameSeed(KeyPath("m/86'/0'/0'"), emptySet())).verdict(wallet)
         assertEquals(KeyVerdictTone.INFO, other.tone)
@@ -174,6 +188,18 @@ class KeyCheckMessagesTest {
         val sameSeed = check(KeyOwnership.SameSeed(KeyPath("m/44'/0'/0'"), emptySet()))
         val layout = arrangeKeyChecks(listOf(sameSeed, forged, match))
         assertEquals(listOf(match, forged), layout.shown)
+        assertEquals(listOf(sameSeed), layout.more)
+        assertEquals("1 more key from this seed", moreKeysLabel(layout.more))
+    }
+
+    @Test
+    fun `next to a match, a foreign key is never folded away`() {
+        val match = check(KeyOwnership.WalletAccount(setOf(KeyIssue.FOREIGN_KEY)))
+        val foreign = check(KeyOwnership.NotOurs)
+        val forged = check(KeyOwnership.ClaimMismatch(KeyPath("m/49'/0'/0'")))
+        val sameSeed = check(KeyOwnership.SameSeed(KeyPath("m/44'/0'/0'"), emptySet()))
+        val layout = arrangeKeyChecks(listOf(foreign, sameSeed, forged, match))
+        assertEquals(listOf(match, forged, foreign), layout.shown)
         assertEquals(listOf(sameSeed), layout.more)
         assertEquals("1 more key from this seed", moreKeysLabel(layout.more))
     }

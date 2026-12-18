@@ -10,10 +10,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import com.gorunjinian.metrovault.data.model.WalletMetadata
 import com.gorunjinian.metrovault.domain.WalletPassphrases
+import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseFingerprint
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private const val ADDED_PASSPHRASE_NOTE = "Applies until you leave this wallet. Nothing is saved."
 
@@ -92,9 +95,12 @@ class PassphrasePromptState(
         current?.answer?.complete(null)
     }
 
-    /** The fingerprint [passphrase] gives the key behind [prompt]. */
-    fun fingerprint(prompt: Prompt, passphrase: String): String? =
-        wallet.calculateFingerprint(prompt.mnemonic, passphrase)
+    /**
+     * The fingerprint [passphrase] gives the key behind [prompt]: the one entering it will open,
+     * which is the pre-4.0 rule's when only that gives the key's own fingerprint (#111).
+     */
+    fun fingerprint(prompt: Prompt, passphrase: String): PassphraseFingerprint? =
+        wallet.passphraseFingerprint(prompt.mnemonic, passphrase, listOf(prompt.fingerprint))
 
     private fun start(block: suspend () -> Unit) {
         request?.cancel()
@@ -149,7 +155,10 @@ fun PassphrasePrompt(state: PassphrasePromptState) {
             originalFingerprint = prompt.fingerprint,
             onDismiss = { state.cancel() },
             onConfirm = { passphrase, _ -> state.confirm(passphrase) },
-            calculateFingerprint = { passphrase -> state.fingerprint(prompt, passphrase) },
+            // Up to two seed derivations (#111), so off the main thread
+            calculateFingerprint = { passphrase ->
+                withContext(Dispatchers.Default) { state.fingerprint(prompt, passphrase) }
+            },
             note = prompt.note
         )
     }

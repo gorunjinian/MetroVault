@@ -37,7 +37,7 @@
 
 ---
 
-**MetroVault** turns an Android phone into an offline Bitcoin signing device: a cold-storage hardware wallet for single-sig and multisig wallets. Your keys stay on a phone that never goes online, and it signs for watch-only wallets on your online devices (Sparrow, BlueWallet, Electrum and others) through QR codes alone. It's built on [vaultovich](https://github.com/gorunjinian/vaultovich), MetroVault's own auditable Kotlin Bitcoin library.
+**MetroVault** turns an Android phone into an offline Bitcoin signing device: a cold-storage hardware wallet for single-sig and multisig wallets. Your keys stay on a phone that never goes online, and it signs for watch-only wallets on your online devices (Sparrow, BlueWallet, Electrum and others) through QR codes, or through PSBT files if you turn the feature on. It's built on [vaultovich](https://github.com/gorunjinian/vaultovich), MetroVault's own auditable Kotlin Bitcoin library.
 
 - 💰 **Free**: any Android phone becomes a hardware wallet
 - 🔒 **Secure**: air-gapped, with AES-256 encryption and hardware-backed keys
@@ -48,7 +48,7 @@
 ### 🛡️ Security First
 | Feature | Description |
 |---------|-------------|
-| **Air-Gapped Operation** | No internet permission at all: everything moves by QR code. Made for a phone kept in airplane mode |
+| **Air-Gapped Operation** | No internet permission at all: everything moves by QR code, or by PSBT files if you turn the feature on. Made for a phone kept in airplane mode |
 | **Dual-Layer Encryption** | AES-256-GCM with PBKDF2 (600k iterations) + Android Keystore |
 | **Biometric Authentication** | Hardware-backed fingerprint (or strong face) unlock with crypto binding |
 | **Plausible Deniability** | Separate main and decoy wallets behind different passwords. Both storage files are padded to the same size and layout, and every password check takes the same time, so neither file sizes nor timing give the setup away ([limits](./docs/SECURITY.md#what-the-files-reveal)) |
@@ -88,6 +88,7 @@ It reads single codes and animated BC-UR (v1/v2), BBQr and `p1/n` codes, and wor
 - **Output Ownership Check**: change and self-transfer outputs are proven to be yours before you sign; an output whose derivation data claims your wallet but pays elsewhere is flagged **NOT YOURS** (multisig signing is refused)
 - **Address Verification**: confirm receive and change addresses on the trusted screen
 - **Animated QR Output**: signed PSBTs, descriptors and account exports too large for one code are shown as animated BC-UR (v1/v2) or BBQr
+- **PSBT Files** (optional, off by default): open a PSBT from a microSD card, a USB drive or the phone's storage, and save the signed PSBT or finalized transaction back, through Android's own file picker with no extra permission. Handy when a transaction is too large for QR codes ([how it's kept safe](./docs/SECURITY.md#psbt-files))
 
 ### 🔗 Multisig & Descriptors
 - **Multisig Wallets**: import and sign for 2-of-3, 3-of-5 and other collaborative custody setups, with keys saved on the phone or with cosigners kept off it on SeedQR cards, scanned only when they sign
@@ -117,6 +118,8 @@ It reads single codes and animated BC-UR (v1/v2), BBQr and `p1/n` codes, and wor
 3. **Send**: Create unsigned transaction (PSBT) on online device → Display as QR
 4. **Sign**: Tap Scan on MetroVault and scan the QR (it opens the right wallet) → Verify → Sign → Display signed PSBT QR
 5. **Broadcast**: Scan signed QR on online device → Broadcast to network
+
+> **Prefer files?** Turn on **PSBT files** in Settings → Advanced. Tap **Open file** on the unlock screen to pick the PSBT, unlock, review and sign, then tap **Save to File**. The [Device Setup Guide](./docs/DEVICE_SETUP.md#moving-psbts-by-file-optional) walks through it.
 
 ## 🛠️ Tech Stack
 

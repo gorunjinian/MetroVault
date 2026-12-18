@@ -1,8 +1,11 @@
 package com.gorunjinian.metrovault.bitcoin.silentpayments
 
 import com.gorunjinian.vaultovich.ScriptType
+import com.gorunjinian.metrovault.data.model.SilentPaymentError
+import com.gorunjinian.metrovault.domain.service.bitcoin.WalletSigningService
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtAnalyzer
 import com.gorunjinian.metrovault.domain.service.silentpayments.SilentPaymentDisplayContext
+import com.gorunjinian.metrovault.domain.service.silentpayments.SilentPaymentSender
 import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
 import com.gorunjinian.vaultovich.Bitcoin
 import com.gorunjinian.vaultovich.ByteVector
@@ -28,6 +31,7 @@ import com.gorunjinian.vaultovich.silentpayments.SilentPaymentAddress
 import com.gorunjinian.vaultovich.silentpayments.SilentPayments
 import com.gorunjinian.vaultovich.silentpayments.SilentPayments.EligibleInputKey
 import com.gorunjinian.vaultovich.silentpayments.SilentPayments.RecipientKeys
+import com.gorunjinian.vaultovich.utils.Either
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -50,36 +54,36 @@ class SilentPaymentAnalyzerDisplayTest {
     private val recipient = SilentPaymentAddress.decode(standardAddress)
     private val chainHash = BitcoinUtils.getChainHash(isTestnet = true)
 
-    /** The previous transaction of wallet input [index]: a silent payment over two inputs needs it. */
-    private fun prevTx(index: Int): Transaction {
-        val pub = master.derivePrivateKey(KeyPath("m/84'/1'/0'/0/$index")).publicKey
+    private fun walletInput(index: Int): Input = p2wpkhInput("m/84'/1'/0'/0/$index")
+
+    /**
+     * A P2WPKH input of this seed at [path], declared there, with its previous transaction: a silent
+     * payment over two inputs needs it.
+     */
+    private fun p2wpkhInput(path: String): Input {
+        val pub = master.derivePrivateKey(KeyPath(path)).publicKey
         val spent = TxOut(Satoshi(50_000), Script.write(Script.pay2wpkh(pub)).byteVector())
-        return Transaction(2, listOf(TxIn(OutPoint(TxId(ByteVector32.Zeroes), index.toLong()), ByteVector.empty, 0xffffffffL)), listOf(spent), 0)
-    }
-
-    private val op0 = OutPoint(prevTx(0), 0L)
-    private val op1 = OutPoint(prevTx(1), 0L)
-
-    private fun walletInput(index: Int): Input {
-        val pub = master.derivePrivateKey(KeyPath("m/84'/1'/0'/0/$index")).publicKey
-        val spk = Script.write(Script.pay2wpkh(pub)).byteVector()
+        val prevTx = Transaction(2, listOf(TxIn(OutPoint(TxId(ByteVector32.Zeroes), 0L), ByteVector.empty, 0xffffffffL)), listOf(spent), 0)
         return Input.WitnessInput.PartiallySignedWitnessInput(
-            TxOut(Satoshi(50_000), spk), prevTx(index), null, emptyMap(),
-            mapOf(pub to KeyPathWithMaster(fingerprint, KeyPath("m/84'/1'/0'/0/$index"))),
+            spent, prevTx, null, emptyMap(),
+            mapOf(pub to KeyPathWithMaster(fingerprint, KeyPath(path))),
             null, null, emptySet(), emptySet(), emptySet(), emptySet(), null, emptyMap(), null, emptyList()
         )
     }
 
-    private fun spPsbt(): Psbt {
+    /** The outpoint [input] spends: output 0 of its previous transaction. */
+    private fun outPointOf(input: Input) = OutPoint(checkNotNull(input.nonWitnessUtxo), 0L)
+
+    private fun spPsbt(inputs: List<Input> = listOf(walletInput(0), walletInput(1))): Psbt {
         val spInfo = ByteVector(recipient.scanPubKey.value.toByteArray() + recipient.spendPubKey.value.toByteArray())
         val tx = Transaction(
             2,
-            listOf(TxIn(op0, ByteVector.empty, 0xffffffffL), TxIn(op1, ByteVector.empty, 0xffffffffL)),
+            inputs.map { TxIn(outPointOf(it), ByteVector.empty, 0xffffffffL) },
             listOf(TxOut(Satoshi(90_000), Script.pay2tr(recipient.spendPubKey.xOnly()))),
             0
         )
         val output = Output.UnspecifiedOutput(emptyMap(), null, emptyMap(), listOf(DataEntry(ByteVector("09"), spInfo)))
-        return Psbt(Global(0, tx, emptyList(), emptyList()), listOf(walletInput(0), walletInput(1)), listOf(output))
+        return Psbt(Global(0, tx, emptyList(), emptyList()), inputs, listOf(output))
     }
 
     private fun expectedDerivedAddress(): String {
@@ -88,7 +92,8 @@ class SilentPaymentAnalyzerDisplayTest {
             EligibleInputKey(master.derivePrivateKey(KeyPath("m/84'/1'/0'/0/1")).privateKey, false)
         )
         val derived = SilentPayments.deriveOutputs(
-            eligible, listOf(op0, op1), listOf(RecipientKeys(recipient.scanPubKey, recipient.spendPubKey))
+            eligible, listOf(outPointOf(walletInput(0)), outPointOf(walletInput(1))),
+            listOf(RecipientKeys(recipient.scanPubKey, recipient.spendPubKey))
         )
         val script = Script.parse(Script.write(Script.pay2tr(derived.first().outputKey)))
         return (Bitcoin.addressFromPublicKeyScript(chainHash, script) as com.gorunjinian.vaultovich.utils.Either.Right).value
@@ -116,11 +121,33 @@ class SilentPaymentAnalyzerDisplayTest {
     }
 
     @Test
-    fun withoutContextShowsNominalOnly() {
+    fun withoutContextShowsNoSilentPaymentAddress() {
+        // A multisig wallet derives nothing, so an sp1q… label would vouch for the PSBT's own script
         val result = PsbtAnalyzer.resolveSilentPaymentsForDisplay(spPsbt(), isTestnet = true, chainHash, context = null)
-        assertEquals(recipient.encode(isTestnet = true), result.nominalByIndex[0])
+        assertTrue(result.nominalByIndex.isEmpty())
         assertTrue(result.resolutions.isEmpty())
         // Without keys we cannot derive the real output; the placeholder script is left in place.
         assertEquals(spPsbt().global.tx.txOut[0].publicKeyScript, result.effectiveTx.txOut[0].publicKeyScript)
+    }
+
+    @Test
+    fun theReviewDerivesOutputsOnlyFromKeysTheSignerUses() {
+        // The context Wallet builds carries the scope Sign PSBT signs within
+        val scope = WalletSigningService.singleSigScope("m/84'/1'/0'", messageSigning = false)
+        val context = SilentPaymentDisplayContext(master, accountKey, ScriptType.P2WPKH, scope = scope)
+
+        // The wallet's own inputs still resolve
+        val own = PsbtAnalyzer.resolveSilentPaymentsForDisplay(spPsbt(), isTestnet = true, chainHash, context)
+        assertEquals(expectedDerivedAddress(), own.resolutions.single().derivedOutputAddress)
+
+        // An input of account 1 is not summed: the nominal address only, as signing will refuse it
+        val mixed = spPsbt(listOf(walletInput(0), p2wpkhInput("m/84'/1'/1'/0/0")))
+        // The refusal is the scope's, not a missing previous transaction's
+        val signer = SilentPaymentSender.resolve(mixed, master, accountKey, ScriptType.P2WPKH, isTestnet = true, scope = scope)
+        assertTrue("expected InputsOutsideWallet, got $signer", (signer as? Either.Left)?.value is SilentPaymentError.InputsOutsideWallet)
+        val result = PsbtAnalyzer.resolveSilentPaymentsForDisplay(mixed, isTestnet = true, chainHash, context)
+        assertEquals(recipient.encode(isTestnet = true), result.nominalByIndex[0])
+        assertTrue(result.resolutions.isEmpty())
+        assertEquals(mixed.global.tx.txOut[0].publicKeyScript, result.effectiveTx.txOut[0].publicKeyScript)
     }
 }

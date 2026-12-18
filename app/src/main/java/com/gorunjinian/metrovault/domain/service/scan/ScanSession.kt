@@ -12,8 +12,17 @@ import com.gorunjinian.metrovault.core.qr.QRFrameAssembler.FrameResult
  * @property text The text exactly as encoded, when the scan was a plain-text QR; null for a UR or
  *   BBQr. A message to sign must keep every character, which [payload] may have normalized away
  *   (a `bitcoin:` link becomes its address).
+ * @property fromFile Read from a file the user picked, not by the camera. It goes the same way, but
+ *   never back to a camera the user hasn't opened.
+ * @property fileName That file's name, cleaned for showing (`displayableFileName`), for the review
+ *   to say which file it is; null for a scan, or a file its storage gave no name
  */
-class CompletedScan(val payload: ScannedPayload, val text: String?)
+class CompletedScan(
+    val payload: ScannedPayload,
+    val text: String?,
+    val fromFile: Boolean = false,
+    val fileName: String? = null
+)
 
 /**
  * Turns camera frames into [CompletedScan]s: joins them with [QRFrameAssembler], then classifies

@@ -5,10 +5,13 @@ import android.app.Application
 import android.graphics.Bitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.gorunjinian.metrovault.core.qr.AnimatedQRResult
 import com.gorunjinian.metrovault.core.qr.OutputFormat
 import com.gorunjinian.metrovault.core.qr.QRCodeUtils
 import com.gorunjinian.metrovault.core.qr.QRDensity
+import com.gorunjinian.metrovault.core.qr.QrDrawing
+import com.gorunjinian.metrovault.core.qr.givesWayTo
+import com.gorunjinian.metrovault.core.qr.keptQrMessage
+import com.gorunjinian.metrovault.domain.service.file.PsbtFileExport
 import com.gorunjinian.metrovault.domain.Wallet
 import com.gorunjinian.metrovault.domain.service.bitcoin.SignMessageRequest
 import com.gorunjinian.metrovault.domain.service.bitcoin.WalletMessageSigner
@@ -16,6 +19,7 @@ import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
 import com.gorunjinian.metrovault.domain.service.scan.SignatureEncoding
 import com.gorunjinian.vaultovich.MessageSigning
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -64,6 +68,8 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
         // A scanned-but-not-yet-signed BIP-322 message PSBT: signing waits for the Sign button.
         // Cleared when the user edits the request fields (the PSBT commits to the scanned values).
         val pendingMessagePsbt: String? = null,
+        // The file pendingMessagePsbt was read from, for the review; shown only while it is pending
+        val pendingFileName: String? = null,
 
         // A scanned text request (signmessage / Coinkite JSON): signing uses the key at its path
         // rather than searching the active account for the address. Cleared when the address
@@ -73,17 +79,22 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
         // The signed message PSBT, displayed via SignedPSBTDisplay (which plays its frames) for
         // the watching wallet to scan.
         val signedMessagePsbt: String? = null,
-        val signedQRResult: AnimatedQRResult? = null,
+        val signedDrawing: QrDrawing? = null,
         val showSignedPsbtDisplay: Boolean = false,
         val selectedOutputFormat: OutputFormat = OutputFormat.UR_LEGACY,
         val selectedDensity: QRDensity = QRDensity.HIGH,
-        val isRegeneratingQR: Boolean = false
+        val isRegeneratingQR: Boolean = false,
+        /** Why another format or density wasn't taken. */
+        val signedQrError: String = ""
     ) {
         // Sign if address+message only, Verify if all three
         val canSign: Boolean
             get() = addressInput.isNotBlank() && messageInput.isNotBlank() && signatureInput.isBlank()
         val canVerify: Boolean
             get() = addressInput.isNotBlank() && messageInput.isNotBlank() && signatureInput.isNotBlank()
+
+        /** What Save to File saves: the signed message PSBT. Parses, so call it off the main thread. */
+        fun fileToSave(): PsbtFileExport? = signedMessagePsbt?.let(PsbtFileExport::signedPsbt)
     }
 
     private val _uiState = MutableStateFlow(UiState())
@@ -187,13 +198,14 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             // Arrives as the screen opens, and what a request may do depends on the wallet's kind
             walletKindLookup.join()
-            fillIn(MessageScanInput.fromHandoff(scan.payload))
+            fillIn(MessageScanInput.fromHandoff(scan.payload), scan.fileName)
         }
     }
 
-    private fun fillIn(input: MessageScanInput) {
+    /** @param fileName The file [input] was read from, if it was */
+    private fun fillIn(input: MessageScanInput, fileName: String? = null) {
         when (input) {
-            is MessageScanInput.MessagePsbt -> if (verifyOnly) refuseSigning() else stageMessagePsbt(input.base64)
+            is MessageScanInput.MessagePsbt -> if (verifyOnly) refuseSigning() else stageMessagePsbt(input.base64, fileName)
             is MessageScanInput.Request -> if (verifyOnly) refuseSigning() else stageSignRequest(input.request)
             is MessageScanInput.Address -> _uiState.update {
                 it.copy(
@@ -242,7 +254,7 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     /** A scanned BIP-322 message-signing PSBT: validate and fill the request, don't sign yet. */
-    private fun stageMessagePsbt(psbtBase64: String) {
+    private fun stageMessagePsbt(psbtBase64: String, fileName: String?) {
         viewModelScope.launch {
             _uiState.update { it.copy(isProcessing = true, errorMessage = "", successMessage = "") }
             try {
@@ -259,6 +271,7 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
                                 signatureInput = "",
                                 signatureFormat = MessageSigning.SignatureFormat.BIP322,
                                 pendingMessagePsbt = psbtBase64,
+                                pendingFileName = fileName,
                                 pendingSignRequest = null
                             )
                         }
@@ -341,21 +354,20 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
                         }
                         result.fold(
                             onSuccess = { signed ->
-                                val qr = withContext(Dispatchers.Default) {
-                                    QRCodeUtils.generateSmartPSBTQR(
-                                        signed.signedPsbtBase64,
-                                        format = state.selectedOutputFormat,
-                                        density = state.selectedDensity
-                                    )
-                                }
+                                // One still drawing an earlier signed PSBT must not replace this one
+                                redrawing?.cancel()
+                                val drawing = QrDrawing.psbt(
+                                    signed.signedPsbtBase64, state.selectedOutputFormat, state.selectedDensity
+                                )
                                 _uiState.update {
                                     it.copy(
                                         signatureInput = signed.signature,
                                         successMessage = "Message signed successfully",
                                         signedMessagePsbt = signed.signedPsbtBase64,
-                                        signedQRResult = qr,
-                                        showSignedPsbtDisplay = qr != null,
-                                        errorMessage = if (qr == null) "Failed to generate QR code" else ""
+                                        signedDrawing = drawing,
+                                        isRegeneratingQR = false,
+                                        signedQrError = "",
+                                        showSignedPsbtDisplay = true
                                     )
                                 }
                             },
@@ -437,28 +449,36 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
 
     // ========== Signed-PSBT QR presentation ==========
 
-    /** Regenerate the signed-PSBT QR for the current format/density, keeping the old QR on failure. */
-    private fun regenerateSignedQr() {
+    /** Drawing in progress; replaced by the next one, cancelled when the signed PSBT is left. */
+    private var redrawing: Job? = null
+
+    fun setOutputFormat(format: OutputFormat) = redraw(format, _uiState.value.selectedDensity)
+
+    fun setDensity(density: QRDensity) = redraw(_uiState.value.selectedOutputFormat, density)
+
+    /**
+     * Draws the signed PSBT with [format] and [density]. The choice is kept only once its QR is
+     * drawn, so the selectors and the QR on screen never disagree ([givesWayTo]).
+     */
+    private fun redraw(format: OutputFormat, density: QRDensity) {
         val psbt = _uiState.value.signedMessagePsbt ?: return
-        _uiState.update { it.copy(isRegeneratingQR = true) }
-        viewModelScope.launch {
-            val state = _uiState.value
-            val newQR = withContext(Dispatchers.Default) {
-                QRCodeUtils.generateSmartPSBTQR(psbt, format = state.selectedOutputFormat, density = state.selectedDensity)
+        _uiState.update { it.copy(isRegeneratingQR = true, signedQrError = "") }
+        redrawing?.cancel()
+        redrawing = viewModelScope.launch {
+            val next = QrDrawing.psbt(psbt, format, density)
+            _uiState.update {
+                if (it.signedDrawing?.givesWayTo(next, sameContent = true) == false) {
+                    it.copy(isRegeneratingQR = false, signedQrError = keptQrMessage(next).orEmpty())
+                } else {
+                    it.copy(
+                        signedDrawing = next,
+                        selectedOutputFormat = format,
+                        selectedDensity = density,
+                        isRegeneratingQR = false
+                    )
+                }
             }
-            _uiState.update { it.copy(signedQRResult = newQR ?: it.signedQRResult, isRegeneratingQR = false) }
         }
-    }
-
-    fun setOutputFormat(format: OutputFormat) {
-        _uiState.update { it.copy(selectedOutputFormat = format) }
-        regenerateSignedQr()
-    }
-
-    fun setDensity(density: QRDensity) {
-        if (density == _uiState.value.selectedDensity) return
-        _uiState.update { it.copy(selectedDensity = density) }
-        regenerateSignedQr()
     }
 
     fun setShowSignedPsbtDisplay(show: Boolean) {
@@ -467,8 +487,15 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
 
     /** Leaves the signed-PSBT display, clears the request and opens the scanner for the next one. */
     fun scanAnother() {
+        redrawing?.cancel()
         _uiState.update {
-            it.copy(showSignedPsbtDisplay = false, signedMessagePsbt = null, signedQRResult = null)
+            it.copy(
+                showSignedPsbtDisplay = false,
+                signedMessagePsbt = null,
+                signedDrawing = null,
+                isRegeneratingQR = false,
+                signedQrError = ""
+            )
         }
         clearAll()
         startScanning(_uiState.value.scanTarget)

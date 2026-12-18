@@ -10,6 +10,7 @@ import com.gorunjinian.vaultovich.*
 import com.gorunjinian.vaultovich.MultisigScriptType as VaultovichMultisigScriptType
 import com.gorunjinian.vaultovich.utils.Either
 import com.gorunjinian.metrovault.domain.service.bitcoin.AddressCheckResult
+import com.gorunjinian.metrovault.domain.service.bitcoin.OutputScripts
 import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
 import com.gorunjinian.metrovault.domain.service.util.WalletConstants
 
@@ -156,6 +157,11 @@ class MultisigAddressService {
 
     /**
      * Checks if an address belongs to the multisig wallet.
+     *
+     * Compared as output scripts: [address] is decoded on the wallet's network and its script is
+     * matched byte for byte against [generateMultisigScriptPubKey] at each index. A string that is
+     * not a valid address there belongs to no wallet; a Base58 string that differs from one of ours
+     * only in case is another address.
      */
     fun checkAddressBelongsToMultisig(
         address: String,
@@ -163,24 +169,15 @@ class MultisigAddressService {
         isTestnet: Boolean,
         scanRange: Int = WalletConstants.MULTISIG_ADDRESS_GAP
     ): AddressCheckResult {
-        // Check receive addresses
-        for (i in 0 until scanRange) {
-            val result = generateMultisigAddress(config, i, isChange = false, isTestnet)
-            if (result is Result.Success<*, *> && (result.value as BitcoinAddress).address.equals(address, ignoreCase = true)) {
-                val bitcoinAddress = result.value
-                return AddressCheckResult(true, bitcoinAddress.derivationPath, i, false)
+        val script = OutputScripts.scriptOf(address, BitcoinUtils.getChainHash(isTestnet))?.toByteArray()
+            ?: return AddressCheckResult(false, null, null, null)
+        for (isChange in listOf(false, true)) {
+            for (i in 0 until scanRange) {
+                if (generateMultisigScriptPubKey(config, i, isChange)?.contentEquals(script) == true) {
+                    return AddressCheckResult(true, "multisig/${if (isChange) 1 else 0}/$i", i, isChange)
+                }
             }
         }
-
-        // Check change addresses
-        for (i in 0 until scanRange) {
-            val result = generateMultisigAddress(config, i, isChange = true, isTestnet)
-            if (result is Result.Success<*, *> && (result.value as BitcoinAddress).address.equals(address, ignoreCase = true)) {
-                val bitcoinAddress = result.value
-                return AddressCheckResult(true, bitcoinAddress.derivationPath, i, true)
-            }
-        }
-
         return AddressCheckResult(false, null, null, null)
     }
 

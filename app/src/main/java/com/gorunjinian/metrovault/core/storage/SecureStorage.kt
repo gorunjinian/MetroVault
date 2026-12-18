@@ -17,6 +17,7 @@ import com.gorunjinian.metrovault.core.crypto.KeyDerivation
 import com.gorunjinian.metrovault.core.crypto.LoginAttemptManager
 import com.gorunjinian.metrovault.core.crypto.SessionKeyManager
 import com.gorunjinian.metrovault.core.logging.AppLog
+import com.gorunjinian.metrovault.data.model.CosignerInfo
 import com.gorunjinian.metrovault.data.model.WalletKeys
 import com.gorunjinian.metrovault.data.model.WalletMetadata
 import com.gorunjinian.metrovault.data.model.WalletSecrets
@@ -92,13 +93,17 @@ data class PasswordHash(
  *   [success] is false and no session was opened; the caller runs
  *   [SecureStorage.enterDuressSession], which wipes all data and opens the
  *   fake session that stands in for a normal unlock.
+ * @property interrupted true when the password was right but the app was
+ *   locked while it was being checked, so no session was opened. Not a
+ *   failed attempt: the user unlocks again when they come back.
  */
 data class PasswordVerification(
     val success: Boolean,
     val isDecoy: Boolean = false,
     val errorMessage: String? = null,
     val lockedOut: Boolean = false,
-    val isDuress: Boolean = false
+    val isDuress: Boolean = false,
+    val interrupted: Boolean = false
 )
 
 /**
@@ -148,8 +153,8 @@ class SecureStorage(private val context: Context) {
         private const val KEY_DURESS_PASSWORD_HASH = "duress_password_hash"
 
         // Shared rejection text for any password that collides with one of the
-        // other passwords. Deliberately neutral: in decoy mode it must not
-        // reveal that a main vault or a duress password exists.
+        // other passwords. Kept neutral, although only a main session sets or
+        // changes passwords: a decoy session must never see it (#91).
         private const val PASSWORD_UNAVAILABLE = "This password is unavailable — choose a different one"
 
         // EncryptedSharedPreferences keeps its Tink keysets in the same file
@@ -376,15 +381,24 @@ class SecureStorage(private val context: Context) {
      * main, then decoy, then duress (they never collide anyway), and while
      * locked out only the duress password is acted on.
      *
+     * Only the main password clears the failed-attempt count (#90). The decoy
+     * password is the one given out under coercion: if it cleared the count,
+     * its holder could guess twice for free, unlock the decoy to start over,
+     * and never reach a lockout or the wipe.
+     *
      * @param recordFailure false for machine-originated attempts (e.g. a
      *   biometric-stored password) so they don't count toward lockout/wipe
      * @param allowDuress false for machine-originated attempts: only a human
      *   typing the duress password may wipe the device
+     * @param generation [SessionKeyManager.currentGeneration] read when the
+     *   user acted, before any derivation; if the app is locked after that,
+     *   no session is started (see [PasswordVerification.interrupted])
      */
     fun verifyPassword(
         password: String,
         recordFailure: Boolean = true,
-        allowDuress: Boolean = true
+        allowDuress: Boolean = true,
+        generation: Long = sessionKeyManager.currentGeneration()
     ): PasswordVerification {
         val lockedOut = loginAttemptManager.isLockedOut()
         val mainRecord = readPasswordRecord(mainPrefs, KEY_PASSWORD_HASH)
@@ -418,9 +432,11 @@ class SecureStorage(private val context: Context) {
                 if (record == null || masterKey == null) continue
                 val prefs = if (isDecoy) decoyPrefs else mainPrefs
                 val key = if (isDecoy) KEY_DECOY_PASSWORD_HASH else KEY_PASSWORD_HASH
+                if (!sessionKeyManager.initializeSessionWithMasterKey(masterKey, generation)) {
+                    return PasswordVerification(success = false, interrupted = true)
+                }
                 upgradeLegacyRecord(prefs, key, record, masterKey)
-                sessionKeyManager.initializeSessionWithMasterKey(masterKey)
-                loginAttemptManager.resetAttempts()
+                if (!isDecoy) loginAttemptManager.resetAttempts()
                 AppLog.d(TAG) { "Password verified, session initialized" }
                 return PasswordVerification(success = true, isDecoy = isDecoy)
             }
@@ -551,14 +567,17 @@ class SecureStorage(private val context: Context) {
     /**
      * Changes the decoy password with atomic transaction safety.
      *
+     * Only a main session offers this (#91). Refusing a new password that is
+     * already in use answers whether it is the main or the duress password,
+     * and accepting it would only move that answer to the next unlock, where
+     * a guess that is the main password opens the main vault. A decoy session
+     * could test guesses that way with no lockout and no wipe.
+     *
      * @return Pair<success, errorMessage>
      */
     fun changeDecoyPassword(oldPassword: String, newPassword: String): Pair<Boolean, String?> {
         if (DuressSession.isActive) return changePasswordInDuressSession(oldPassword, newPassword)
         if (!matchPasswordRecords(oldPassword).decoy) return false to "Current password is incorrect"
-        // Deliberately the same neutral message as the main-side check: in
-        // decoy mode this dialog is just "Change Password" and the error must
-        // not reveal that another vault or a duress password exists.
         val newMatch = matchPasswordRecords(newPassword)
         if (newMatch.main || newMatch.duress) {
             return false to PASSWORD_UNAVAILABLE
@@ -577,7 +596,9 @@ class SecureStorage(private val context: Context) {
     }
 
     /**
-     * Password change inside a duress session. Nothing on disk is involved and
+     * Password change inside a duress session. No screen offers one, since a
+     * duress session runs in decoy mode (see [changeDecoyPassword]); this
+     * keeps any call off the disk. Nothing on disk is involved and
      * the in-memory wallet blobs stay under the random session key, so only
      * the RAM verifier is replaced; from then on prompts accept the new
      * password only. The response mirrors a real change so the fake session
@@ -709,10 +730,9 @@ class SecureStorage(private val context: Context) {
 
             // PHASE 5: Roll the active session only if it belongs to this vault.
             // (Changing the decoy password from a main session must NOT touch
-            // the main session key, and vice versa.)
-            if (sessionKeyManager.isCurrentEncryptionKey(oldEncKey)) {
-                sessionKeyManager.initializeSessionWithMasterKey(newMasterKey)
-            }
+            // the main session key, and vice versa.) Compared and replaced in
+            // one step, so a lock in between cannot reopen the session.
+            sessionKeyManager.rollSession(oldEncKey, newMasterKey)
 
             AppLog.d(TAG) {
                 "Password changed (${reEncrypted.size} blobs re-encrypted" +
@@ -840,12 +860,13 @@ class SecureStorage(private val context: Context) {
     /**
      * Loads wallet secrets, decrypting with the session key.
      * Automatically migrates old format (passphrase) to new format (bip39Seed) and persists.
+     * [expectedFingerprint], the wallet's, picks the passphrase rule the old format needs.
      *
      * @deprecated Use WalletKeys instead. This is only for migration support.
      */
     @Suppress("DEPRECATION")
     @Deprecated("Use WalletKeys instead - kept for migration only")
-    fun loadWalletSecrets(walletId: String, isDecoy: Boolean): WalletSecrets? {
+    fun loadWalletSecrets(walletId: String, isDecoy: Boolean, expectedFingerprint: String? = null): WalletSecrets? {
         check(sessionKeyManager.isSessionActive.value) { "Session not active" }
 
         return try {
@@ -854,7 +875,7 @@ class SecureStorage(private val context: Context) {
             val encrypted = Base64.decode(encoded, Base64.NO_WRAP)
             val decrypted = sessionKeyManager.decrypt(encrypted)
             val json = String(decrypted)
-            val secrets = WalletSecrets.fromJson(json)
+            val secrets = WalletSecrets.fromJson(json, expectedFingerprint)
 
             // Auto-migrate: if old format (has passphrase, no bip39Seed), re-save in new format
             val isOldFormat = json.contains("\"passphrase\"") && !json.contains("\"bip39Seed\"")
@@ -932,16 +953,6 @@ class SecureStorage(private val context: Context) {
      */
     fun loadAllWalletKeys(isDecoy: Boolean): List<WalletKeys> {
         return getKeyIds(isDecoy).mapNotNull { loadWalletKey(it, isDecoy) }
-    }
-
-    /**
-     * Finds a key by fingerprint.
-     * Used for matching cosigners during multisig import.
-     */
-    fun findKeyByFingerprint(fingerprint: String, isDecoy: Boolean): WalletKeys? {
-        return loadAllWalletKeys(isDecoy).find {
-            it.fingerprint.equals(fingerprint, ignoreCase = true)
-        }
     }
 
     /**
@@ -1025,16 +1036,22 @@ class SecureStorage(private val context: Context) {
      * discover any newly available signing keys.
      *
      * For each multisig wallet:
-     * 1. Scans all local keys for fingerprint matches with cosigners
+     * 1. Scans all local keys for fingerprint matches with cosigners: a cosigner keeps the key it
+     *    is bound to, and takes another only if [proves] says the key is that cosigner
      * 2. Updates keyIds list with matching key IDs
      * 3. Updates cosigner.isLocal and cosigner.keyId flags
      * 4. Persists changes only if bindings actually changed
      *
      * @param isDecoy Whether to refresh in decoy mode
+     * @param allKeys The vault's saved keys
+     * @param proves Whether a key with a cosigner's fingerprint gives the xpub the setup lists for it
      * @return Number of multisig wallets that were updated
      */
-    fun refreshMultisigKeyBindings(isDecoy: Boolean): Int {
-        val allKeys = loadAllWalletKeys(isDecoy)
+    fun refreshMultisigKeyBindings(
+        isDecoy: Boolean,
+        allKeys: List<WalletKeys>,
+        proves: (WalletKeys, CosignerInfo) -> Boolean
+    ): Int {
         val allMetadata = loadAllWalletMetadata(isDecoy)
         var updatedCount = 0
 
@@ -1046,9 +1063,11 @@ class SecureStorage(private val context: Context) {
 
             // Map each cosigner to check for local key matches
             val updatedCosigners = config.cosigners.map { cosigner ->
-                val matchingKey = allKeys.find {
+                val sameFingerprint = allKeys.filter {
                     it.fingerprint.equals(cosigner.fingerprint, ignoreCase = true)
                 }
+                val matchingKey = sameFingerprint.find { it.keyId == cosigner.keyId }
+                    ?: sameFingerprint.find { proves(it, cosigner) }
                 if (matchingKey != null) {
                     newKeyIds.add(matchingKey.keyId)
                     cosigner.copy(isLocal = true, keyId = matchingKey.keyId)
@@ -1244,8 +1263,9 @@ class SecureStorage(private val context: Context) {
                     continue
                 }
 
-                // Load old WalletSecrets
-                val secrets = loadWalletSecrets(walletId, isDecoy)
+                // Load old WalletSecrets. A passphrase stored in the oldest format is hashed under
+                // the rule that gives this wallet's fingerprint (#111)
+                val secrets = loadWalletSecrets(walletId, isDecoy, metadata.masterFingerprint)
                 if (secrets == null) {
                     AppLog.w(TAG) { "No secrets found, skipping" }
                     continue
@@ -1461,6 +1481,10 @@ class SecureStorage(private val context: Context) {
         val duressRecord = persistentMainPrefs.getString(KEY_DURESS_PASSWORD_HASH, null)
 
         wipeAllData()
+        // Read after the wipe, which clears the session itself. So a lock
+        // while the duress password was checked does not stop the fake
+        // session: it holds nothing of the destroyed vault.
+        val generation = sessionKeyManager.currentGeneration()
 
         DuressSession.start(acceptAnyPassword = duressRecord == null)
         if (duressRecord != null) {
@@ -1470,7 +1494,7 @@ class SecureStorage(private val context: Context) {
         val sessionKey = ByteArray(32)
         SecureRandom().nextBytes(sessionKey)
         try {
-            sessionKeyManager.initializeSessionWithMasterKey(sessionKey)
+            sessionKeyManager.initializeSessionWithMasterKey(sessionKey, generation)
         } finally {
             sessionKey.fill(0)
         }

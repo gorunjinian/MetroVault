@@ -123,7 +123,9 @@ class LoginAttemptManager(context: Context) {
     }
 
     /**
-     * Resets all attempt tracking (call on successful login).
+     * Resets all attempt tracking: on a main unlock (a decoy unlock leaves the
+     * count, see [com.gorunjinian.metrovault.core.storage.SecureStorage.verifyPassword])
+     * and as part of a wipe.
      *
      * Committed synchronously: the security wipe deletes this file right after
      * calling this, and an async apply landing afterwards would resurrect it.

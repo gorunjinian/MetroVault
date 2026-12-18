@@ -2,10 +2,12 @@ package com.gorunjinian.metrovault.domain.service.silentpayments
 
 import com.gorunjinian.metrovault.core.logging.AppLog
 import com.gorunjinian.vaultovich.ScriptType
+import com.gorunjinian.metrovault.data.model.InputSigningRefusal
 import com.gorunjinian.metrovault.data.model.SilentPaymentError
 import com.gorunjinian.metrovault.domain.service.psbt.FeeVerification
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtKeyResolver
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtUtils
+import com.gorunjinian.metrovault.domain.service.psbt.SingleSigSigningScope
 import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
 import com.gorunjinian.vaultovich.ByteVector
 import com.gorunjinian.vaultovich.DataEntry
@@ -42,7 +44,10 @@ import java.security.SecureRandom
  * are committed to in every input's sighash.
  *
  * MetroVault is always the sole signer, so every input must be one it signs, with a key it adds to
- * the sum; if one isn't, we fail rather than produce an output the recipient can't find.
+ * the sum; if one isn't, we fail rather than produce an output the recipient can't find. Keys of
+ * the seed that the open wallet doesn't sign with ([SingleSigSigningScope]) count as not ours here
+ * too: the signer would refuse those inputs, so a sum over their keys would derive outputs for a
+ * transaction this wallet can't complete.
  */
 internal object SilentPaymentSender {
     private const val TAG = "SilentPaymentSender"
@@ -61,6 +66,10 @@ internal object SilentPaymentSender {
      * that spend a *received* SP output (carrying `PSBT_IN_SP_TWEAK`): their one-shot key
      * `d = b_spend + tweak` exists on no BIP-32 branch, so it must be derived from the tweak. Null
      * for non-SP wallets — a tweaked input then fails with [SilentPaymentError.MissingPrivateKey].
+     * @param scope The keys the signer will sign with, as `signSingleSig` passes it. A key the PSBT
+     * declares outside it falls back to the address lookup, as in `PsbtSigner`; an input still
+     * outside it fails the whole payment with [SilentPaymentError.InputsOutsideWallet]. Null takes
+     * any key of the seed.
      */
     fun resolve(
         psbt: Psbt,
@@ -69,6 +78,7 @@ internal object SilentPaymentSender {
         scriptType: ScriptType,
         isTestnet: Boolean,
         spendPrivateKey: PrivateKey? = null,
+        scope: SingleSigSigningScope? = null,
     ): Either<SilentPaymentError, Psbt> {
         // 1. Find SP recipient outputs (txOut index -> declared recipient keys).
         val spOutputs = psbt.outputs.mapIndexedNotNull { idx, output ->
@@ -115,6 +125,7 @@ internal object SilentPaymentSender {
         val walletFingerprint = BitcoinUtils.computeFingerprintLong(masterPrivateKey.publicKey)
         val addressLookup by lazy { PsbtKeyResolver.buildAddressLookup(accountPrivateKey, scriptType) }
         val eligibleKeys = mutableListOf<EligibleInputKey>()
+        val outsideWallet = mutableListOf<InputSigningRefusal>()
         val kinds = psbt.inputs.mapIndexed { index, input ->
             val redeemScript = input.redeemScript?.let { Script.write(it).byteVector() }
             SilentPaymentInputs.classify(scriptPubKeys[index], redeemScript, input.scriptWitness?.stack)
@@ -159,9 +170,21 @@ internal object SilentPaymentSender {
                 }
                 d
             } else {
-                val resolved = PsbtKeyResolver.resolveFromDerivationPaths(input, masterPrivateKey, walletFingerprint, isTestnet)
+                // A declared key the signer would refuse falls back to the address lookup, as in
+                // PsbtSigner. The lookup holds only the wallet's own scripts on its own branches.
+                val declared = PsbtKeyResolver.resolveFromDerivationPaths(input, masterPrivateKey, walletFingerprint, isTestnet)
+                val declaredRefusal = if (declared != null && scope != null) {
+                    val keyPath = checkNotNull(declared.keyPath) { "resolveFromDerivationPaths sets the key path" }
+                    scope.refusal(index, input, keyPath, declared.publicKey)
+                } else null
+                val resolved = (if (declaredRefusal == null) declared else null)
                     ?: PsbtKeyResolver.resolveFromAddressLookup(input, accountPrivateKey, addressLookup)?.first
                 if (resolved == null) {
+                    if (declaredRefusal != null) {
+                        AppLog.w(TAG) { "SP-eligible input $index needs a key outside the open wallet" }
+                        outsideWallet += declaredRefusal
+                        return@forEachIndexed
+                    }
                     AppLog.w(TAG) { "No signing key for SP-eligible input $index" }
                     return Either.Left(SilentPaymentError.MissingPrivateKey(outpoint))
                 }
@@ -183,6 +206,7 @@ internal object SilentPaymentSender {
             eligibleKeys.add(eligible)
         }
 
+        if (outsideWallet.isNotEmpty()) return Either.Left(SilentPaymentError.InputsOutsideWallet(outsideWallet))
         if (eligibleKeys.isEmpty()) return Either.Left(SilentPaymentError.NoEligibleInputs)
 
         // 7-10. Derive a taproot output key per recipient (input_hash, shared secrets, t_k, P_k).

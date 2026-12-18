@@ -3,6 +3,8 @@ package com.gorunjinian.metrovault.core.ui.dialogs
 import com.gorunjinian.metrovault.data.model.WalletMetadata
 import com.gorunjinian.metrovault.domain.WalletPassphrases
 import com.gorunjinian.metrovault.domain.manager.PassphraseManager.KeyPassphraseInfo
+import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseFingerprint
+import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseRule
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -50,8 +52,9 @@ class PassphrasePromptStateTest {
             entered += keyId to passphrase
         }
 
-        override fun calculateFingerprint(mnemonic: List<String>, passphrase: String) =
-            "${mnemonic.first()}+$passphrase"
+        /** Names what it was asked, including the fingerprints the key is expected to have. */
+        override fun passphraseFingerprint(mnemonic: List<String>, passphrase: String, expected: Collection<String>) =
+            PassphraseFingerprint("${mnemonic.first()}+$passphrase for ${expected.joinToString()}", PassphraseRule.BIP39)
     }
 
     /** Runs the newest work first, the order in which a dropped request cleans up last. */
@@ -123,7 +126,9 @@ class PassphrasePromptStateTest {
         assertEquals("Wallet a", prompt.label)
         assertEquals("fp-a", prompt.fingerprint)
         assertNull("it asks every time, so nothing to explain", prompt.note)
-        assertEquals("seed-a+secret", state.fingerprint(prompt, "secret"))
+        // The preview is checked against the wallet's own fingerprint, which lets a wallet made
+        // before v4.0.0 preview under that version's passphrase rule (#111)
+        assertEquals("seed-a+secret for fp-a", state.fingerprint(prompt, "secret")?.fingerprint)
         assertTrue(ready.isEmpty())
 
         state.confirm("secret")
@@ -240,7 +245,7 @@ class PassphrasePromptStateTest {
         assertEquals("Key k2", second.label)
         assertEquals("fp-k2", second.fingerprint)
         // Each prompt previews its own key
-        assertEquals("seed-k2+x", state.fingerprint(second, "x"))
+        assertEquals("seed-k2+x for fp-k2", state.fingerprint(second, "x")?.fingerprint)
         assertTrue(ready.isEmpty())
         state.confirm("two")
 

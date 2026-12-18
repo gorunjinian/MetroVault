@@ -11,12 +11,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.gorunjinian.metrovault.domain.Wallet
+import com.gorunjinian.metrovault.domain.service.bitcoin.OutputScripts
+import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
 import com.gorunjinian.metrovault.core.ui.components.SecureOutlinedTextField
 import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
 import com.gorunjinian.metrovault.domain.service.scan.ScannedPayload
 import com.gorunjinian.metrovault.feature.scan.addressText
 import com.gorunjinian.metrovault.feature.scan.components.InlineScanner
 import com.gorunjinian.metrovault.feature.scan.mismatchMessage
+import com.gorunjinian.vaultovich.BlockHash
+import com.gorunjinian.vaultovich.ByteVector
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -232,17 +236,29 @@ fun CheckAddressScreen(
 
                         val address = addressInput.trim()
 
+                        // Compared as output scripts, never as text: Base58 is case-sensitive, so a
+                        // string that differs from one of ours only in case is another address (or
+                        // none at all)
+                        val chainHash = withContext(Dispatchers.Default) {
+                            BitcoinUtils.getChainHash(wallet.isActiveWalletTestnet())
+                        }
+                        val target = OutputScripts.scriptOf(address, chainHash)
+
                         // FIX: Actually scan 1000 addresses as promised
-                        val match = withContext(Dispatchers.Default) {
-                            scanForAddress(wallet, address) { progress ->
-                                scanProgress = progress
+                        val match = target?.let {
+                            withContext(Dispatchers.Default) {
+                                scanForAddress(wallet, it, chainHash) { progress ->
+                                    scanProgress = progress
+                                }
                             }
                         }
 
-                        if (match != null) {
-                            checkResult = match
-                        } else {
-                            errorMessage = "This address does not belong to your wallet (scanned ${ADDRESSES_TO_SCAN * 2} addresses)"
+                        when {
+                            target == null ->
+                                errorMessage = "This is not a valid Bitcoin address for this wallet's network"
+                            match != null -> checkResult = match
+                            else ->
+                                errorMessage = "This address does not belong to your wallet (scanned ${ADDRESSES_TO_SCAN * 2} addresses)"
                         }
 
                         scanProgress = ""
@@ -263,15 +279,19 @@ fun CheckAddressScreen(
  * Uses early exit for better performance when match is found.
  *
  * @param wallet The wallet to scan addresses from
- * @param targetAddress The address to search for
+ * @param target The output script of the address to search for ([OutputScripts.scriptOf])
+ * @param chainHash The wallet's network, which [target] was read on
  * @param onProgress Callback for progress updates
  * @return The matching BitcoinAddress if found, null otherwise
  */
 private suspend fun scanForAddress(
     wallet: Wallet,
-    targetAddress: String,
+    target: ByteVector,
+    chainHash: BlockHash,
     onProgress: suspend (String) -> Unit
 ): BitcoinAddress? {
+    fun List<BitcoinAddress>.findTarget() = find { OutputScripts.scriptOf(it.address, chainHash) == target }
+
     // Scan receive addresses first
     for (batchStart in 0 until ADDRESSES_TO_SCAN step BATCH_SIZE) {
         val batchEnd = minOf(batchStart + BATCH_SIZE, ADDRESSES_TO_SCAN)
@@ -283,7 +303,7 @@ private suspend fun scanForAddress(
             isChange = false
         )
 
-        val match = addresses?.find { it.address.equals(targetAddress, ignoreCase = true) }
+        val match = addresses?.findTarget()
         if (match != null) {
             return match
         }
@@ -300,7 +320,7 @@ private suspend fun scanForAddress(
             isChange = true
         )
 
-        val match = addresses?.find { it.address.equals(targetAddress, ignoreCase = true) }
+        val match = addresses?.findTarget()
         if (match != null) {
             return match
         }

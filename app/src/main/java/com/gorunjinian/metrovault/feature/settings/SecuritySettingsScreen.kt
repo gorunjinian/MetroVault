@@ -113,15 +113,10 @@ fun SecuritySettingsScreen(
                 .padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Change Password
-            if (wallet.isDecoyMode) {
-                SettingsItem(
-                    icon = R.drawable.ic_lock,
-                    title = "Change Password",
-                    description = "Update your access password",
-                    onClick = { showChangeDecoyPasswordDialog = true }
-                )
-            } else {
+            // Passwords are changed from a main session only. In a decoy session,
+            // the check that a new password isn't already in use would answer,
+            // with no lockout, whether a guess is the main or duress password (#91).
+            if (!wallet.isDecoyMode) {
                 SettingsItem(
                     icon = R.drawable.ic_lock,
                     title = "Change Main Password",
@@ -353,47 +348,50 @@ fun SecuritySettingsScreen(
                 }
             }
 
-            // Wipe on Failed Attempts Toggle
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            // Wipe on Failed Attempts Toggle - only in Main Mode. It protects the main
+            // wallets, and a decoy session could otherwise switch it off (#90).
+            if (!wallet.isDecoyMode) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_delete_forever),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Column {
-                        Text(
-                            text = "Wipe Data on Failed Login",
-                            style = MaterialTheme.typography.titleMedium
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_delete_forever),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(24.dp)
                         )
-                        Text(
-                            text = "Wipe all data after 4 wrong passwords",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                Switch(
-                    checked = wipeOnFailedAttempts,
-                    onCheckedChange = { enabled ->
-                        if (enabled) {
-                            showWipeConfirmDialog = true
-                        } else {
-                            userPreferencesRepository.setWipeOnFailedAttempts(false)
+                        Column {
+                            Text(
+                                text = "Wipe Data on Failed Login",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                text = "Wipe all data after 4 wrong passwords",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
-                )
+                    Switch(
+                        checked = wipeOnFailedAttempts,
+                        onCheckedChange = { enabled ->
+                            if (enabled) {
+                                showWipeConfirmDialog = true
+                            } else {
+                                userPreferencesRepository.setWipeOnFailedAttempts(false)
+                            }
+                        }
+                    )
+                }
             }
 
             // Info Card after content
@@ -420,7 +418,7 @@ fun SecuritySettingsScreen(
                 "This is a destructive security feature.",
                 color = MaterialTheme.colorScheme.error
             )
-            Text("If someone enters the wrong password 4 times in a row, ALL app data will be permanently deleted:")
+            Text("If a wrong password is entered 4 times before your next unlock with the main password, ALL app data will be permanently deleted:")
             Text("• All wallets")
             Text("• All passwords")
             Text("• All settings")
@@ -595,10 +593,10 @@ fun SecuritySettingsScreen(
         )
     }
 
-    // Change decoy password dialog
+    // Change decoy password dialog (main session only)
     if (showChangeDecoyPasswordDialog) {
         ChangePasswordDialog(
-            title = if (wallet.isDecoyMode) "Change Password" else "Change Decoy Password",
+            title = "Change Decoy Password",
             isLoading = isChangingDecoyPassword,
             onDismiss = { showChangeDecoyPasswordDialog = false },
             onConfirm = { old, new ->

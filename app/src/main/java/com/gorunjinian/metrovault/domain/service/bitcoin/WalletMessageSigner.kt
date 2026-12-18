@@ -169,6 +169,10 @@ object WalletMessageSigner {
      * rather than sent there. A request whose message holds a secret ([MessageSecretCheck]) is
      * refused too: the scanner never looks inside a PSBT, so this is where its message is checked,
      * both before it is shown and when [signMessagePsbt] reads it again.
+     *
+     * The address shown is vaultovich's name for the `to_spend` output's script, picked by the
+     * script's shape ([OutputScripts]). It is shown only when it pays exactly that script; a script
+     * that merely looks like an address, such as `OP_0 OP_PUSHDATA1 0x14 <20 bytes>`, is refused.
      */
     internal fun messagePsbtRequest(psbt: Psbt, chainHash: BlockHash): Result<Bip322.MessagePsbtRequest> {
         val request = try {
@@ -181,6 +185,15 @@ object WalletMessageSigner {
                 else "The scanned PSBT is a transaction, not a message-signing request — use Sign PSBT instead."
             )
         )
+        val toSpendScript = psbt.inputs.firstOrNull()?.witnessUtxo?.publicKeyScript
+        if (toSpendScript == null || OutputScripts.addressOf(toSpendScript, chainHash) != request.address) {
+            return Result.failure(
+                Exception(
+                    "This message-signing request is for a non-standard script " +
+                        "(${toSpendScript?.toHex().orEmpty()}), not an address. It can't be signed."
+                )
+            )
+        }
         refuseSecret(request.message)?.let { return it }
         return Result.success(request)
     }

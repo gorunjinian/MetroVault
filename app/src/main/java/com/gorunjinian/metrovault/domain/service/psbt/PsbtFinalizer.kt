@@ -28,21 +28,47 @@ internal object PsbtFinalizer {
      * - P2WPKH: Creates witness with [signature, pubkey]
      * - P2TR: Creates witness with [schnorr_signature]
      * - P2PKH: Creates scriptSig with [signature] [pubkey]
+     * - P2SH-P2PKH: Creates scriptSig with [signature] [pubkey] [redeemScript]
      * - P2SH-P2WPKH: Creates witness + scriptSig with redeem script
      * - P2WSH (multisig): Creates witness with [empty, sig1, sig2, ..., sigM, witnessScript]
      * - P2SH-P2WSH (multisig): Creates witness with [empty, sig1, sig2, ..., sigM, witnessScript]
      * - P2SH (bare multisig): Creates scriptSig with [OP_0, sig1, sig2, ..., sigM, redeemScript]
      *
+     * Only signatures that verify are used ([PsbtSignatureVerifier]). A single-key input takes the
+     * signature by the key its script pays to ([PsbtAnalyzer.singleKeySignature]): the PSBT may
+     * carry others, and the writer sorts them by key, so the first one could be anyone's. A
+     * multisig input takes m valid ones by keys of its script ([PsbtAnalyzer.multisigSignatures]),
+     * so one bad signature among more than m doesn't spoil the transaction.
+     *
      * @param psbtBase64 Base64 encoded signed PSBT
      * @return FinalizePsbtResult with raw transaction hex on success
      */
     fun finalizePsbt(psbtBase64: String): FinalizePsbtResult {
+        val parsed = try {
+            PsbtUtils.parsePsbt(psbtBase64)
+        } catch (e: Exception) {
+            AppLog.e(TAG, e) { "Exception during PSBT finalization: ${e.message}" }
+            return FinalizePsbtResult.Failure("Finalization error: ${e.message}")
+        } ?: return FinalizePsbtResult.Failure("Failed to parse PSBT")
+        return finalizePsbt(parsed)
+    }
+
+    /**
+     * Finalizes a parsed [signed] PSBT and extracts the raw transaction; see the base64 overload.
+     * The extraction runs every input through standard script validation, so a success is a
+     * transaction whose signatures verify.
+     */
+    internal fun finalizePsbt(signed: Psbt): FinalizePsbtResult {
         return try {
-            var psbt = PsbtUtils.parsePsbt(psbtBase64)
-                ?: return FinalizePsbtResult.Failure("Failed to parse PSBT")
+            var psbt = signed
 
             // Finalize each input
             for (inputIndex in psbt.inputs.indices) {
+                // BIP-174: "If the input has a PSBT_IN_SIGHASH_TYPE field, the Input Finalizer must
+                // fail to finalize that input if any signature does not match the specified sighash type"
+                if (PsbtSignatureVerifier.hasSignatureOfAnotherSighashType(psbt.inputs[inputIndex])) {
+                    return FinalizePsbtResult.Failure("Input $inputIndex has a signature that doesn't use its sighash type")
+                }
                 when (val input = psbt.inputs[inputIndex]) {
                     is Input.WitnessInput.PartiallySignedWitnessInput -> {
                         val scriptPubKey = runCatching { Script.parse(input.txOut.publicKeyScript) }.getOrNull()
@@ -56,7 +82,9 @@ internal object PsbtFinalizer {
                             // P2TR (Taproot)
                             Script.isPay2tr(scriptPubKey) -> {
                                 val sig = input.taprootKeySignature
-                                    ?: return FinalizePsbtResult.Failure("Missing taproot signature for input $inputIndex")
+                                if (sig == null || !PsbtSignatureVerifier.verifiesKeyPathSignature(signed, inputIndex)) {
+                                    return FinalizePsbtResult.Failure("Missing taproot signature for input $inputIndex")
+                                }
                                 ScriptWitness(listOf(sig))
                             }
                             // P2WSH (Native SegWit multisig) - has witnessScript
@@ -65,14 +93,10 @@ internal object PsbtFinalizer {
 
                                 if (isMultisig) {
                                     // Multi-sig witness: [OP_0 (empty for CHECKMULTISIG bug), sig1, sig2, ..., sigM, witnessScript]
-                                    if (input.partialSigs.size < m) {
-                                        return FinalizePsbtResult.Failure("Input $inputIndex: need $m signatures, have ${input.partialSigs.size}")
-                                    }
-
-                                    // Order signatures according to public key order in witnessScript
-                                    val orderedSigs = orderSignaturesByScript(input.partialSigs, witnessScript)
+                                    // The valid signatures, in the order of their keys in witnessScript
+                                    val orderedSigs = orderSignaturesByScript(PsbtAnalyzer.multisigSignatures(signed, inputIndex), witnessScript)
                                     if (orderedSigs.size < m) {
-                                        return FinalizePsbtResult.Failure("Input $inputIndex: could not order signatures properly")
+                                        return FinalizePsbtResult.Failure("Input $inputIndex: need $m valid signatures, have ${orderedSigs.size}")
                                     }
 
                                     // Take exactly m signatures
@@ -88,7 +112,7 @@ internal object PsbtFinalizer {
                                     ScriptWitness(witnessStack)
                                 } else {
                                     // Non-multisig P2WSH - treat as single-sig with witness script
-                                    val (pubKey, sig) = input.partialSigs.entries.firstOrNull()
+                                    val (pubKey, sig) = PsbtAnalyzer.singleKeySignature(signed, inputIndex)
                                         ?: return FinalizePsbtResult.Failure("Missing signature for input $inputIndex")
                                     val witnessScriptBytes = Script.write(witnessScript).byteVector()
                                     ScriptWitness(listOf(sig, pubKey.value, witnessScriptBytes))
@@ -100,13 +124,9 @@ internal object PsbtFinalizer {
 
                                 if (isMultisig) {
                                     // Same witness as P2WSH
-                                    if (input.partialSigs.size < m) {
-                                        return FinalizePsbtResult.Failure("Input $inputIndex: need $m signatures, have ${input.partialSigs.size}")
-                                    }
-
-                                    val orderedSigs = orderSignaturesByScript(input.partialSigs, witnessScript)
+                                    val orderedSigs = orderSignaturesByScript(PsbtAnalyzer.multisigSignatures(signed, inputIndex), witnessScript)
                                     if (orderedSigs.size < m) {
-                                        return FinalizePsbtResult.Failure("Input $inputIndex: could not order signatures properly")
+                                        return FinalizePsbtResult.Failure("Input $inputIndex: need $m valid signatures, have ${orderedSigs.size}")
                                     }
 
                                     val sigs = orderedSigs.take(m)
@@ -119,7 +139,7 @@ internal object PsbtFinalizer {
 
                                     ScriptWitness(witnessStack)
                                 } else {
-                                    val (pubKey, sig) = input.partialSigs.entries.firstOrNull()
+                                    val (pubKey, sig) = PsbtAnalyzer.singleKeySignature(signed, inputIndex)
                                         ?: return FinalizePsbtResult.Failure("Missing signature for input $inputIndex")
                                     val witnessScriptBytes = Script.write(witnessScript).byteVector()
                                     ScriptWitness(listOf(sig, pubKey.value, witnessScriptBytes))
@@ -127,13 +147,13 @@ internal object PsbtFinalizer {
                             }
                             // P2WPKH (Native SegWit single-sig)
                             Script.isPay2wpkh(scriptPubKey) -> {
-                                val (pubKey, sig) = input.partialSigs.entries.firstOrNull()
+                                val (pubKey, sig) = PsbtAnalyzer.singleKeySignature(signed, inputIndex)
                                     ?: return FinalizePsbtResult.Failure("Missing signature for input $inputIndex")
                                 ScriptWitness(listOf(sig, pubKey.value))
                             }
                             // P2SH-P2WPKH (Nested SegWit single-sig) - redeemScript points to P2WPKH
                             Script.isPay2sh(scriptPubKey) && input.redeemScript != null -> {
-                                val (pubKey, sig) = input.partialSigs.entries.firstOrNull()
+                                val (pubKey, sig) = PsbtAnalyzer.singleKeySignature(signed, inputIndex)
                                     ?: return FinalizePsbtResult.Failure("Missing signature for input $inputIndex")
                                 ScriptWitness(listOf(sig, pubKey.value))
                             }
@@ -153,13 +173,9 @@ internal object PsbtFinalizer {
 
                             if (isMultisig) {
                                 // P2SH bare multi-sig: scriptSig = [OP_0, sig1, sig2, ..., sigM, redeemScript]
-                                if (input.partialSigs.size < m) {
-                                    return FinalizePsbtResult.Failure("Input $inputIndex: need $m signatures, have ${input.partialSigs.size}")
-                                }
-
-                                val orderedSigs = orderSignaturesByScript(input.partialSigs, redeemScript)
+                                val orderedSigs = orderSignaturesByScript(PsbtAnalyzer.multisigSignatures(signed, inputIndex), redeemScript)
                                 if (orderedSigs.size < m) {
-                                    return FinalizePsbtResult.Failure("Input $inputIndex: could not order signatures properly")
+                                    return FinalizePsbtResult.Failure("Input $inputIndex: need $m valid signatures, have ${orderedSigs.size}")
                                 }
 
                                 val sigs = orderedSigs.take(m)
@@ -173,14 +189,14 @@ internal object PsbtFinalizer {
 
                                 scriptSigElements
                             } else {
-                                // P2SH-wrapped single-sig (rare, but handle it)
-                                val (pubKey, sig) = input.partialSigs.entries.firstOrNull()
+                                // P2SH-P2PKH: BIP-16 takes the serialized redeem script as the last push
+                                val (pubKey, sig) = PsbtAnalyzer.singleKeySignature(signed, inputIndex)
                                     ?: return FinalizePsbtResult.Failure("Missing signature for input $inputIndex")
-                                listOf(OP_PUSHDATA(sig), OP_PUSHDATA(pubKey.value))
+                                listOf(OP_PUSHDATA(sig), OP_PUSHDATA(pubKey.value), OP_PUSHDATA(Script.write(redeemScript)))
                             }
                         } else {
                             // P2PKH (Legacy single-sig)
-                            val (pubKey, sig) = input.partialSigs.entries.firstOrNull()
+                            val (pubKey, sig) = PsbtAnalyzer.singleKeySignature(signed, inputIndex)
                                 ?: return FinalizePsbtResult.Failure("Missing signature for input $inputIndex")
                             listOf(OP_PUSHDATA(sig), OP_PUSHDATA(pubKey.value))
                         }

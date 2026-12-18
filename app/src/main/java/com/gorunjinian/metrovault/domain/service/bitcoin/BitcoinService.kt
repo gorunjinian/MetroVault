@@ -10,6 +10,7 @@ import com.gorunjinian.vaultovich.ScriptType
 import com.gorunjinian.metrovault.data.model.InputSigningRefusal
 import com.gorunjinian.metrovault.data.model.SigningResult
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtService
+import com.gorunjinian.metrovault.domain.service.psbt.SingleSigSigningScope
 import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
 import com.gorunjinian.metrovault.core.util.hexToByteArray
 import com.gorunjinian.vaultovich.utils.Either
@@ -76,13 +77,18 @@ class BitcoinService {
 
     // ==================== Wallet Creation ====================
 
+    /**
+     * Keys of [mnemonicWords] + [passphrase] at [derivationPath]. [rule] is BIP-39 for anything
+     * new; [PassphraseRule.PRE_V4] only reopens a wallet made before v4.0.0 (#111).
+     */
     fun createWalletFromMnemonic(
         mnemonicWords: List<String>,
         passphrase: String = "",
-        derivationPath: String
+        derivationPath: String,
+        rule: PassphraseRule = PassphraseRule.BIP39
     ): DerivedWalletKeys? {
         return try {
-            val seed = MnemonicCode.toSeed(mnemonicWords, passphrase)
+            val seed = PassphraseSeeds.seed(mnemonicWords, passphrase, rule)
             // The ByteArray overload hashes the seed in place without copying it, so zeroing
             // it afterwards leaves no seed bytes behind once the master key exists.
             val masterPrivateKey = try {
@@ -228,13 +234,11 @@ class BitcoinService {
         accountPath: KeyPath,
         trustWitnessUtxo: Boolean = false,
         acceptNothingToSign: Boolean = false,
+        scope: SingleSigSigningScope? = null,
     ): Either<List<InputSigningRefusal>, SigningResult> = psbtService.signPsbt(
         psbtBase64, masterPrivateKey, accountPrivateKey, scriptType, isTestnet, accountPath, trustWitnessUtxo,
-        acceptNothingToSign
+        acceptNothingToSign, scope
     )
-
-    @Suppress("unused") // Public API for future use/testing
-    fun isPsbtFullySigned(psbtBase64: String): Boolean = psbtService.isPsbtFullySigned(psbtBase64)
 
     fun getPsbtDetails(
         psbtBase64: String,

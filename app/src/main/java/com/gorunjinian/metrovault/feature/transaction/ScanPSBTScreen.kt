@@ -34,6 +34,9 @@ import com.gorunjinian.metrovault.core.ui.components.MetroTopBar
 import com.gorunjinian.metrovault.core.ui.dialogs.PassphraseEntryDialog
 import com.gorunjinian.metrovault.data.model.CosignerInfo
 import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
+import com.gorunjinian.metrovault.domain.service.file.PsbtFileExport
+import com.gorunjinian.metrovault.feature.file.FileProblem
+import com.gorunjinian.metrovault.feature.file.rememberSaveToFile
 import com.gorunjinian.metrovault.feature.scan.components.ScannerView
 import com.gorunjinian.metrovault.feature.transaction.ScanPSBTViewModel.Stage
 import com.gorunjinian.metrovault.feature.transaction.components.QrDensityButton
@@ -46,11 +49,13 @@ import com.gorunjinian.metrovault.feature.transaction.components.TransactionConf
  * file shows the stage it is at.
  *
  * @param takeScan Returns, once, the scan another screen opened this one with; null when there is none
+ * @param pickSaveLocation Opens the file picker to save the signed result; null while PSBT files are off
  */
 @Composable
 fun ScanPSBTScreen(
     onBack: () -> Unit,
     takeScan: (() -> CompletedScan?)? = null,
+    pickSaveLocation: ((PsbtFileExport) -> Boolean)? = null,
     viewModel: ScanPSBTViewModel = viewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -88,11 +93,15 @@ fun ScanPSBTScreen(
                 // Blank for the moment until the screen knows whether a scan was handed over
                 Stage.Starting -> {}
 
-                is Stage.Scanning -> ScannerView(
-                    onScan = viewModel::onScan,
-                    errorMessage = stage.error,
-                    modifier = Modifier.weight(1f)
-                )
+                is Stage.Scanning -> if (uiState.openedFromFile) {
+                    FileProblem(stage.error, onBack)
+                } else {
+                    ScannerView(
+                        onScan = viewModel::onScan,
+                        errorMessage = stage.error,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
 
                 Stage.Parsing -> ParsingIndicator()
 
@@ -107,8 +116,9 @@ fun ScanPSBTScreen(
                     } else {
                         null
                     },
-                    onCancel = viewModel::scanAgain,
-                    signBlockedReason = stage.signBlockedReason
+                    onCancel = if (uiState.openedFromFile) onBack else viewModel::scanAgain,
+                    signBlockedReason = stage.signBlockedReason,
+                    fileName = uiState.fileName
                 )
 
                 is Stage.ScanningCosignerSeed -> {
@@ -133,8 +143,10 @@ fun ScanPSBTScreen(
                 }
 
                 is Stage.Signed -> SignedPSBTDisplay(
-                    signedQRResult = stage.qr,
+                    saveToFile = rememberSaveToFile(pickSaveLocation, stage::fileToSave),
+                    drawing = stage.drawing,
                     selectedFormat = uiState.outputFormat,
+                    selectedDensity = uiState.density,
                     isLoading = stage.isDrawingQr,
                     errorMessage = stage.error,
                     alternativePathsUsed = stage.signing.alternativePathsUsed,

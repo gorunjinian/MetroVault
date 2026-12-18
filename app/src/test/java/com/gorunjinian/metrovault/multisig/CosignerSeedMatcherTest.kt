@@ -2,6 +2,8 @@ package com.gorunjinian.metrovault.multisig
 
 import com.gorunjinian.metrovault.data.model.CosignerInfo
 import com.gorunjinian.metrovault.data.model.Result
+import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseRule
+import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseSeeds
 import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeed
 import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeedMatch
 import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeedMatcher
@@ -15,7 +17,6 @@ import com.gorunjinian.vaultovich.Global
 import com.gorunjinian.vaultovich.Input
 import com.gorunjinian.vaultovich.KeyPath
 import com.gorunjinian.vaultovich.KeyPathWithMaster
-import com.gorunjinian.vaultovich.MnemonicCode
 import com.gorunjinian.vaultovich.OutPoint
 import com.gorunjinian.vaultovich.Output
 import com.gorunjinian.vaultovich.Psbt
@@ -41,9 +42,9 @@ class CosignerSeedMatcherTest {
 
     private val accountPath = KeyPath("m/48'/1'/0'/2'")
 
-    private inner class Signer(phrase: String, passphrase: String = "") {
+    private inner class Signer(phrase: String, passphrase: String = "", rule: PassphraseRule = PassphraseRule.BIP39) {
         val words = phrase.split(" ")
-        val master = DeterministicWallet.generate(MnemonicCode.toSeed(words, passphrase))
+        val master = DeterministicWallet.generate(PassphraseSeeds.seed(words, passphrase, rule))
         val fingerprint = BitcoinUtils.computeFingerprintLong(master.publicKey)
         val account = master.derivePrivateKey(accountPath).extendedPublicKey
         fun key(branch: Long, index: Long): PublicKey = account.derivePublicKey(listOf(branch, index)).publicKey
@@ -95,6 +96,30 @@ class CosignerSeedMatcherTest {
             val found = match(b, cosigners) as CosignerSeedMatch.Found
             assertEquals(Descriptor.formatFingerprint(b.fingerprint), found.key.cosigner.fingerprint)
         }
+    }
+
+    /**
+     * A cosigner made in MetroVault before v4.0.0 with a passphrase NFKD changes: that version
+     * hashed it as typed (#111). Read that way, the seed derives the listed key, so it signs.
+     */
+    @Test
+    fun aCosignerMadeBeforeV4MatchesWithThePassphraseItWasMadeWith() {
+        val passphrase = "caf\u00e9"
+        val preV4 = Signer(b.words.joinToString(" "), passphrase, PassphraseRule.PRE_V4)
+        val bip39 = Signer(b.words.joinToString(" "), passphrase)
+        assertTrue("premise: the rules give different keys", preV4.fingerprint != bip39.fingerprint)
+
+        val found = match(preV4, listOf(a.cosigner(), preV4.cosigner()), passphrase) as CosignerSeedMatch.Found
+        assertEquals(preV4.cosigner(), found.key.cosigner)
+
+        // A cosigner made since v4.0.0 still matches under BIP-39 only
+        val current = match(bip39, listOf(bip39.cosigner()), passphrase) as CosignerSeedMatch.Found
+        assertEquals(bip39.cosigner(), current.key.cosigner)
+        // and neither reading is a cosigner the wallet doesn't list: the BIP-39 fingerprint is reported
+        assertEquals(
+            CosignerSeedMatch.NotACosigner(Descriptor.formatFingerprint(bip39.fingerprint)),
+            match(bip39, listOf(a.cosigner()), passphrase)
+        )
     }
 
     @Test

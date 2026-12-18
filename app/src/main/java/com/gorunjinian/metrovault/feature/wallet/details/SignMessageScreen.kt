@@ -15,6 +15,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.gorunjinian.metrovault.domain.service.file.PsbtFileExport
+import com.gorunjinian.metrovault.feature.file.rememberSaveToFile
 import com.gorunjinian.metrovault.R
 import com.gorunjinian.metrovault.core.ui.components.MetroTopBar
 import com.gorunjinian.metrovault.core.ui.components.SecureOutlinedTextField
@@ -38,6 +40,7 @@ import com.gorunjinian.vaultovich.MessageSigning
  *
  * @param verifyOnly Opened with no wallet (a signature scanned on Home), so it only verifies
  * @param takeScan Returns, once, the scan another screen opened this one with; null when there is none
+ * @param pickSaveLocation Opens the file picker to save the signed message PSBT; null while PSBT files are off
  */
 
 @Composable
@@ -46,7 +49,8 @@ fun SignMessageScreen(
     onBack: () -> Unit,
     prefilledAddress: String? = null,
     verifyOnly: Boolean = false,
-    takeScan: (() -> CompletedScan?)? = null
+    takeScan: (() -> CompletedScan?)? = null,
+    pickSaveLocation: ((PsbtFileExport) -> Boolean)? = null
 ) {
     val uiState by viewModel.uiState.collectAsState()
 
@@ -86,7 +90,7 @@ fun SignMessageScreen(
                     },
                 actions = {
                     // QR density control, only while the signed message PSBT is displayed
-                    if (uiState.showSignedPsbtDisplay && uiState.signedQRResult != null) {
+                    if (uiState.showSignedPsbtDisplay && uiState.signedDrawing != null) {
                         QrDensityButton(selected = uiState.selectedDensity, onSelect = viewModel::setDensity)
                     }
                 }
@@ -116,17 +120,20 @@ fun SignMessageScreen(
             }
 
             // The signed message PSBT, with the full format/playback controls of the PSBT flow.
-            uiState.showSignedPsbtDisplay && uiState.signedQRResult != null -> {
+            uiState.showSignedPsbtDisplay && uiState.signedDrawing != null -> {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(padding)
                 ) {
                     SignedPSBTDisplay(
-                        signedQRResult = uiState.signedQRResult!!,
+                        drawing = uiState.signedDrawing!!,
                         selectedFormat = uiState.selectedOutputFormat,
+                        selectedDensity = uiState.selectedDensity,
+                        errorMessage = uiState.signedQrError,
                         isLoading = uiState.isRegeneratingQR,
                         title = "Message Signed",
+                        saveToFile = rememberSaveToFile(pickSaveLocation, uiState::fileToSave),
                         scanAnotherLabel = "Scan Another Message PSBT",
                         onFormatChange = { viewModel.setOutputFormat(it) },
                         onScanAnother = { viewModel.scanAnother() },
@@ -199,7 +206,9 @@ fun SignMessageScreen(
                             Text(
                                 text = "Message-signing request from the watching wallet. Review the " +
                                        "address and message below, then press Sign." +
-                                       (pendingSignRequest?.let { "\nSigning key: ${it.displayPath}" } ?: ""),
+                                       (pendingSignRequest?.let { "\nSigning key: ${it.displayPath}" } ?: "") +
+                                       (uiState.pendingFileName?.takeIf { uiState.pendingMessagePsbt != null }
+                                           ?.let { "\nFrom file: $it" } ?: ""),
                                 modifier = Modifier.padding(16.dp),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onTertiaryContainer
@@ -290,7 +299,7 @@ fun SignMessageScreen(
                     }
 
                     // After signing a scanned message PSBT, the watching wallet needs the PSBT back.
-                    if (uiState.signedQRResult != null) {
+                    if (uiState.signedDrawing != null) {
                         IconTextButton(
                             text = "Show Signed PSBT QR",
                             iconRes = R.drawable.ic_qr_code_2,

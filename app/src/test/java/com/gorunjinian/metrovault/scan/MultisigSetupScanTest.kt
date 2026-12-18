@@ -197,12 +197,13 @@ class MultisigSetupScanTest {
         const val GENERATOR_POINT = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
         const val DOUBLE_GENERATOR_POINT = "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"
 
-        // Captured from the original DescriptorQRScanner, which rebuilt it before URDescriptors did.
+        // Computed outside the app. These records name no parent key, so each xpub's parent
+        // fingerprint is 0; UrKeyFieldsTest covers records that name one, as Sparrow's do.
         const val CRYPTO_OUTPUT_DESCRIPTOR =
             "wsh(sortedmulti(2," +
-                "[aaaaaaaa/48'/0'/0'/2']xpub6EnfK2MDiHtcGUqdMPt2bEM34rJAohLUcj7Wa3t6AmCfjVTqJ1JVkXo3tkhmvL" +
-                "vHjhBmxU3PyXLo1UFVF68j312HekKWgcaZHfKUWLTpCLp/<0;1>/*," +
-                "[bbbbbbbb/48'/0'/0'/2']xpub6EuwJUaoUtbcW39yj62DE7pQY5dRqKyJdVn554X21nxXf2nbg6ng5i53TFSZU8" +
-                "YzENf3MWzA4eRDEhu5fvHixsXmTqDujKKaoR2BTioJmB7/<0;1>/*))"
+                "[aaaaaaaa/48h/0h/0h/2h]xpub6DXuQW1Q2JpZw1UMCfkhzjKJ1xHuvfobjg5kDT9tFomxXRj7rJbnDy71uTKimm" +
+                "6aW7Wx9M8UwDjL1z5nzidcwYqdQaLLXNLrcgu4KPErGcG/<0;1>/*," +
+                "[bbbbbbbb/48h/0h/0h/2h]xpub6DXuQW1Q2JpZw23yMtUxaAggytpkGQ5wTjqvt17nujzM8Msp62cgoVK1GRKhc6" +
+                "9WGqRLMtP9iiFCYfv1zuqWTg8SbSe1xM4WfLxXFcZJFwR/<0;1>/*))"
     }
 }

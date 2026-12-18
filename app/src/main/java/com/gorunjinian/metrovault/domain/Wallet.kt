@@ -27,6 +27,9 @@ import com.gorunjinian.metrovault.domain.service.bitcoin.AddressCheckResult
 import com.gorunjinian.metrovault.domain.service.bitcoin.AddressService
 import com.gorunjinian.metrovault.domain.service.bitcoin.BitcoinService
 import com.gorunjinian.metrovault.domain.service.bitcoin.KeyEncodingService
+import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseFingerprint
+import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseRule
+import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseSeeds
 import com.gorunjinian.metrovault.domain.service.bitcoin.CoordinatorExportService
 import com.gorunjinian.metrovault.domain.service.multisig.BSMS
 import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeed
@@ -50,6 +53,7 @@ import com.gorunjinian.metrovault.domain.service.bitcoin.WalletSigningService
 import com.gorunjinian.metrovault.data.repository.WalletListStore
 import com.gorunjinian.metrovault.data.repository.WalletRepository
 import com.gorunjinian.metrovault.domain.manager.CoordinatorExportManager
+import com.gorunjinian.metrovault.domain.manager.LocalCosignerCheck
 import com.gorunjinian.metrovault.domain.manager.PassphraseManager
 import com.gorunjinian.metrovault.domain.manager.SilentPaymentManager
 import com.gorunjinian.metrovault.domain.manager.StatelessWalletManager
@@ -84,7 +88,7 @@ import java.util.concurrent.ConcurrentHashMap
  * because this instance is passed as a parameter.
  */
 @Stable
-class   Wallet(context: Context) : WalletPassphrases {
+class   Wallet(context: Context) : WalletPassphrases, MultisigImportWallet {
 
     private val secureStorage = SecureStorage(context)
     private val bitcoinService = BitcoinService()
@@ -94,7 +98,7 @@ class   Wallet(context: Context) : WalletPassphrases {
 
     private val walletStates = ConcurrentHashMap<String, WalletState>()
     private val walletList = WalletListStore()
-    val wallets: StateFlow<List<WalletMetadata>> = walletList.wallets
+    override val wallets: StateFlow<List<WalletMetadata>> = walletList.wallets
 
     // Managers for better separation of concerns
     private val passphraseManager = PassphraseManager(secureStorage, bitcoinService)
@@ -102,7 +106,7 @@ class   Wallet(context: Context) : WalletPassphrases {
     private val accountManager = WalletAccountManager(secureStorage, walletList)
     private val statelessWalletManager = StatelessWalletManager(bitcoinService)
     private val silentPaymentManager = SilentPaymentManager()
-    private val signingService = WalletSigningService(secureStorage, bitcoinService)
+    private val signingService = WalletSigningService(secureStorage, bitcoinService, multisigChangeValidator)
     private val keyEncodingService = KeyEncodingService()
     private val coordinatorExportManager =
         CoordinatorExportManager(keyEncodingService, CoordinatorExportService(keyEncodingService))
@@ -201,28 +205,37 @@ class   Wallet(context: Context) : WalletPassphrases {
      * Creates a wallet from mnemonic in the current vault. See [WalletCreationManager.createWallet]
      * for the security model around the stored seed and the passphrase.
      *
-     * @param savePassphraseLocally If false, only base seed (without passphrase) is saved,
-     *        and hasPassphrase is set to require re-entry on open
+     * @param savePassphraseLocally If false (the default, as in both wizards), only base seed
+     *        (without passphrase) is saved, and hasPassphrase is set to require re-entry on open
      */
     suspend fun createWallet(
         name: String,
         mnemonic: List<String>,
         derivationPath: String,
         passphrase: String = "",
-        savePassphraseLocally: Boolean = true,
+        savePassphraseLocally: Boolean = false,
         accountNumber: Int = 0
     ): WalletCreationResult = creationManager.createWallet(
         name, mnemonic, derivationPath, passphrase, savePassphraseLocally, accountNumber, isDecoyMode
     )
 
     /**
-     * Creates a multisig wallet from a parsed configuration. At least one local key must match a
-     * cosigner fingerprint.
+     * Creates a multisig wallet from a parsed configuration. At least one cosigner must be a
+     * saved key, proven from its seed ([checkLocalCosigners]), or a scanned cosigner seed.
      *
      * @return the new wallet id on success, or null on failure
      */
-    suspend fun createMultisigWallet(name: String, config: MultisigConfig): String? =
+    override suspend fun createMultisigWallet(name: String, config: MultisigConfig): String? =
         creationManager.createMultisigWallet(name, config, isDecoyMode)
+
+    /**
+     * Which of [config]'s cosigners are keys saved in this vault: a saved key's fingerprint counts
+     * only when the key's seed gives the xpub the setup lists beside it, at the path it lists.
+     * Throws when the session has ended. Runs on the IO dispatcher, as it reads every saved key
+     * from storage.
+     */
+    override suspend fun checkLocalCosigners(config: MultisigConfig): LocalCosignerCheck =
+        withContext(Dispatchers.IO) { creationManager.checkLocalCosigners(config, isDecoyMode) }
 
     // ==================== Multisig Registration / Verification ====================
 
@@ -289,7 +302,7 @@ class   Wallet(context: Context) : WalletPassphrases {
         if (showLoading) _isLoading.value = true
 
         return try {
-            val (success, _) = walletRepository.loadWalletFull(walletId)
+            val [success, _] = walletRepository.loadWalletFull(walletId)
             if (success) {
                 activeWalletId = walletId
             }
@@ -523,20 +536,29 @@ class   Wallet(context: Context) : WalletPassphrases {
     fun computeFingerprintOnly(
         mnemonic: List<String>,
         passphrase: String = "",
-        derivationPath: String
-    ): String? = statelessWalletManager.computeFingerprintOnly(mnemonic, passphrase, derivationPath)
+        derivationPath: String,
+        rule: PassphraseRule = PassphraseRule.BIP39
+    ): String? = statelessWalletManager.computeFingerprintOnly(mnemonic, passphrase, derivationPath, rule)
     
     /**
      * Creates a stateless wallet from mnemonic and passphrase (memory-only).
      * Any loaded persisted wallet is unloaded first so exactly one wallet is ever active.
+     * [rule] is [PassphraseRule.PRE_V4] only to reach a wallet made before v4.0.0 (#111).
+     * Call it on the main thread, where the lock runs too: a lock from then on, while the keys are
+     * derived on a background thread, leaves no wallet behind and returns null.
      */
-    fun createStatelessWallet(
+    suspend fun createStatelessWallet(
         mnemonic: List<String>,
         passphrase: String = "",
-        derivationPath: String
+        derivationPath: String,
+        rule: PassphraseRule = PassphraseRule.BIP39
     ): WalletState? {
         unloadAllWalletKeys()
-        return statelessWalletManager.create(mnemonic, passphrase, derivationPath)
+        // After the unload, which counts as a wipe itself
+        val since = statelessWalletManager.wipeCount()
+        return withContext(Dispatchers.IO) {
+            statelessWalletManager.create(mnemonic, passphrase, derivationPath, rule, since)
+        }
     }
     
     /** Wipes the stateless wallet from memory. */
@@ -624,7 +646,8 @@ class   Wallet(context: Context) : WalletPassphrases {
      *   [WalletSigningService.SigningError.SEED_NOT_A_COSIGNER] or `SEED_KEY_MISMATCH`.
      * @param messageSigning True only from Sign Message, which has checked the PSBT against the
      *   address and message it shows. Otherwise a PSBT shaped like a BIP-322 message-signing request
-     *   is refused ([MessageSigningShape]), labeled as one or not.
+     *   is refused ([MessageSigningShape]), labeled as one or not. Outside Sign Message a single-sig
+     *   wallet signs only with the keys of its own account ([WalletSigningService.signSingleSig]).
      */
     fun signPsbt(
         psbtString: String,
@@ -640,7 +663,7 @@ class   Wallet(context: Context) : WalletPassphrases {
         val statelessState = statelessWalletManager.get()
         if (statelessState != null) {
             val isTestnet = DerivationPaths.isTestnet(statelessState.derivationPath)
-            val result = signingService.signSingleSig(psbtString, statelessState, isTestnet, trustWitnessUtxo)
+            val result = signingService.signSingleSig(psbtString, statelessState, isTestnet, trustWitnessUtxo, messageSigning)
             return when (result) {
                 is WalletSigningService.SigningResult.Success ->
                     PsbtSigningResult.Success(
@@ -671,7 +694,6 @@ class   Wallet(context: Context) : WalletPassphrases {
                 psbtString,
                 activeMetadata,
                 isDecoyMode,
-                walletStates.toMap(),
                 getSessionKeySeed = { keyId -> passphraseManager.getSessionKeySeed(keyId) },
                 trustWitnessUtxo = trustWitnessUtxo,
                 cosignerSeed = cosignerSeed,
@@ -683,7 +705,7 @@ class   Wallet(context: Context) : WalletPassphrases {
                     WalletSigningService.SigningError.WALLET_NOT_LOADED,
                     "Wallet is not loaded. Please open the wallet first."
                 )
-            signingService.signSingleSig(psbtString, state, isActiveWalletTestnet(), trustWitnessUtxo)
+            signingService.signSingleSig(psbtString, state, isActiveWalletTestnet(), trustWitnessUtxo, messageSigning)
         }
 
         // Map signing service result to public API result
@@ -704,7 +726,11 @@ class   Wallet(context: Context) : WalletPassphrases {
     /**
      * The multisig signing gates, a security boundary run before any signature is produced: the
      * wallet must be explicitly verified/registered, no output may deceptively claim to be its
-     * change while pointing elsewhere, and none may pay it at an address index no wallet tracks.
+     * change while pointing elsewhere, none may pay it at an address index no wallet tracks, and
+     * none may pay a silent-payment address, which the app verifies only for single-sig wallets. No
+     * input may spend a received silent payment, and none that names a key the wallet signs with
+     * may spend from outside it, such as from another wallet of the same seed, or be signed with a
+     * key whose path is on another network than the one the wallet is shown on.
      * Null when [metadata] may sign [psbtString], and for any wallet that isn't multisig.
      */
     private fun multisigGateFailure(metadata: WalletMetadata, psbtString: String): PsbtSigningResult.Failure? {
@@ -718,6 +744,11 @@ class   Wallet(context: Context) : WalletPassphrases {
         val config = metadata.multisigConfig ?: return null
         return when (val validation = multisigChangeValidator.validate(psbtString, config)) {
             MultisigChangeValidator.Result.Valid -> null
+            is MultisigChangeValidator.Result.SilentPaymentOutput -> PsbtSigningResult.Failure(
+                WalletSigningService.SigningError.SILENT_PAYMENT_REJECTED,
+                "Output #${validation.outputIndex} pays a silent-payment address. This app doesn't " +
+                    "verify silent-payment outputs for multisig wallets. Signing refused."
+            )
             is MultisigChangeValidator.Result.Mismatch -> PsbtSigningResult.Failure(
                 WalletSigningService.SigningError.CHANGE_OUTPUT_MISMATCH,
                 "Output #${validation.outputIndex} claims to be your change but does not match this " +
@@ -728,6 +759,25 @@ class   Wallet(context: Context) : WalletPassphrases {
                 WalletSigningService.SigningError.OUTPUT_AT_UNTRACKED_INDEX,
                 "Output #${validation.outputIndex} pays this wallet, but at an address index the app " +
                     "does not track, so your wallets may never find these coins. Signing refused."
+            )
+            // As a single-sig wallet that is not a silent-payment wallet refuses it (WalletSigningService),
+            // worded like the other gates, which name the transaction part they refuse
+            is MultisigChangeValidator.Result.SilentPaymentTweak -> PsbtSigningResult.Failure(
+                WalletSigningService.SigningError.SILENT_PAYMENT_REJECTED,
+                "Input #${validation.inputIndex} spends a received silent payment, which only a " +
+                    "silent-payment wallet signs. Signing refused."
+            )
+            is MultisigChangeValidator.Result.ForeignInput -> PsbtSigningResult.Failure(
+                WalletSigningService.SigningError.INPUT_NOT_IN_WALLET,
+                "Input #${validation.inputIndex} claims one of your keys but doesn't spend from this " +
+                    "multisig wallet. Signing refused."
+            )
+            is MultisigChangeValidator.Result.NetworkMismatch -> PsbtSigningResult.Failure(
+                WalletSigningService.SigningError.INVALID_MULTISIG_CONFIG,
+                "This wallet is shown as ${if (validation.walletIsTestnet) "testnet" else "mainnet"}, but " +
+                    "input #${validation.inputIndex} would be signed with your key at ${validation.keyPath}, " +
+                    "a ${if (validation.walletIsTestnet) "mainnet" else "testnet"} path. Signing refused. " +
+                    "Check the setup's keys and paths with your coordinator."
             )
         }
     }
@@ -752,8 +802,8 @@ class   Wallet(context: Context) : WalletPassphrases {
     /**
      * Builds the context that lets PSBT analysis resolve silent-payment recipient outputs to their
      * derived `bc1p…` addresses (Option A). Only single-sig / stateless wallets are supported —
-     * collaborative multisig silent-payment sending is out of scope — and we degrade to showing the
-     * nominal `sp1q…` only when the keys aren't available.
+     * collaborative multisig silent-payment sending is out of scope. Without it, the review shows
+     * no `sp1q…` address, since nothing derives the output's script.
      */
     private fun buildSilentPaymentDisplayContext(): SilentPaymentDisplayContext? {
         val state = statelessWalletManager.get() ?: getActiveWalletState() ?: return null
@@ -767,8 +817,10 @@ class   Wallet(context: Context) : WalletPassphrases {
                 DerivationPaths.isTestnet(state.derivationPath),
             ).spendPrivateKey
         } else null
+        // The scope Sign PSBT signs within, so the review derives outputs only as signing will
         return SilentPaymentDisplayContext(
-            master, account, DerivationPaths.getScriptType(state.derivationPath), spendKey
+            master, account, DerivationPaths.getScriptType(state.derivationPath), spendKey,
+            WalletSigningService.singleSigScope(state.derivationPath, messageSigning = false),
         )
     }
 
@@ -1369,8 +1421,44 @@ class   Wallet(context: Context) : WalletPassphrases {
      * Calculates master fingerprint from mnemonic and passphrase.
      * Used for real-time fingerprint preview in passphrase dialogs.
      */
-    override fun calculateFingerprint(mnemonic: List<String>, passphrase: String): String? =
+    fun calculateFingerprint(mnemonic: List<String>, passphrase: String): String? =
         passphraseManager.calculateFingerprint(mnemonic, passphrase)
+
+    /**
+     * The fingerprint [mnemonic] + [passphrase] gives a key expected to have one of [expected]:
+     * under the BIP-39 rule, or under the pre-4.0 one when only that gives one of them.
+     */
+    override fun passphraseFingerprint(
+        mnemonic: List<String>,
+        passphrase: String,
+        expected: Collection<String>
+    ): PassphraseFingerprint? = passphraseManager.passphraseFingerprint(mnemonic, passphrase, expected)
+
+    /**
+     * The master fingerprint [mnemonic] + [passphrase] had in MetroVault before v4.0.0, which read
+     * the passphrase as typed (#111); null when that is the BIP-39 one too, or on error.
+     */
+    fun preV4Fingerprint(mnemonic: List<String>, passphrase: String): String? {
+        if (!PassphraseSeeds.rulesDiffer(passphrase)) return null
+        return try {
+            PassphraseSeeds.fingerprint(mnemonic, passphrase, PassphraseRule.PRE_V4)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Whether the open wallet's keys came from a passphrase under the rule of MetroVault before
+     * v4.0.0 (#111): the stateless wallet, the single-sig wallet's key, or any of a multisig's
+     * saved keys, as entered this session. Its words and passphrase then restore a different
+     * wallet in apps that follow BIP-39.
+     */
+    fun activeWalletUsesPreV4Passphrase(): Boolean {
+        if (statelessWalletManager.get() != null) return statelessWalletManager.usesPreV4Rule()
+        val walletId = activeWalletId ?: return false
+        val metadata = wallets.value.find { it.id == walletId } ?: return false
+        return metadata.keyIds.any { passphraseManager.usesPreV4Rule(it) }
+    }
 
     /**
      * Gets the mnemonic for a wallet by ID (for passphrase re-entry dialog).
@@ -1391,6 +1479,9 @@ class   Wallet(context: Context) : WalletPassphrases {
      */
     override suspend fun setSessionKeyPassphrase(keyId: String, passphrase: String) =
         passphraseManager.setKeyPassphrase(keyId, passphrase, isDecoyMode)
+
+    /** Drops the session seed of a WalletKey, as when the setup it was entered for is refused. */
+    override fun clearSessionKeyPassphrase(keyId: String) = passphraseManager.clearKeyPassphrase(keyId)
 
     /**
      * Gets calculated fingerprints for all local keys in a multi-sig wallet.

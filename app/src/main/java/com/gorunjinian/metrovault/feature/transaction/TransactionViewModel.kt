@@ -5,10 +5,11 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.gorunjinian.metrovault.core.logging.AppLog
-import com.gorunjinian.metrovault.core.qr.AnimatedQRResult
 import com.gorunjinian.metrovault.core.qr.OutputFormat
-import com.gorunjinian.metrovault.core.qr.QRCodeUtils
 import com.gorunjinian.metrovault.core.qr.QRDensity
+import com.gorunjinian.metrovault.core.qr.QrDrawing
+import com.gorunjinian.metrovault.core.qr.givesWayTo
+import com.gorunjinian.metrovault.core.qr.keptQrMessage
 import com.gorunjinian.metrovault.data.model.WalletKind
 import com.gorunjinian.metrovault.domain.Wallet
 import com.gorunjinian.metrovault.domain.service.bitcoin.TransactionDecoder
@@ -51,15 +52,16 @@ class TransactionViewModel(application: Application) : AndroidViewModel(applicat
         /**
          * @property isTestnet The network its addresses are written for
          * @property walletNote Why the open wallet's outputs can't be marked: it's a silent payment wallet
-         * @property qr The transaction as a QR code, drawn when the QR screen first opens
-         * @property qrError Why the last drawing failed
+         * @property drawing The transaction as a QR code, or why there is none; null until the QR
+         *   screen first opens
+         * @property qrError Why another format or density wasn't taken
          */
         data class Showing(
             val hex: String,
             val details: TransactionDetails,
             val isTestnet: Boolean,
             val walletNote: String?,
-            val qr: AnimatedQRResult? = null,
+            val drawing: QrDrawing? = null,
             val isDrawingQr: Boolean = false,
             val qrError: String = ""
         ) : Stage
@@ -123,7 +125,8 @@ class TransactionViewModel(application: Application) : AndroidViewModel(applicat
         when {
             // A drawing from a previous visit is still on its way
             showing.isDrawingQr -> return
-            showing.qr == null -> redraw(_uiState.value.outputFormat, _uiState.value.density, force = true)
+            showing.drawing == null || showing.drawing == QrDrawing.Failed ->
+                redraw(_uiState.value.outputFormat, _uiState.value.density, force = true)
             showing.qrError.isNotEmpty() -> setStage(showing.copy(qrError = ""))
         }
     }
@@ -134,33 +137,26 @@ class TransactionViewModel(application: Application) : AndroidViewModel(applicat
 
     /**
      * Draws the QR with [format] and [density]. The choice is kept only once its QR is drawn, so
-     * the selectors and the QR on screen never disagree.
+     * the selectors and the QR on screen never disagree ([givesWayTo]).
      *
-     * @param force Draw even though nothing changed: the first drawing
+     * @param force Draw even though nothing changed: the first drawing, or one that failed
      */
     private fun redraw(format: OutputFormat, density: QRDensity, force: Boolean = false) {
         val state = _uiState.value
         val current = state.stage as? Stage.Showing ?: return
         val unchanged = format == state.outputFormat && density == state.density
         // A drawing in progress still has to be replaced, even by what's already shown
-        if (!force && current.qr != null && unchanged && !current.isDrawingQr) return
+        if (!force && current.drawing != null && unchanged && !current.isDrawingQr) return
         val showing = current.copy(isDrawingQr = false, qrError = "")
         setStage(showing.copy(isDrawingQr = true))
         work?.cancel()
         work = viewModelScope.launch {
-            val qr = inBackground("Drawing the transaction QR") {
-                QRCodeUtils.generateRawTxQR(showing.hex, format = format, density = density)
-            }
-            if (qr == null) {
-                val error = if (showing.qr == null) {
-                    "Couldn't draw this transaction as a QR code."
-                } else {
-                    "Couldn't draw that QR code. The previous one is still shown."
-                }
-                setStage(showing.copy(qrError = error))
+            val drawing = QrDrawing.transaction(showing.hex, format, density)
+            if (showing.drawing?.givesWayTo(drawing, sameContent = true) == false) {
+                setStage(showing.copy(qrError = keptQrMessage(drawing).orEmpty()))
                 return@launch
             }
-            _uiState.update { it.copy(stage = showing.copy(qr = qr), outputFormat = format, density = density) }
+            _uiState.update { it.copy(stage = showing.copy(drawing = drawing), outputFormat = format, density = density) }
         }
     }
 

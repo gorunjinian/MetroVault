@@ -40,9 +40,11 @@ fun AdvancedSettingsScreen(
     val differentAccountsEnabled by userPreferencesRepository.differentAccountsEnabled.collectAsState()
     val bip85Enabled by userPreferencesRepository.bip85Enabled.collectAsState()
     val silentPaymentsEnabled by userPreferencesRepository.silentPaymentsEnabled.collectAsState()
+    val psbtFilesEnabled by userPreferencesRepository.psbtFilesEnabled.collectAsState()
 
     var showDeleteAllWalletsDialog by remember { mutableStateOf(false) }
     var showDisableAccountsWarningDialog by remember { mutableStateOf(false) }
+    var showPsbtFilesWarningDialog by remember { mutableStateOf(false) }
     var showKeysPasswordDialog by remember { mutableStateOf(false) }
 
     // Check if any wallet has multiple accounts
@@ -272,6 +274,49 @@ fun AdvancedSettingsScreen(
                 )
             }
 
+            // PSBT files toggle: the warning comes first, and the switch moves only once it's accepted
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_desciption),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "PSBT files",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = "Open and save PSBTs as files",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Switch(
+                    checked = psbtFilesEnabled,
+                    onCheckedChange = { enabled ->
+                        if (enabled) {
+                            showPsbtFilesWarningDialog = true
+                        } else {
+                            userPreferencesRepository.setPsbtFilesEnabled(false)
+                        }
+                    }
+                )
+            }
+
             // View All Saved Keys
             SettingsItem(
                 icon = R.drawable.ic_key,
@@ -358,6 +403,22 @@ fun AdvancedSettingsScreen(
         ) {
             Text("One or more wallets have multiple account numbers. Hiding this option doesn't delete those accounts, but you won't be able to open or switch between them in the app.")
             Text("You can turn this setting back on at any time to regain access.")
+        }
+    }
+
+    if (showPsbtFilesWarningDialog) {
+        WarningDialog(
+            title = "Enable PSBT Files?",
+            confirmLabel = "Enable",
+            destructive = false,
+            onConfirm = {
+                userPreferencesRepository.setPsbtFilesEnabled(true)
+                showPsbtFilesWarningDialog = false
+            },
+            onDismiss = { showPsbtFilesWarningDialog = false }
+        ) {
+            Text("MetroVault locks each time you open or save a file.")
+            Text("Anyone who gets the file can see its addresses and amounts.")
         }
     }
 
