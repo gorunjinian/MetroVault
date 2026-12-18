@@ -4,6 +4,8 @@ import com.gorunjinian.metrovault.core.logging.AppLog
 import com.gorunjinian.metrovault.data.model.PsbtOutputOwnership
 import com.gorunjinian.metrovault.domain.service.bitcoin.AddressCheckResult
 import com.gorunjinian.vaultovich.OutputOwnership
+import com.gorunjinian.vaultovich.Psbt
+import com.gorunjinian.vaultovich.silentpayments.isSilentPaymentOutput
 
 /**
  * Decides which outputs of a PSBT pay the active wallet, for the transaction review screen.
@@ -17,6 +19,10 @@ import com.gorunjinian.vaultovich.OutputOwnership
  * A `Mismatch` the scan cannot place either becomes [PsbtOutputOwnership.ClaimMismatch]: an entry
  * claims the wallet, but the script pays someone else. An `Ours` past [AddressIndexBound] becomes
  * [PsbtOutputOwnership.UntrackedIndex]: it pays the wallet, where no wallet will look.
+ *
+ * An output that pays a silent-payment address ([silentPaymentOutputs]) is always
+ * [PsbtOutputOwnership.External]. Signing writes its script, derived from the recipient's keys, so
+ * neither the script the PSBT gives it nor its derivation entries say where it will pay.
  */
 internal object PsbtOutputClassifier {
     private const val TAG = "PsbtOutputClassifier"
@@ -34,7 +40,20 @@ internal object PsbtOutputClassifier {
         outputAddresses: List<String>,
         verify: ((Int) -> OutputOwnership)?,
         scan: (String) -> AddressCheckResult?,
+    ): List<PsbtOutputOwnership> = classify(outputAddresses, emptySet(), verify, scan)
+
+    /**
+     * [classify] for a PSBT some of whose outputs pay silent-payment addresses.
+     *
+     * @param silentPaymentOutputs their indices, as `silentPaymentOutputs(psbt)` finds them
+     */
+    fun classify(
+        outputAddresses: List<String>,
+        silentPaymentOutputs: Set<Int>,
+        verify: ((Int) -> OutputOwnership)?,
+        scan: (String) -> AddressCheckResult?,
     ): List<PsbtOutputOwnership> = outputAddresses.mapIndexed { index, address ->
+        if (index in silentPaymentOutputs) return@mapIndexed PsbtOutputOwnership.External
         val verdict = verify?.let { runCatching { it(index) }.getOrNull() }
         // Ours past the address index bound: shown as a payment, never as change
         if (verdict != null && AddressIndexBound.isPastLimit(verdict)) {
@@ -54,4 +73,8 @@ internal object PsbtOutputClassifier {
             else -> PsbtOutputOwnership.External
         }
     }
+
+    /** The indices of [psbt]'s outputs that carry `PSBT_OUT_SP_V0_INFO`, malformed or not. */
+    fun silentPaymentOutputs(psbt: Psbt): Set<Int> =
+        psbt.outputs.indices.filterTo(HashSet()) { psbt.outputs[it].isSilentPaymentOutput }
 }
