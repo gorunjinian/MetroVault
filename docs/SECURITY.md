@@ -18,6 +18,7 @@ MetroVault employs a **defense-in-depth** strategy with multiple layers of prote
 - **Keys Never Leave Device**: Private keys and mnemonics never touch any network interface
 - **Memory Wiping**: Sensitive keys are wiped from RAM on logout
 - **Minimal Attack Surface**: Focused functionality reduces potential vulnerabilities
+- **Files Only When Asked**: PSBT files are off by default and go through Android's own file picker, with no extra permission ([PSBT Files](#psbt-files))
 
 ---
 
@@ -1166,6 +1167,152 @@ Behavior:
 
 ---
 
+## PSBT Files
+
+PSBTs can also travel as files, on a microSD card, a USB drive or the phone's
+own storage. This is off by default: **Settings → Advanced → PSBT files**.
+Turning it on says what it costs: the app locks each time a file is opened or
+saved, and anyone who gets a file can see its addresses and amounts. While it
+is off, neither button exists, and a signed PSBT too large for QR codes says
+where to turn it on.
+
+The setting is shared by the main and decoy passwords, like the settings
+around it. The "Open file" button on the unlock screen, shown before any
+password, therefore looks the same whichever password comes next. A duress
+unlock resets it along with every other setting.
+
+### No New Permission
+
+Files go through Android's own file picker (the Storage Access Framework):
+`ACTION_OPEN_DOCUMENT` to open one, `ACTION_CREATE_DOCUMENT` to save one. The
+picker is Android's own app, and picking a file is what gives MetroVault access
+to that file and to nothing else. The manifest is unchanged: it still asks for
+`CAMERA` and `USE_BIOMETRIC` only, with no storage permission, and declares no
+file types or links that other apps could open MetroVault with. `ManifestTest`
+pins both.
+
+- **Android's providers only.** The picker is asked to hide providers that
+  fetch from a network (`EXTRA_LOCAL_ONLY`). Before opening anything,
+  MetroVault also refuses a document that isn't a `content://` address from
+  Android's own storage, Downloads or media providers. Without that check, a
+  `file://` address would be opened with MetroVault's own rights, which reach
+  its private files, the encrypted wallet files included. Other apps'
+  providers, such as file managers and cloud drives, are refused too.
+- **How long access lasts.** Android lets an app use a picked document until
+  the activity that received it closes, and never past a restart. MetroVault
+  has a single activity, so access lasts as long as the app stays open, locks
+  included. MetroVault never asks to keep it (no
+  `takePersistableUriPermission`) and never stores the document's address: a
+  file is touched only by the one open or save it was picked for.
+
+### Opening a File
+
+"Open file" sits on the unlock screen, so the PSBT is picked first and one
+unlock is enough.
+
+- **Read once, within bounds.** At most 4 MB is read, in one pass, and
+  everything after works on that copy: changing the file later can't change
+  what is reviewed or signed. A storage device that stops answering is given
+  up on after 10 seconds.
+- **PSBTs only.** The content decides, never the name: a binary PSBT (BIP-174,
+  v0 or v2), or its base64 or hex text. A BIP-322 message-signing PSBT opens in
+  Sign Message, which shows the message before signing it. Anything else is
+  refused as "not a PSBT" without being looked into: a file is no way in for a
+  seed, a private key, a descriptor or plain text. The one exception is a
+  finished transaction, recognized only to tell the user they picked the wrong
+  file of a pair.
+- **Waiting for the unlock.** The PSBT waits in memory for at most five
+  minutes, and is handed out once. Leaving the app before unlocking drops it;
+  a rotation doesn't. It holds no secret, and it comes up the same way after a
+  main, decoy or duress unlock, so its absence can't tell an onlooker which
+  password was used. Nothing from before the lock is remembered: the PSBT names
+  its wallet by key fingerprint and is routed like a QR scanned on Home, and
+  every review and signing check applies as it does to a scanned PSBT.
+- **Its name.** The review says which file the PSBT came from, and only the
+  review: the name is never shown before the unlock. Any app or device can name
+  a file anything, so the name is cleaned first. Control and formatting
+  characters are removed: `tx`, then a right-to-left override (U+202E), then
+  `gpj.psbt` would read as `txtbsp.jpg`. Stacked marks are capped too, and a
+  long name loses its middle so that its extension still shows.
+
+### While the Picker Is Open
+
+Opening the picker pauses MetroVault, and every pause ends the session, as Home
+or the power button do. Keys, passphrases, a stateless wallet and loaded
+wallets are wiped, and the session gate takes every screen but Unlock out of
+the composition. What stays in memory meanwhile:
+
+| Picker opened to | Kept in memory |
+|------------------|----------------|
+| Open a file | Nothing beyond what any lock keeps |
+| Save a file | The signed PSBT or finalized transaction, and the file name to suggest. Neither is a secret |
+
+A stateless wallet is erased by that lock, so it can't take a PSBT from a file:
+open those by QR. It can still save what it signed.
+
+### Saving a File
+
+"Save to File" sits under the signed QR, on Sign PSBT and after signing a
+message PSBT in Sign Message, and saves what is on screen:
+
+| On screen | Saved as | Suggested name |
+|-----------|----------|----------------|
+| Signed PSBT | Binary BIP-174 | `a1b2c3d4-signed.psbt` |
+| Finalized transaction | Hex text | `a1b2c3d4-final.txn` |
+
+Both are parsed before they are saved, so nothing else can end up in a file.
+The name is the first 8 characters of the transaction ID, never the wallet's
+name. For a PSBT that spends legacy or nested SegWit coins, that ID changes
+once the transaction is finalized.
+
+The file is written, flushed to the storage device and read back before
+MetroVault calls it saved. A file left empty, incomplete or different is
+deleted, so a broken file never passes for a good one. A file being replaced is
+kept when the write failed before changing it. Saving needs no session, so it finishes behind the lock, and the unlock screen
+then says how it ended. That message is held in memory only, and forgotten when
+the app is left or unlocked. After the unlock the app opens Home with nothing
+kept: showing the signed QR again means signing again.
+
+When a signed PSBT would take more than 150 QR codes, the screen recommends
+saving it as a file.
+
+### What Files Leave Behind
+
+A file is plain data on storage MetroVault doesn't control. Nothing saved is
+encrypted, and what Android keeps about a file is out of the app's reach:
+
+- Anyone who gets the file sees the transaction: its addresses and amounts,
+  and in a PSBT the wallet's key fingerprints and derivation paths. A
+  transaction is public once broadcast; until then it is private.
+- Android may index saved files and list them under Recent in its Files app,
+  and its picker may remember the last folder MetroVault used. A name like
+  `a1b2c3d4-signed.psbt` tells anyone who can unlock the phone that it signs
+  Bitcoin transactions.
+- Delete files from the card and from the phone once they have done their job.
+  [DEVICE_SETUP.md](DEVICE_SETUP.md#moving-psbts-by-file-optional) says how.
+
+### Cards and USB Drives
+
+A card or drive moves between this phone and online devices, so it carries
+data both ways. Into the phone comes only a PSBT, read within bounds by
+vaultovich and reviewed on screen before anything is signed. Out of the phone
+goes only what the user saves. A USB device, though, can be more than a drive:
+Android accepts USB keyboards, and a device built to pose as one can type into
+the phone. A microSD card can't. Prefer one, use a USB drive only if you trust
+it, and plug it in only while moving a file. Android also scans whatever is
+inserted for photos, music and videos, outside MetroVault, so keep nothing else
+on it.
+
+### Known Limits
+
+- Asking for the camera pauses the app too. If a multisig with a cosigner held
+  on a SeedQR card asks for the camera for the first time while signing a PSBT
+  from a file, the permission dialog locks the app and the PSBT is dropped.
+  Open the file again. This happens only while MetroVault doesn't have the
+  camera yet.
+
+---
+
 ## Cryptographic Standards
 
 ### Algorithms Used
@@ -1231,5 +1378,6 @@ MetroVault implements multiple layers of security to protect your Bitcoin:
 | **Duress Unlock** | Optional password or fingerprint that wipes all data at unlock and opens a throwaway wallet in its place |
 | **Plausible Deniability** | Decoy password protects against coercion; padded vault files and same-cost password checks don't show whether a decoy or duress password is set |
 | **UI Hardening** | Screenshot/autofill/clipboard protection |
+| **PSBT Files** | Off by default; Android's own picker with no new permission; PSBTs only, read once within bounds |
 
 The combination of these measures means that even if an attacker has physical access to your device, they cannot access your Bitcoin without your password (and defeating rate limiting, PBKDF2 costs, and hardware-backed encryption).

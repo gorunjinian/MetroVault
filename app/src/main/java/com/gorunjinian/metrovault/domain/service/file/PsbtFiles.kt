@@ -129,7 +129,7 @@ object PsbtFiles {
 
 /**
  * [raw], a name any app or device could have given the file, made safe to show: without control
- * and formatting characters (right-to-left overrides could make "psbt.exe" read as "exe.psbt"),
+ * and formatting characters ("tx", a right-to-left override, then "gpj.psbt" reads as "txtbsp.jpg"),
  * with every run of white space one space, at most [MAX_MARKS] marks on one letter, and the middle
  * left out past [MAX_NAME_LENGTH] characters, so that the end, with the extension, still shows.
  * Null when nothing is left.
