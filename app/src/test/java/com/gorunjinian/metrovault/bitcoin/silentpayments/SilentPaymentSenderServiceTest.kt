@@ -123,9 +123,21 @@ class SilentPaymentSenderServiceTest {
         return witnessInput(Script.write(Script.pay2wpkh(pub)).byteVector(), pub, path, fingerprint)
     }
 
+    /**
+     * [inputs] with their previous transactions, and the outpoints they spend. A silent payment over
+     * several inputs needs them unless every input is taproot.
+     */
+    private fun funded(vararg inputs: Input.WitnessInput.PartiallySignedWitnessInput): Pair<List<Input>, List<OutPoint>> {
+        val prevTxs = inputs.mapIndexed { i, input ->
+            Transaction(2, listOf(TxIn(OutPoint(TxId(ByteVector32.Zeroes), i.toLong()), ByteVector.empty, 0xffffffffL)), listOf(input.txOut), 0)
+        }
+        return inputs.zip(prevTxs) { input, prevTx -> input.copy(nonWitnessUtxo = prevTx) } to prevTxs.map { OutPoint(it, 0L) }
+    }
+
     @Test
     fun resolvesDerivedOutputMatchingTheMath() {
-        val psbt = psbtOf(listOf(walletP2wpkhInput(0), walletP2wpkhInput(1)), listOf(op0, op1))
+        val (inputs, outpoints) = funded(walletP2wpkhInput(0), walletP2wpkhInput(1))
+        val psbt = psbtOf(inputs, outpoints)
 
         val result = resolve(psbt)
         assertTrue("expected Right, got $result", result is Either.Right)
@@ -137,7 +149,7 @@ class SilentPaymentSenderServiceTest {
             EligibleInputKey(derivedKey(1).privateKey, false)
         )
         val derived = SilentPayments.deriveOutputs(
-            eligible, listOf(op0, op1), listOf(RecipientKeys(recipient.scanPubKey, recipient.spendPubKey))
+            eligible, outpoints, listOf(RecipientKeys(recipient.scanPubKey, recipient.spendPubKey))
         )
         val expectedScript = Script.write(Script.pay2tr(derived.first().outputKey)).byteVector()
         assertEquals(expectedScript, resolved.global.tx.txOut[0].publicKeyScript)
@@ -145,7 +157,8 @@ class SilentPaymentSenderServiceTest {
 
     @Test
     fun preservesSilentPaymentOutputField() {
-        val psbt = psbtOf(listOf(walletP2wpkhInput(0), walletP2wpkhInput(1)), listOf(op0, op1))
+        val (inputs, outpoints) = funded(walletP2wpkhInput(0), walletP2wpkhInput(1))
+        val psbt = psbtOf(inputs, outpoints)
         val resolved = (resolve(psbt) as Either.Right).value
         // The PSBT_OUT_SP_V0_INFO entry must survive resolution untouched.
         val hasInfo = resolved.outputs[0].unknown.any { it.key.size() == 1 && it.key[0] == 0x09.toByte() }
@@ -213,7 +226,8 @@ class SilentPaymentSenderServiceTest {
 
     @Test
     fun taprootInputsEnterTheSumAsTheirOutputKeyNotTheInternalKey() {
-        val psbt = psbtOf(listOf(walletP2trInput(0), walletP2wpkhInput(1)), listOf(op0, op1))
+        val (inputs, outpoints) = funded(walletP2trInput(0), walletP2wpkhInput(1))
+        val psbt = psbtOf(inputs, outpoints)
         val result = resolve(psbt)
         assertTrue("expected Right, got $result", result is Either.Right)
         val resolvedScript = (result as Either.Right).value.global.tx.txOut[0].publicKeyScript
@@ -225,14 +239,14 @@ class SilentPaymentSenderServiceTest {
                 EligibleInputKey(SilentPayments.taprootOutputPrivateKey(taprootKey(0).privateKey), true),
                 EligibleInputKey(derivedKey(1).privateKey, false),
             ),
-            listOf(op0, op1), recipients
+            outpoints, recipients
         )
         assertEquals(Script.write(Script.pay2tr(expected.first().outputKey)).byteVector(), resolvedScript)
 
         // Summing the untweaked internal key instead derives an output the receiver could never find.
         val wrong = SilentPayments.deriveOutputs(
             listOf(EligibleInputKey(taprootKey(0).privateKey, true), EligibleInputKey(derivedKey(1).privateKey, false)),
-            listOf(op0, op1), recipients
+            outpoints, recipients
         )
         assertNotEquals(Script.write(Script.pay2tr(wrong.first().outputKey)).byteVector(), resolvedScript)
     }
@@ -253,7 +267,8 @@ class SilentPaymentSenderServiceTest {
 
     @Test
     fun theWalletsOwnInputsResolveWithinItsScope() {
-        val psbt = psbtOf(listOf(walletP2wpkhInput(0), walletP2wpkhInput(1)), listOf(op0, op1))
+        val (inputs, outpoints) = funded(walletP2wpkhInput(0), walletP2wpkhInput(1))
+        val psbt = psbtOf(inputs, outpoints)
         val scoped = resolveInScope(psbt)
         assertTrue("expected Right, got $scoped", scoped is Either.Right)
         assertEquals(resolve(psbt), scoped)
@@ -261,7 +276,8 @@ class SilentPaymentSenderServiceTest {
 
     @Test
     fun anInputOfAnotherAccountRefusesTheWholePayment() {
-        val psbt = psbtOf(listOf(walletP2wpkhInput(0), seedP2wpkhInput("m/84'/1'/1'/0/0")), listOf(op0, op1))
+        val (inputs, outpoints) = funded(walletP2wpkhInput(0), seedP2wpkhInput("m/84'/1'/1'/0/0"))
+        val psbt = psbtOf(inputs, outpoints)
         // Without the scope that key is summed, and the signer would then refuse its input
         assertTrue("premise", resolve(psbt) is Either.Right)
 
@@ -274,7 +290,8 @@ class SilentPaymentSenderServiceTest {
     @Test
     fun anInputOfAnotherAddressTypeRefusesTheWholePayment() {
         // A BIP-86 coin of the same seed, which this BIP-84 wallet does not sign
-        val psbt = psbtOf(listOf(walletP2trInput(0), walletP2wpkhInput(1)), listOf(op0, op1))
+        val (inputs, outpoints) = funded(walletP2trInput(0), walletP2wpkhInput(1))
+        val psbt = psbtOf(inputs, outpoints)
         val error = outsideWallet(resolveInScope(psbt))
         assertEquals(listOf(0), error.refusals.map { it.inputIndex })
         assertTrue(error.message, error.message.contains("m/86'/1'/0'/0/0"))
@@ -299,10 +316,8 @@ class SilentPaymentSenderServiceTest {
 
     @Test
     fun severalInputsOutsideTheWalletAreNamedInOneParagraph() {
-        val psbt = psbtOf(
-            listOf(seedP2wpkhInput("m/84'/1'/1'/0/0"), seedP2wpkhInput("m/84'/1'/1'/1/4")),
-            listOf(op0, op1)
-        )
+        val (inputs, outpoints) = funded(seedP2wpkhInput("m/84'/1'/1'/0/0"), seedP2wpkhInput("m/84'/1'/1'/1/4"))
+        val psbt = psbtOf(inputs, outpoints)
         val error = outsideWallet(resolveInScope(psbt))
         assertEquals(listOf(0, 1), error.refusals.map { it.inputIndex })
         assertTrue(error.message, error.message.startsWith("Inputs #0 and #1: These inputs need keys"))
@@ -317,8 +332,8 @@ class SilentPaymentSenderServiceTest {
             Script.write(Script.pay2wpkh(derivedKey(0).publicKey)).byteVector(),
             accountOneKey, "m/84'/1'/1'/0/0", fingerprint
         )
-        val psbt = psbtOf(listOf(misdeclared, walletP2wpkhInput(1)), listOf(op0, op1))
-        val honest = psbtOf(listOf(walletP2wpkhInput(0), walletP2wpkhInput(1)), listOf(op0, op1))
+        val psbt = funded(misdeclared, walletP2wpkhInput(1)).let { (inputs, outpoints) -> psbtOf(inputs, outpoints) }
+        val honest = funded(walletP2wpkhInput(0), walletP2wpkhInput(1)).let { (inputs, outpoints) -> psbtOf(inputs, outpoints) }
 
         val scoped = resolveInScope(psbt)
         assertTrue("expected Right, got $scoped", scoped is Either.Right)
