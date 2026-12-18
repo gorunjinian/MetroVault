@@ -1,5 +1,6 @@
 package com.gorunjinian.metrovault.file
 
+import com.gorunjinian.metrovault.core.qr.FileSaving
 import com.gorunjinian.metrovault.domain.service.file.PsbtFileTransfers.ImportState
 import com.gorunjinian.metrovault.domain.service.file.PsbtFileTransfers.SaveState
 import com.gorunjinian.metrovault.domain.service.file.PsbtSaveResult
@@ -13,6 +14,7 @@ import com.gorunjinian.metrovault.domain.service.scan.ScanRouter
 import com.gorunjinian.metrovault.domain.service.scan.ScannedPayload
 import com.gorunjinian.metrovault.domain.service.scan.WalletTarget
 import com.gorunjinian.metrovault.feature.file.FileNotice
+import com.gorunjinian.metrovault.feature.file.SaveToFile
 import com.gorunjinian.metrovault.feature.file.fileNotice
 import com.gorunjinian.metrovault.feature.file.message
 import com.gorunjinian.metrovault.feature.file.unlockMessage
@@ -39,6 +41,11 @@ class PsbtFileMessagesTest {
         val messages = PsbtReadProblem.entries.map { it.message }
         assertEquals(messages.size, messages.toSet().size)
         for (problem in PsbtReadProblem.entries) assertEquals(problem.message, ImportState.Refused(problem).unlockMessage)
+    }
+
+    @Test
+    fun aFinishedTransactionIsCalledWhatItIs() {
+        assertEquals("That file holds a finished transaction, not a PSBT.", PsbtReadProblem.FINISHED_TRANSACTION.message)
     }
 
     @Test
@@ -131,4 +138,10 @@ class PsbtFileMessagesTest {
     }
 
     private val target = WalletTarget.Choose(listOf("a"), ChooseReason.NO_MATCH)
+
+    @Test
+    fun eachWayOfSavingPointsTheMissingQrToItself() {
+        assertEquals(FileSaving.TURNED_OFF, SaveToFile.TurnedOff.fileSaving)
+        assertEquals(FileSaving.BUTTON, SaveToFile.Button {}.fileSaving)
+    }
 }

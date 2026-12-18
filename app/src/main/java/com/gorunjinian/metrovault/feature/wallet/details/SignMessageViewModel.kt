@@ -68,6 +68,8 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
         // A scanned-but-not-yet-signed BIP-322 message PSBT: signing waits for the Sign button.
         // Cleared when the user edits the request fields (the PSBT commits to the scanned values).
         val pendingMessagePsbt: String? = null,
+        // The file pendingMessagePsbt was read from, for the review; shown only while it is pending
+        val pendingFileName: String? = null,
 
         // A scanned text request (signmessage / Coinkite JSON): signing uses the key at its path
         // rather than searching the active account for the address. Cleared when the address
@@ -196,13 +198,14 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             // Arrives as the screen opens, and what a request may do depends on the wallet's kind
             walletKindLookup.join()
-            fillIn(MessageScanInput.fromHandoff(scan.payload))
+            fillIn(MessageScanInput.fromHandoff(scan.payload), scan.fileName)
         }
     }
 
-    private fun fillIn(input: MessageScanInput) {
+    /** @param fileName The file [input] was read from, if it was */
+    private fun fillIn(input: MessageScanInput, fileName: String? = null) {
         when (input) {
-            is MessageScanInput.MessagePsbt -> if (verifyOnly) refuseSigning() else stageMessagePsbt(input.base64)
+            is MessageScanInput.MessagePsbt -> if (verifyOnly) refuseSigning() else stageMessagePsbt(input.base64, fileName)
             is MessageScanInput.Request -> if (verifyOnly) refuseSigning() else stageSignRequest(input.request)
             is MessageScanInput.Address -> _uiState.update {
                 it.copy(
@@ -251,7 +254,7 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     /** A scanned BIP-322 message-signing PSBT: validate and fill the request, don't sign yet. */
-    private fun stageMessagePsbt(psbtBase64: String) {
+    private fun stageMessagePsbt(psbtBase64: String, fileName: String?) {
         viewModelScope.launch {
             _uiState.update { it.copy(isProcessing = true, errorMessage = "", successMessage = "") }
             try {
@@ -268,6 +271,7 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
                                 signatureInput = "",
                                 signatureFormat = MessageSigning.SignatureFormat.BIP322,
                                 pendingMessagePsbt = psbtBase64,
+                                pendingFileName = fileName,
                                 pendingSignRequest = null
                             )
                         }

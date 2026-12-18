@@ -8,6 +8,7 @@ import com.gorunjinian.metrovault.core.qr.QrDrawing
 import com.gorunjinian.metrovault.core.qr.QrDrawing.Companion.MAX_FRAMES
 import com.gorunjinian.metrovault.core.qr.givesWayTo
 import com.gorunjinian.metrovault.core.qr.keptQrMessage
+import com.gorunjinian.metrovault.core.qr.FileSaving
 import com.gorunjinian.metrovault.core.qr.missingQrMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -165,13 +166,41 @@ class QrDrawingTest {
     @Test
     fun withASaveButtonTheMessageRecommendsAFile() {
         for (format in OutputFormat.entries) for (density in QRDensity.entries) {
-            val message = QrDrawing.TooLarge.missingQrMessage(format, density, canSaveFile = true)!!
+            val message = QrDrawing.TooLarge.missingQrMessage(format, density, FileSaving.BUTTON)!!
             assertTrue(message, "Save it to a file below" in message)
             // The other ways out stay, and still never suggest what is already picked
             assertEquals("$format $density", format != OutputFormat.BBQR, "BBQr" in message)
             if (density == QRDensity.HIGH) assertFalse(message, "higher density" in message)
-            assertTrue("save it to a file below" in QrDrawing.Failed.missingQrMessage(format, density, canSaveFile = true)!!.lowercase())
-            assertNull(drawn.missingQrMessage(format, density, canSaveFile = true))
+            assertTrue("save it to a file below" in QrDrawing.Failed.missingQrMessage(format, density, FileSaving.BUTTON)!!.lowercase())
+            assertNull(drawn.missingQrMessage(format, density, FileSaving.BUTTON))
+        }
+    }
+
+    @Test
+    fun withFilesTurnedOffTheMessageSaysWhereToTurnThemOn() {
+        val turnOn = "Turn on PSBT files in Settings → Advanced, then sign again to save it as a file."
+        for (format in OutputFormat.entries) for (density in QRDensity.entries) {
+            val message = QrDrawing.TooLarge.missingQrMessage(format, density, FileSaving.TURNED_OFF)!!
+            assertTrue(message, message.endsWith(" $turnOn"))
+            // What the screen offers itself comes first, unchanged
+            assertEquals(QrDrawing.TooLarge.missingQrMessage(format, density) + " " + turnOn, message)
+            assertFalse(message, "below" in message)
+            assertEquals(
+                "Couldn't draw this as a QR code. Try another format. $turnOn",
+                QrDrawing.Failed.missingQrMessage(format, density, FileSaving.TURNED_OFF)
+            )
+            assertNull(drawn.missingQrMessage(format, density, FileSaving.TURNED_OFF))
+        }
+    }
+
+    @Test
+    fun aScreenThatSignedNothingNeverMentionsFiles() {
+        // The raw transaction view shows a transaction scanned: there is nothing to sign again
+        for (format in OutputFormat.entries) for (density in QRDensity.entries) {
+            for (drawing in listOf(QrDrawing.TooLarge, QrDrawing.Failed)) {
+                val message = drawing.missingQrMessage(format, density, FileSaving.NONE)!!
+                assertFalse(message, "file" in message.lowercase() || "sign" in message.lowercase())
+            }
         }
     }
 }

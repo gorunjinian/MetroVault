@@ -13,6 +13,7 @@ val PsbtReadProblem.message: String
         PsbtReadProblem.TOO_LARGE -> "That file is too large to be a PSBT."
         PsbtReadProblem.UNREADABLE -> "Couldn't read that file. Check that the card or drive is still connected."
         PsbtReadProblem.NOT_A_PSBT -> "That file isn't a PSBT."
+        PsbtReadProblem.FINISHED_TRANSACTION -> "That file holds a finished transaction, not a PSBT."
         PsbtReadProblem.DAMAGED_PSBT -> "That PSBT is damaged or incomplete. Export it again."
     }
 

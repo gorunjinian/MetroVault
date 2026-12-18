@@ -25,6 +25,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.gorunjinian.metrovault.R
+import com.gorunjinian.metrovault.core.qr.FileSaving
 import com.gorunjinian.metrovault.core.qr.OutputFormat
 import com.gorunjinian.metrovault.core.qr.QRDensity
 import com.gorunjinian.metrovault.core.qr.QrDrawing
@@ -33,6 +34,7 @@ import com.gorunjinian.metrovault.core.ui.components.QrFrameCounter
 import com.gorunjinian.metrovault.core.ui.components.QrPlaybackControls
 import com.gorunjinian.metrovault.core.ui.components.rememberQrPlayback
 import com.gorunjinian.metrovault.data.model.InputSigningRefusal
+import com.gorunjinian.metrovault.feature.file.SaveToFile
 
 /**
  * Display component for signed PSBT QR codes, also used to show a scanned raw transaction again.
@@ -50,8 +52,8 @@ import com.gorunjinian.metrovault.data.model.InputSigningRefusal
  *   still to be picked
  * @param errorMessage Shown under the title when not empty, such as a finalization that failed
  * @param qrDescription What the QR holds, for screen readers
- * @param onSaveToFile Saves what is shown, the signed PSBT or the finalized transaction, to a file;
- *   null for no button. It works with or without a QR.
+ * @param saveToFile Saving what is shown, the signed PSBT or the finalized transaction, to a file,
+ *   with or without a QR; null on a screen that signed nothing
  */
 @Composable
 fun SignedPSBTDisplay(
@@ -71,13 +73,13 @@ fun SignedPSBTDisplay(
     isFinalized: Boolean = false,
     onFinalize: () -> Unit = {},
     onToggleView: () -> Unit = {},
-    onSaveToFile: (() -> Unit)? = null,
+    saveToFile: SaveToFile? = null,
     onFormatChange: (OutputFormat) -> Unit,
     onScanAnother: () -> Unit,
     onDone: () -> Unit
 ) {
     val qr = (drawing as? QrDrawing.Drawn)?.qr
-    val missingQr = drawing.missingQrMessage(selectedFormat, selectedDensity, canSaveFile = onSaveToFile != null)
+    val missingQr = drawing.missingQrMessage(selectedFormat, selectedDensity, saveToFile?.fileSaving ?: FileSaving.NONE)
     val playback = rememberQrPlayback(qr)
 
     Column(
@@ -402,10 +404,10 @@ fun SignedPSBTDisplay(
             QrFrameCounter(playback, qr.totalParts)
         }
 
-        if (onSaveToFile != null) {
+        if (saveToFile is SaveToFile.Button) {
             Spacer(modifier = Modifier.height(12.dp))
             FilledTonalButton(
-                onClick = onSaveToFile,
+                onClick = saveToFile.save,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Icon(

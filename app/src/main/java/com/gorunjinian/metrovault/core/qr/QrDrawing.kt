@@ -97,27 +97,49 @@ fun keptQrMessage(next: QrDrawing): String? = when (next) {
     QrDrawing.Failed -> "Couldn't draw that QR code. The previous one is still shown."
 }
 
-/**
- * What stands in the QR's place when there is none, for the user. Null when there is one.
- *
- * @param canSaveFile A Save to File button is under the QR, which is then what to use instead
- */
-fun QrDrawing.missingQrMessage(format: OutputFormat, density: QRDensity, canSaveFile: Boolean = false): String? =
-    when (this) {
-        is QrDrawing.Drawn -> null
-        QrDrawing.Failed -> "Couldn't draw this as a QR code. Try another format." +
-            if (canSaveFile) " Or save it to a file below." else ""
-        QrDrawing.TooLarge -> "This would take more than ${QrDrawing.MAX_FRAMES} QR codes." + if (canSaveFile) {
-            when {
-                format != OutputFormat.BBQR -> " Save it to a file below, or try BBQr, which needs far fewer, if your other wallet can read it."
-                density != QRDensity.HIGH -> " Save it to a file below, or try a higher density, which needs fewer."
-                else -> " Save it to a file below instead."
-            }
-        } else {
-            when {
-                format != OutputFormat.BBQR -> " BBQr needs far fewer, if your other wallet can read it."
-                density != QRDensity.HIGH -> " A higher density needs fewer."
-                else -> ""
-            }
-        }
+/** Whether what a QR shows could be saved as a file instead, which a missing QR's message points to. */
+enum class FileSaving {
+    /** Not on this screen: it shows a transaction that was scanned, not signed. */
+    NONE,
+
+    /** A Save to File button is under the QR. */
+    BUTTON,
+
+    /** Signed here, but PSBT files are off, so there is no button. */
+    TURNED_OFF
+}
+
+/** What stands in the QR's place when there is none, for the user. Null when there is one. */
+fun QrDrawing.missingQrMessage(
+    format: OutputFormat,
+    density: QRDensity,
+    fileSaving: FileSaving = FileSaving.NONE
+): String? = when (this) {
+    is QrDrawing.Drawn -> null
+    QrDrawing.Failed -> "Couldn't draw this as a QR code. Try another format." + when (fileSaving) {
+        FileSaving.BUTTON -> " Or save it to a file below."
+        FileSaving.TURNED_OFF -> " $TURN_ON_FILES"
+        FileSaving.NONE -> ""
     }
+    QrDrawing.TooLarge -> "This would take more than ${QrDrawing.MAX_FRAMES} QR codes." + when (fileSaving) {
+        FileSaving.BUTTON -> when {
+            format != OutputFormat.BBQR -> " Save it to a file below, or try BBQr, which needs far fewer, if your other wallet can read it."
+            density != QRDensity.HIGH -> " Save it to a file below, or try a higher density, which needs fewer."
+            else -> " Save it to a file below instead."
+        }
+        // The other ways first: they need no second signing
+        FileSaving.TURNED_OFF -> fewerCodes(format, density) +
+            " $TURN_ON_FILES"
+        FileSaving.NONE -> fewerCodes(format, density)
+    }
+}
+
+/** Where a screen that signed something sends the user while PSBT files are off. */
+private const val TURN_ON_FILES = "Turn on PSBT files in Settings → Advanced, then sign again to save it as a file."
+
+/** Which other choice of the screen's draws fewer codes, never one already picked. */
+private fun fewerCodes(format: OutputFormat, density: QRDensity): String = when {
+    format != OutputFormat.BBQR -> " BBQr needs far fewer, if your other wallet can read it."
+    density != QRDensity.HIGH -> " A higher density needs fewer."
+    else -> ""
+}

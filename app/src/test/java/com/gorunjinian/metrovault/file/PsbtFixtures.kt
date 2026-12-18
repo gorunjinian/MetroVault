@@ -35,12 +35,15 @@ internal class FakeDocument(
     var content: ByteArray? = ByteArray(0),
     override val scheme: String? = "content",
     override val authority: String? = STORAGE,
+    /** What [name] gives: a name, null for none, or a thrown exception. */
+    private val nameGiven: () -> String? = { null },
     /** Stands in for [overwrite] to fail in some way; the default writes everything. */
     private val onWrite: FakeDocument.(ByteArray) -> Unit = { this.content = it.copyOf() }
 ) : PickedDocument {
     var opened = 0
     var written = 0
     var deleted = false
+    var named = 0
 
     override fun open(): InputStream {
         opened++
@@ -55,6 +58,11 @@ internal class FakeDocument(
     override fun delete() {
         deleted = true
         content = null
+    }
+
+    override fun name(): String? {
+        named++
+        return nameGiven()
     }
 }
 

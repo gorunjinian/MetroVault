@@ -419,7 +419,6 @@ fun AdvancedSettingsScreen(
         ) {
             Text("MetroVault locks each time you open or save a file.")
             Text("Anyone who gets the file can see its addresses and amounts.")
-            Text("A card or USB drive also connects this phone to other devices, so use one you trust.")
         }
     }
 

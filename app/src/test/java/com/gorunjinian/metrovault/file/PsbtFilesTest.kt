@@ -5,6 +5,7 @@ import com.gorunjinian.metrovault.domain.service.file.PsbtFileExport
 import com.gorunjinian.metrovault.domain.service.file.PsbtFiles
 import com.gorunjinian.metrovault.domain.service.file.PsbtReadProblem
 import com.gorunjinian.metrovault.domain.service.file.PsbtSaveResult
+import com.gorunjinian.metrovault.domain.service.file.displayableFileName
 import com.gorunjinian.metrovault.domain.service.scan.ScannedPayload
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -90,8 +91,7 @@ class PsbtFilesTest {
             "PSBT", "a PSBT: $base64"
         )
         for (text in others) assertEquals(text.take(30), PsbtReadProblem.NOT_A_PSBT, refusal(text))
-        // A finalized transaction, 16 raw bytes that would make a CompactSeedQR, and bytes that aren't text
-        assertEquals(PsbtReadProblem.NOT_A_PSBT, refusal(FakeDocument(com.gorunjinian.vaultovich.Transaction.write(PsbtFixtures.transaction))))
+        // 16 raw bytes that would make a CompactSeedQR, and bytes that aren't text
         assertEquals(PsbtReadProblem.NOT_A_PSBT, refusal(FakeDocument(ByteArray(16) { it.toByte() })))
         assertEquals(PsbtReadProblem.NOT_A_PSBT, refusal(FakeDocument(ByteArray(64) { 0xff.toByte() })))
     }
@@ -210,5 +210,102 @@ class PsbtFilesTest {
         assertTrue(FakeDocument().also(PsbtFiles::discard).deleted)
         assertFalse(FakeDocument(byteArrayOf(1)).also(PsbtFiles::discard).deleted)
         assertFalse(FakeDocument(content = null).also(PsbtFiles::discard).deleted)
+    }
+
+    // ==================== A finished transaction ====================
+
+    @Test
+    fun aFinishedTransactionIsSaidToBeOne() {
+        val tx = com.gorunjinian.vaultovich.Transaction.write(PsbtFixtures.transaction)
+        // Binary, and hex text as Sparrow and this app save one, with the line end an editor adds
+        for (content in listOf(tx, tx.toHexString().encodeToByteArray(), "${tx.toHexString().uppercase()}\r\n".encodeToByteArray())) {
+            assertEquals(PsbtReadProblem.FINISHED_TRANSACTION, refusal(FakeDocument(content)))
+        }
+    }
+
+    @Test
+    fun onlyAWholeTransactionIsCalledOne() {
+        val tx = com.gorunjinian.vaultovich.Transaction.write(PsbtFixtures.transaction)
+        val hex = tx.toHexString()
+        for (content in listOf(tx.copyOf(tx.size - 1), tx + 0, hex.dropLast(2).encodeToByteArray(), "$hex 00".encodeToByteArray())) {
+            assertEquals(PsbtReadProblem.NOT_A_PSBT, refusal(FakeDocument(content)))
+        }
+    }
+
+    // ==================== The file's name ====================
+
+    @Test
+    fun theReviewIsToldTheFilesName() {
+        val read = PsbtFiles.read(FakeDocument(PsbtFixtures.spend, nameGiven = { "Sparrow tx.psbt" })) as PsbtFiles.ReadResult.Loaded
+        assertEquals("Sparrow tx.psbt", read.scan.fileName)
+        assertTrue(read.scan.fromFile)
+    }
+
+    @Test
+    fun aFileWithoutANameIsReadAllTheSame() {
+        val names = listOf<() -> String?>({ null }, { "" }, { "\u202e\u200b" }, { failing("provider gone") }, { throw SecurityException() })
+        for (name in names) {
+            val read = PsbtFiles.read(FakeDocument(PsbtFixtures.spend, nameGiven = name))
+            assertNull((read as PsbtFiles.ReadResult.Loaded).scan.fileName)
+        }
+    }
+
+    @Test
+    fun theNameIsAskedOnlyOfAPsbtFromAndroidsStorage() {
+        val elsewhere = FakeDocument(PsbtFixtures.spend, authority = "com.example.files", nameGiven = { "x.psbt" })
+        PsbtFiles.read(elsewhere)
+        assertEquals(0, elsewhere.named)
+        val notAPsbt = FakeDocument("hello".encodeToByteArray(), nameGiven = { "x.psbt" })
+        PsbtFiles.read(notAPsbt)
+        assertEquals(0, notAPsbt.named)
+    }
+
+    @Test
+    fun anOrdinaryNameIsShownAsItIs() {
+        for (name in listOf("a1b2c3d4-signed.psbt", "Überweisung März.psbt", "交易 2026.psbt", "פסבט.psbt", "tx 🚀.psbt")) {
+            assertEquals(name, displayableFileName(name))
+        }
+        assertNull(displayableFileName(null))
+    }
+
+    @Test
+    fun aNameCantDisguiseItself() {
+        // A right-to-left override would show "tx\u202egpj.psbt" as "txtbsp.jpg"
+        assertEquals("txgpj.psbt", displayableFileName("tx\u202egpj.psbt"))
+        for (hidden in listOf("\u200b", "\u200e", "\u200f", "\u2066", "\u2069", "\u061c", "\ufeff", "\u0000", "\u001b", "\ue000")) {
+            assertEquals(hidden.codePointAt(0).toString(16), "tx.psbt", displayableFileName("tx${hidden}.psbt"))
+        }
+        // Lines and runs of space become one space, none at either end
+        assertEquals("a b c.psbt", displayableFileName("\n a\t\r\nb\u2028\u00a0 c.psbt  "))
+        assertNull(displayableFileName(" \u200b\n\u202e "))
+    }
+
+    @Test
+    fun markPilesAreCut() {
+        // Hundreds of combining marks on one letter would draw over the rest of the review
+        val zalgo = "t" + "\u0301".repeat(300) + "x.psbt"
+        assertEquals("t\u0301\u0301x.psbt", displayableFileName(zalgo))
+        // Marks that belong, such as a decomposed é, stay
+        assertEquals("Re\u0301sume\u0301.psbt", displayableFileName("Re\u0301sume\u0301.psbt"))
+        // Nor can a mark start the name, or hang on a space
+        assertEquals("x.psbt", displayableFileName("\u0301x.psbt"))
+        assertEquals("a b.psbt", displayableFileName("a \u0301b.psbt"))
+    }
+
+    @Test
+    fun aLongNameKeepsItsEnd() {
+        val long = "a".repeat(100) + "-final-signed.psbt"
+        val shown = displayableFileName(long)!!
+        assertTrue(shown, shown.endsWith("final-signed.psbt"))
+        assertTrue(shown, shown.startsWith("aaaa") && "…" in shown)
+        assertEquals(61, shown.codePointCount(0, shown.length))
+        // Never split between the two halves of a character
+        val emoji = "🚀".repeat(80) + ".psbt"
+        val cut = displayableFileName(emoji)!!
+        // An unpaired half shows up as a code point of its own
+        assertTrue(cut, cut.codePoints().noneMatch { Character.getType(it) == Character.SURROGATE.toInt() })
+        assertTrue(cut.endsWith(".psbt"))
+        assertEquals(61, cut.codePointCount(0, cut.length))
+        assertEquals(64, displayableFileName("b".repeat(64))!!.length)
     }
 }

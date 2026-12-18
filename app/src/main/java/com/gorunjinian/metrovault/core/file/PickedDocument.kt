@@ -23,6 +23,13 @@ interface PickedDocument {
 
     /** Deletes the document if its provider lets us; failing to is not an error. */
     fun delete()
+
+    /**
+     * The name its storage shows for it, as the storage gives it, or null if it gives none. Any
+     * provider can name a file anything: clean it with `displayableFileName` before showing it.
+     */
+    @Throws(IOException::class)
+    fun name(): String?
 }
 
 /**

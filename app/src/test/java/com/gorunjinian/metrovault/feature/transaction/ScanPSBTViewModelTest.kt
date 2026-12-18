@@ -124,12 +124,15 @@ class ScanPSBTViewModelTest {
         // One that is refused, since opening a transaction needs the wallet
         val refused = ScannedPayload.MessagePsbt("cHNidP8BAAoCAAAAAAAAAAAAAA==", OutputFormat.UR_MODERN, emptySet())
         val fromFile = viewModel()
-        fromFile.begin(CompletedScan(refused, null, fromFile = true))
+        fromFile.begin(CompletedScan(refused, null, fromFile = true, fileName = "tx.psbt"))
         // With this set, the screen shows the reason alone where the camera would be
         assertTrue(fromFile.uiState.value.openedFromFile)
+        assertEquals("tx.psbt", fromFile.uiState.value.fileName)
         assertTrue((fromFile.uiState.value.stage as Stage.Scanning).error.isNotEmpty())
         fromFile.scanAgain()
         assertFalse(fromFile.uiState.value.openedFromFile)
+        // Or the next PSBT scanned would be reviewed as coming from that file
+        assertNull(fromFile.uiState.value.fileName)
         assertEquals(Stage.Scanning(), fromFile.uiState.value.stage)
 
         val scanned = viewModel()

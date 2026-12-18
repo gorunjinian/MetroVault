@@ -117,7 +117,8 @@ fun ScanPSBTScreen(
                         null
                     },
                     onCancel = if (uiState.openedFromFile) onBack else viewModel::scanAgain,
-                    signBlockedReason = stage.signBlockedReason
+                    signBlockedReason = stage.signBlockedReason,
+                    fileName = uiState.fileName
                 )
 
                 is Stage.ScanningCosignerSeed -> {
@@ -142,7 +143,7 @@ fun ScanPSBTScreen(
                 }
 
                 is Stage.Signed -> SignedPSBTDisplay(
-                    onSaveToFile = rememberSaveToFile(pickSaveLocation, stage::fileToSave),
+                    saveToFile = rememberSaveToFile(pickSaveLocation, stage::fileToSave),
                     drawing = stage.drawing,
                     selectedFormat = uiState.outputFormat,
                     selectedDensity = uiState.density,

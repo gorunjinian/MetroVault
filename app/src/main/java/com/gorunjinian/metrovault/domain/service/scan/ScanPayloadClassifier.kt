@@ -112,14 +112,18 @@ object ScanPayloadClassifier {
     /**
      * Classify a file the user picked, which may hold only a PSBT: binary (BIP-174), or its base64
      * or hex text. The content decides, never the file's name. Returns a [ScannedPayload.Psbt], a
-     * [ScannedPayload.MessagePsbt], an [ScannedPayload.Invalid] for a PSBT that can't be read, or
-     * null for anything else: a file is no way in for a seed, a key, a setup or text, so it isn't
-     * looked into any further.
+     * [ScannedPayload.MessagePsbt], an [ScannedPayload.Invalid] for a PSBT that can't be read, a
+     * [ScannedPayload.RawTransaction] for a finished transaction (hex text or binary), only to say
+     * that the file holds one, or null for anything else: a file is no way in for a seed, a key, a
+     * setup or text, so it isn't looked into any further.
      */
     fun classifyPsbtFile(bytes: ByteArray): ScannedPayload? {
         if (bytes.hasPsbtMagic()) return classifyPsbtBytes(bytes, OutputFormat.UR_MODERN)
-        val text = decodeUtf8(bytes) ?: return null
-        return psbtFromText(text.trim(), OutputFormat.UR_MODERN)
+        // Binary can be valid UTF-8 too, so a transaction's bytes are tried whatever the decoding
+        val text = decodeUtf8(bytes)?.trim()
+        return text?.let { psbtFromText(it, OutputFormat.UR_MODERN) }
+            ?: text?.let { transactionFromHex(it) }
+            ?: transactionFromBytes(bytes)
     }
 
     // ==================== Transports ====================

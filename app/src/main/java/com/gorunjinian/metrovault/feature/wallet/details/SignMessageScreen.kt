@@ -133,7 +133,7 @@ fun SignMessageScreen(
                         errorMessage = uiState.signedQrError,
                         isLoading = uiState.isRegeneratingQR,
                         title = "Message Signed",
-                        onSaveToFile = rememberSaveToFile(pickSaveLocation, uiState::fileToSave),
+                        saveToFile = rememberSaveToFile(pickSaveLocation, uiState::fileToSave),
                         scanAnotherLabel = "Scan Another Message PSBT",
                         onFormatChange = { viewModel.setOutputFormat(it) },
                         onScanAnother = { viewModel.scanAnother() },
@@ -206,7 +206,9 @@ fun SignMessageScreen(
                             Text(
                                 text = "Message-signing request from the watching wallet. Review the " +
                                        "address and message below, then press Sign." +
-                                       (pendingSignRequest?.let { "\nSigning key: ${it.displayPath}" } ?: ""),
+                                       (pendingSignRequest?.let { "\nSigning key: ${it.displayPath}" } ?: "") +
+                                       (uiState.pendingFileName?.takeIf { uiState.pendingMessagePsbt != null }
+                                           ?.let { "\nFrom file: $it" } ?: ""),
                                 modifier = Modifier.padding(16.dp),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onTertiaryContainer

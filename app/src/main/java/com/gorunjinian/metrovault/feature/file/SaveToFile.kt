@@ -8,32 +8,49 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import com.gorunjinian.metrovault.core.qr.FileSaving
 import com.gorunjinian.metrovault.domain.service.file.PsbtFileExport
 import com.gorunjinian.metrovault.domain.service.file.PsbtReadProblem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** What a screen that signed something offers for saving it to a file. */
+sealed interface SaveToFile {
+    /** What a QR that can't be drawn points to instead. */
+    val fileSaving: FileSaving
+
+    /** PSBT files are off: no button, and a QR that can't be drawn says how to turn them on. */
+    data object TurnedOff : SaveToFile {
+        override val fileSaving = FileSaving.TURNED_OFF
+    }
+
+    /** A Save to File button, which runs [save]. */
+    class Button(val save: () -> Unit) : SaveToFile {
+        override val fileSaving = FileSaving.BUTTON
+    }
+}
+
 /**
  * What a Save to File button does: makes a file of what the screen shows, off the main thread, and
  * opens the picker. That locks the app, and how the save ends shows on the unlock screen.
  *
  * @param pickSaveLocation Opens the picker; false when the phone has none. Null while PSBT files are
- *   off, and then so is what this returns: no button.
+ *   off, and then there is no button.
  * @param fileToSave What the screen shows, as a file. Read at the tap, so it is what was on screen.
  */
 @Composable
 fun rememberSaveToFile(
     pickSaveLocation: ((PsbtFileExport) -> Boolean)?,
     fileToSave: () -> PsbtFileExport?
-): (() -> Unit)? {
+): SaveToFile {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     // Stays set once the picker opens: the lock that follows takes this screen away, and a second
     // tap before it would open a second picker
     var opening by remember { mutableStateOf(false) }
-    if (pickSaveLocation == null) return null
-    return {
+    if (pickSaveLocation == null) return SaveToFile.TurnedOff
+    return SaveToFile.Button {
         if (!opening) {
             opening = true
             val build = fileToSave

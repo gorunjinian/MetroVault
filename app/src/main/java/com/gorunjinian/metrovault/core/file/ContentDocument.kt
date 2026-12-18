@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
@@ -43,6 +44,11 @@ class ContentDocument(private val resolver: ContentResolver, private val uri: Ur
             AppLog.w(TAG) { "Couldn't delete the document: ${e::class.simpleName}" }
         }
     }
+
+    override fun name(): String? =
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getString(0) else null
+        }
 
     private companion object {
         const val TAG = "ContentDocument"
