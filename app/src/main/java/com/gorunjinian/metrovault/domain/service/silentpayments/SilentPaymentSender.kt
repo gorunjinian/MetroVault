@@ -52,6 +52,9 @@ import java.security.SecureRandom
 internal object SilentPaymentSender {
     private const val TAG = "SilentPaymentSender"
 
+    /** Bits 0 (Inputs Modifiable) and 1 (Outputs Modifiable) of PSBT_GLOBAL_TX_MODIFIABLE (BIP-370). */
+    private const val INPUTS_AND_OUTPUTS_MODIFIABLE = 0b11
+
     /** True if the PSBT declares at least one silent-payment recipient output. */
     fun hasSilentPaymentRecipients(psbt: Psbt): Boolean =
         psbt.outputs.any { it.silentPaymentInfo != null }
@@ -97,10 +100,15 @@ internal object SilentPaymentSender {
 
         // 3. Receivers derive the shared secret from the inputs of the transaction as broadcast, so
         // the sum below must be over every one of them, with the script each really spends. Each
-        // input must show the output it spends, and prove it with its previous transaction, unless
-        // there is one input or all are taproot (FeeVerification: then every signature of ours
-        // commits to every input's script). That is what PsbtSigner asks for before a signature
-        // leaves; "Sign Anyway" waives it there, but a silent payment can't be sent without it.
+        // input must show the output it spends and, when there are several and not all taproot,
+        // prove it with its previous transaction (FeeVerification). A taproot signature commits to
+        // every input's script, so a misstated one voids it. A segwit v0 signature commits only to
+        // a scriptCode (BIP-143), which P2WPKH shares with a P2WSH of the P2PKH template; receivers
+        // skip that P2WSH, so a coin of the wallet's key in one, passed off as P2WPKH, puts a key in
+        // the sum that they leave out. The wallet never makes that script, so such a coin is one
+        // somebody else paid in: on its own it risks only itself, but beside the wallet's own coins
+        // it would send those to an output the recipient never finds. PsbtSigner asks for the same
+        // previous transactions, and "Sign Anyway" waives them there, but not here.
         // None may spend a SegWit v>1 output (BIP-352 ineligible; BIP-375: the signer must fail).
         fun outpointOf(index: Int) = psbt.global.tx.txIn[index].outPoint.toString()
         val scriptPubKeys = psbt.inputs.mapIndexed { index, input ->
@@ -250,8 +258,17 @@ internal object SilentPaymentSender {
             newUnknown = psbt.global.unknown.filterNot(Bip374Fields::isGlobalSilentPaymentProofEntry) + proofEntries
         }
 
+        // 13. BIP-375: a Signer that sets the outputs' scripts must set the Inputs Modifiable and
+        // Outputs Modifiable flags (bits 0 and 1 of PSBT_GLOBAL_TX_MODIFIABLE) to False, since another
+        // input or output would change what they derive. The field is written even when the PSBT
+        // leaves it out: BIP-375's reference validator reads a missing field as not cleared. Has
+        // SIGHASH_SINGLE (bit 2) stays as the PSBT states it. v2-only, like the field itself.
+        val txModifiable = if (psbt.global.version >= 2) {
+            ((psbt.global.txModifiable?.toInt() ?: 0) and INPUTS_AND_OUTPUTS_MODIFIABLE.inv()).toByte()
+        } else psbt.global.txModifiable
+
         val resolvedTx = psbt.global.tx.copy(txOut = newTxOut)
-        return Either.Right(psbt.copy(global = psbt.global.copy(tx = resolvedTx, unknown = newUnknown)))
+        return Either.Right(psbt.copy(global = psbt.global.copy(tx = resolvedTx, unknown = newUnknown, txModifiable = txModifiable)))
     }
 
     /**

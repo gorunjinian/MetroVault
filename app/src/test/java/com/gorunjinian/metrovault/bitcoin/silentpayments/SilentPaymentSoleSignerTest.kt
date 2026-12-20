@@ -1,6 +1,7 @@
 package com.gorunjinian.metrovault.bitcoin.silentpayments
 
 import com.gorunjinian.metrovault.data.model.SilentPaymentError
+import com.gorunjinian.metrovault.domain.service.bitcoin.WalletSigningService
 import com.gorunjinian.metrovault.domain.service.silentpayments.SilentPaymentSender
 import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
 import com.gorunjinian.vaultovich.ByteVector
@@ -85,6 +86,12 @@ class SilentPaymentSoleSignerTest {
 
     private fun resolve(psbt: Psbt) = SilentPaymentSender.resolve(psbt, master, accountKey, ScriptType.P2WPKH, isTestnet = true)
 
+    /** As `signSingleSig` resolves it: within the scope its signer signs. */
+    private fun resolveInScope(psbt: Psbt) = SilentPaymentSender.resolve(
+        psbt, master, accountKey, ScriptType.P2WPKH, isTestnet = true,
+        scope = WalletSigningService.singleSigScope("m/84'/1'/0'", messageSigning = false),
+    )
+
     /** The error [resolve] refused with, or null when it resolved. */
     private fun refusal(result: Either<SilentPaymentError, Psbt>): SilentPaymentError? = (result as? Either.Left)?.value
 
@@ -143,6 +150,65 @@ class SilentPaymentSoleSignerTest {
         )
     }
 
+    /** The coordinator's P2SH-P2WPKH coin, not yet signed, shown without its redeem script. */
+    private fun redeemlessP2sh(salt: Int): Pair<Input, OutPoint> {
+        val coin = Coin(Script.write(Script.pay2sh(Script.pay2wpkh(other.publicKey))).byteVector(), 30_000, salt)
+        return Input.WitnessInput.PartiallySignedWitnessInput(
+            coin.txOut, coin.prevTx, null, emptyMap(), emptyMap(), null, null,
+            emptySet(), emptySet(), emptySet(), emptySet(), null, emptyMap(), null, emptyList()
+        ) to coin.outPoint
+    }
+
+    @Test
+    fun aP2shInputWithoutItsRedeemScriptIsRefusedNotSkipped() {
+        // It reads as ineligible and the signer leaves it alone as not ours. Once the coordinator
+        // signs it, its redeem script is in the scriptSig and receivers count it
+        val (foreign, outPoint) = redeemlessP2sh(40)
+        assertEquals(
+            SilentPaymentError.InputNotOurs(outPoint.toString()),
+            refusal(resolve(psbt(listOf(walletInput(ours, 0) to ours.outPoint, foreign to outPoint))))
+        )
+    }
+
+    @Test
+    fun inputsTheSumCantTakeAreRefusedWithinTheSignersScopeToo() {
+        // As signSingleSig resolves it: the scope's own check doesn't let these through
+        val (redeemless, redeemlessOutPoint) = redeemlessP2sh(41)
+        assertEquals(
+            SilentPaymentError.InputNotOurs(redeemlessOutPoint.toString()),
+            refusal(resolveInScope(psbt(listOf(walletInput(ours, 0) to ours.outPoint, redeemless to redeemlessOutPoint))))
+        )
+
+        val redeem = Script.pay2wpkh(other.publicKey)
+        val coin = Coin(Script.write(Script.pay2sh(redeem)).byteVector(), 30_000, 42)
+        val finalized = Input.WitnessInput.FinalizedWitnessInput(
+            coin.txOut, coin.prevTx, ScriptWitness(listOf(ByteVector(ByteArray(71) { 0x30 }), other.publicKey.value)),
+            listOf(OP_PUSHDATA(ByteVector(Script.write(redeem)))), emptySet(), emptySet(), emptySet(), emptySet(), emptyList()
+        )
+        assertEquals(
+            SilentPaymentError.InputNotOurs(coin.outPoint.toString()),
+            refusal(resolveInScope(psbt(listOf(walletInput(ours, 0) to ours.outPoint, finalized to coin.outPoint))))
+        )
+    }
+
+    @Test
+    fun theWalletsKeyInAP2wshOfTheP2pkhTemplateIsRefusedOnceProven() {
+        // The coin resolve's step 3 guards against: BIP-143 gives this script the scriptCode of a
+        // P2WPKH of the same key, so a signature for that P2WPKH spends it too, and receivers skip
+        // P2WSH. Its previous transaction shows what it is, though the PSBT names the wallet's key
+        val witnessScript = Script.pay2pkh(key(1).publicKey)
+        val coin = Coin(Script.write(Script.pay2wsh(witnessScript)).byteVector(), 30_000, 43)
+        val input = Input.WitnessInput.PartiallySignedWitnessInput(
+            coin.txOut, coin.prevTx, null, emptyMap(),
+            mapOf(key(1).publicKey to KeyPathWithMaster(fingerprint, KeyPath("m/84'/1'/0'/0/1"))),
+            null, witnessScript, emptySet(), emptySet(), emptySet(), emptySet(), null, emptyMap(), null, emptyList()
+        )
+        assertEquals(
+            SilentPaymentError.InputNotOurs(coin.outPoint.toString()),
+            refusal(resolveInScope(psbt(listOf(walletInput(ours, 0) to ours.outPoint, input to coin.outPoint))))
+        )
+    }
+
     @Test
     fun anInputDeclaredAsTheWalletsOwnIsRefusedWithoutItsPreviousTransaction() {
         // The coordinator's coin, passed off as one of ours: a segwit v0 signature does not commit
@@ -170,7 +236,8 @@ class SilentPaymentSoleSignerTest {
 
     @Test
     fun previousTransactionsAreNotNeededForOneInputOrAllTaproot() {
-        // One input: its signature commits to the only script there is
+        // One input: a coin of the wallet's key that could be passed off as P2WPKH would be the only
+        // coin spent, and the wallet never made it (SilentPaymentSender.resolve, step 3)
         val single = resolve(psbt(listOf(walletInput(ours, 0, withPrevTx = false) to ours.outPoint)))
         assertTrue("single input: expected Right, got $single", single is Either.Right)
 

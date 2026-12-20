@@ -112,6 +112,45 @@ class SilentPaymentV2SignTest {
     }
 
     /**
+     * BIP-375: once the signer has set the outputs' scripts, the Inputs Modifiable and Outputs
+     * Modifiable flags must be False. BIP-375's reference validator requires the field present and
+     * zero, so it is written even when the PSBT left it out.
+     */
+    @Test
+    fun resolutionClearsTheInputsAndOutputsModifiableFlags() {
+        val inputKey = master.derivePrivateKey(KeyPath("m/84'/1'/0'/0/0"))
+        val witnessUtxo = TxOut(Satoshi(100_000), Script.pay2wpkh(inputKey.publicKey))
+        val prevTx = Transaction(
+            2, listOf(TxIn(OutPoint(TxId(ByteVector32.Zeroes), 0xffffffffL), ByteVector.empty, 0xffffffffL)), listOf(witnessUtxo), 0
+        )
+        val input = Input.WitnessInput.PartiallySignedWitnessInput(
+            witnessUtxo, prevTx, null, emptyMap(),
+            mapOf(inputKey.publicKey to KeyPathWithMaster(fingerprint, KeyPath("m/84'/1'/0'/0/0"))),
+            null, null, emptySet(), emptySet(), emptySet(), emptySet(), null, emptyMap(), null, emptyList()
+        )
+        val spInfo = ByteVector(recipient.scanPubKey.value.toByteArray() + recipient.spendPubKey.value.toByteArray())
+        val output = Output.UnspecifiedOutput(emptyMap(), null, emptyMap(), listOf(DataEntry(ByteVector("09"), spInfo)))
+        val tx = Transaction(2, listOf(TxIn(OutPoint(prevTx, 0L), ByteVector.empty, 0xfffffffeL)), listOf(TxOut(Satoshi(90_000), ByteVector.empty)), 0)
+        fun psbt(version: Long, txModifiable: Byte?) =
+            Psbt(Global(version, tx, emptyList(), emptyList(), fallbackLocktime = 0L.takeIf { version >= 2 }, txModifiable = txModifiable), listOf(input), listOf(output))
+        fun resolvedFlags(version: Long, txModifiable: Byte?): Byte? =
+            (SilentPaymentSender.resolve(psbt(version, txModifiable), master, accountKey, ScriptType.P2WPKH, isTestnet = true) as Either.Right).value.global.txModifiable
+
+        assertEquals(0.toByte(), resolvedFlags(2, 0b011))
+        assertEquals(0.toByte(), resolvedFlags(2, null))
+        // Has SIGHASH_SINGLE says what signatures there are, which resolution doesn't change
+        assertEquals(0b100.toByte(), resolvedFlags(2, 0b111))
+        // BIP-370 has no such field in v0
+        assertEquals(null, resolvedFlags(0, null))
+
+        // The cleared field is what the signed PSBT carries
+        val resolved = (SilentPaymentSender.resolve(psbt(2, 0b011), master, accountKey, ScriptType.P2WPKH, isTestnet = true) as Either.Right).value
+        val signed = (resolved.sign(inputKey.privateKey, 0) as Either.Right).value.psbt
+        val reread = (Psbt.read(Psbt.write(signed).toByteArray()) as Either.Right).value
+        assertEquals(0.toByte(), reread.global.txModifiable)
+    }
+
+    /**
      * Replays drongo's `PSBT.validateSilentPayments` global-share path on the resolved PSBT:
      * the DLEQ proof must verify against the summed input public key, and the derived output
      * script must recompute from the attached ECDH share alone (`input_hash` applied verifier-side).

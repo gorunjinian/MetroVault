@@ -98,8 +98,8 @@ sealed class SilentPaymentError {
      */
     data class InputScriptUnproven(val outpoint: String) : SilentPaymentError() {
         override val message = "Input $outpoint doesn't include the previous transaction it spends. A " +
-            "silent payment is derived from the script of every input, so each must be proven, and " +
-            "Sign Anyway can't be used for one."
+            "silent payment's outputs are worked out from the scripts of all its inputs, so each " +
+            "must be proven. Re-export the PSBT with non-witness UTXOs included."
     }
 
     /**
