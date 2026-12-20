@@ -181,7 +181,7 @@ private fun checkKeys(wallet: Wallet, scan: CompletedScan?): KeyCheckResult {
             ?: return KeyCheckResult.Failed("Only a single-signature wallet with its seed can check a key.")
         val checked = CheckedWallet(
             name = wallet.getActiveWalletName(),
-            accountPath = KeyPath(wallet.getActiveWalletDerivationPath()),
+            accountPath = KeyPath(wallet.getActiveDerivationPath().orEmpty()),
             fingerprint = wallet.getMasterFingerprint().orEmpty().lowercase()
         )
         KeyCheckResult.Checked(checked, arrangeKeyChecks(checks), firstAddresses(wallet))

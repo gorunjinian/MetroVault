@@ -187,7 +187,7 @@ class CosignerSeedMatcherTest {
     fun theMatchedKeySignsAsItsCosignerOnly() {
         val found = match(a, listOf(a.cosigner(), b.cosigner())) as CosignerSeedMatch.Found
 
-        val result = found.key.signParsed(councilSpend(), trustWitnessUtxo = false)
+        val result = found.key.sign(councilSpend(), trustWitnessUtxo = false)
 
         assertTrue("$result", result is Either.Right)
         val signed = (result as Either.Right).value

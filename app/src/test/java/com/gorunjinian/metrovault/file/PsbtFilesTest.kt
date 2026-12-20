@@ -6,6 +6,7 @@ import com.gorunjinian.metrovault.domain.service.file.PsbtFiles
 import com.gorunjinian.metrovault.domain.service.file.PsbtReadProblem
 import com.gorunjinian.metrovault.domain.service.file.PsbtSaveResult
 import com.gorunjinian.metrovault.domain.service.file.displayableFileName
+import com.gorunjinian.metrovault.domain.service.scan.ScanNetwork
 import com.gorunjinian.metrovault.domain.service.scan.ScannedPayload
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -59,7 +60,7 @@ class PsbtFilesTest {
 
     @Test
     fun binaryBase64AndHexAllGiveTheSamePsbt() {
-        val expected = ScannedPayload.Psbt(base64, com.gorunjinian.metrovault.core.qr.OutputFormat.UR_MODERN, setOf("73c5da0a"))
+        val expected = ScannedPayload.Psbt(base64, com.gorunjinian.metrovault.core.qr.OutputFormat.UR_MODERN, setOf("73c5da0a"), ScanNetwork.TESTNET)
         val wrapped = Base64.getMimeEncoder(76, "\r\n".encodeToByteArray()).encodeToString(psbt)
         for (text in listOf(base64, "$base64\n", "  $base64\r\n\r\n", wrapped, hex, hex.uppercase(), "$hex\n")) {
             assertEquals(text.take(20), expected, loaded(text.encodeToByteArray()))

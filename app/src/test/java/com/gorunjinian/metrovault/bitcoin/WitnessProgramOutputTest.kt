@@ -6,6 +6,7 @@ import com.gorunjinian.metrovault.domain.service.bitcoin.AddressCheckResult
 import com.gorunjinian.metrovault.domain.service.bitcoin.AddressService
 import com.gorunjinian.metrovault.domain.service.bitcoin.OutputDestination
 import com.gorunjinian.metrovault.domain.service.bitcoin.OutputScripts
+import com.gorunjinian.metrovault.domain.service.bitcoin.SeedAccount
 import com.gorunjinian.metrovault.domain.service.bitcoin.TransactionDecoder
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtAnalyzer
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtOutputClassifier
@@ -242,10 +243,7 @@ class WitnessProgramOutputTest {
         return Psbt(Global(0, tx, emptyList(), emptyList()), listOf(input), outputs)
     }
 
-    private fun sign(psbt: Psbt) = PsbtSigner.signParsedPsbt(
-        psbt, master, accountKey, ScriptType.P2WPKH,
-        isTestnet = false, accountPath = accountPath, trustWitnessUtxo = false,
-    )
+    private fun sign(psbt: Psbt) = PsbtSigner.signPsbt(psbt, SeedAccount(master, accountPath.toString()))
 
     private fun refusals(psbt: Psbt): List<InputSigningRefusal> {
         val result = sign(psbt)

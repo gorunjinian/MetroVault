@@ -114,7 +114,7 @@ class PsbtFinalizeTest {
             }
         ))
 
-    private fun finalizes(psbt: Psbt) = PsbtFinalizer.finalizePsbt(psbt) is PsbtFinalizer.FinalizePsbtResult.Success
+    private fun finalizes(psbt: Psbt) = PsbtFinalizer.finalizePsbt(psbt).isRight
 
     private fun count(psbt: Psbt) = PsbtAnalyzer.analyzeInputSignatures(psbt, 0).currentSignatures
 

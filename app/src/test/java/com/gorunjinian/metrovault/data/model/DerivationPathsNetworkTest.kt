@@ -54,10 +54,10 @@ class DerivationPathsNetworkTest {
     @Test
     fun `address format survives the network flip`() {
         for (format in AddressFormat.entries) {
-            val mainnet = DerivationPaths.baseForFormat(format, testnet = false)
+            val mainnet = DerivationPaths.account(format, testnet = false)
             val moved = rewrite(mainnet, testnet = true, account = 0)
             assertEquals(format, AddressFormat.fromPath(moved))
-            assertEquals(DerivationPaths.baseForFormat(format, testnet = true), moved)
+            assertEquals(DerivationPaths.account(format, testnet = true), moved)
             format.scriptType?.let { assertEquals(it, DerivationPaths.getScriptType(moved)) }
         }
     }
@@ -65,12 +65,12 @@ class DerivationPathsNetworkTest {
     @Test
     fun `silent payment path maps to the silent payment testnet constant`() {
         assertEquals(
-            DerivationPaths.SILENT_PAYMENT_TESTNET,
-            rewrite(DerivationPaths.SILENT_PAYMENT, testnet = true, account = 0)
+            DerivationPaths.account(AddressFormat.SILENT_PAYMENTS, testnet = true),
+            rewrite(DerivationPaths.account(AddressFormat.SILENT_PAYMENTS), testnet = true, account = 0)
         )
         assertEquals(
-            DerivationPaths.SILENT_PAYMENT,
-            rewrite(DerivationPaths.SILENT_PAYMENT_TESTNET, testnet = false, account = 0)
+            DerivationPaths.account(AddressFormat.SILENT_PAYMENTS),
+            rewrite(DerivationPaths.account(AddressFormat.SILENT_PAYMENTS, testnet = true), testnet = false, account = 0)
         )
     }
 

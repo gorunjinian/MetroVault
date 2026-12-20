@@ -1,12 +1,13 @@
 package com.gorunjinian.metrovault.feature.transaction
 
+import com.gorunjinian.metrovault.domain.service.psbt.PsbtUtils
+import com.gorunjinian.metrovault.domain.service.psbt.SigningError
+import com.gorunjinian.metrovault.domain.service.psbt.SigningResult
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertArrayEquals
 import android.app.Application
 import com.gorunjinian.metrovault.core.qr.OutputFormat
 import com.gorunjinian.metrovault.data.model.InputSigningRefusal
-import com.gorunjinian.metrovault.domain.Wallet
-import com.gorunjinian.metrovault.domain.service.bitcoin.WalletSigningService
 import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
 import com.gorunjinian.metrovault.domain.service.scan.ScannedPayload
 import com.gorunjinian.metrovault.feature.transaction.ScanPSBTViewModel.Stage
@@ -89,8 +90,8 @@ class ScanPSBTViewModelTest {
         )
     }
 
-    private fun failure(vararg refusals: InputSigningRefusal) = Wallet.PsbtSigningResult.Failure(
-        WalletSigningService.SigningError.entries.first(),
+    private fun failure(vararg refusals: InputSigningRefusal) = SigningResult.Failure(
+        SigningError.entries.first(),
         "Refused.",
         refusals.toList()
     )
@@ -144,7 +145,7 @@ class ScanPSBTViewModelTest {
     private val finalizedHex = Transaction.write(PsbtFixtures.transaction).toHexString()
 
     private fun signed(finalizedTx: String? = null, showsFinalized: Boolean = false) = Stage.Signed(
-        signing = Wallet.PsbtSigningResult.Success(signedPsbt),
+        signing = SigningResult.Success(PsbtUtils.parsePsbt(signedPsbt)!!),
         canFinalize = true,
         drawing = QrDrawing.TooLarge,
         finalizedTx = finalizedTx,

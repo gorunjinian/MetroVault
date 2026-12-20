@@ -3,10 +3,21 @@ package com.gorunjinian.metrovault.domain.service.scan
 import com.gorunjinian.metrovault.core.qr.OutputFormat
 import com.gorunjinian.metrovault.domain.service.bitcoin.SignMessageRequest
 import com.gorunjinian.metrovault.domain.service.multisig.MultisigSetupFormat
+import com.gorunjinian.vaultovich.Block
+import com.gorunjinian.vaultovich.BlockHash
+import com.gorunjinian.vaultovich.KeyPath
 import com.gorunjinian.vaultovich.ScriptType
 
 /** The chain an address or key is encoded for. Signet shares testnet's encodings. */
-enum class ScanNetwork { MAINNET, TESTNET, REGTEST }
+enum class ScanNetwork(val label: String, val chainHash: BlockHash) {
+    MAINNET("mainnet", Block.LivenetGenesisBlock.hash),
+    TESTNET("testnet", Block.Testnet4GenesisBlock.hash),
+    REGTEST("regtest", Block.RegtestGenesisBlock.hash);
+
+    companion object {
+        fun of(testnet: Boolean): ScanNetwork = if (testnet) TESTNET else MAINNET
+    }
+}
 
 /**
  * What a scanned QR turned out to be, decided by [ScanPayloadClassifier] from the content alone:
@@ -21,11 +32,16 @@ sealed interface ScannedPayload {
      * @property replyFormat The QR format the signed PSBT should default to, matching the request
      * @property inputFingerprints Master fingerprints (lowercase hex) the inputs' BIP-32 and
      *   taproot derivations name; empty when the PSBT carries none
+     * @property claimedNetwork The network every one of those derivations' coin types is for; null
+     *   when they name none or disagree. Only a claim: a PSBT has no network of its own and the
+     *   coordinator writes the paths, so it may choose between wallets that hold the keys and
+     *   nothing else. `PsbtNetworkCheck` proves it once the wallet is open.
      */
     data class Psbt(
         val base64: String,
         val replyFormat: OutputFormat,
-        val inputFingerprints: Set<String>
+        val inputFingerprints: Set<String>,
+        val claimedNetwork: ScanNetwork? = null
     ) : ScannedPayload
 
     /**
@@ -36,7 +52,9 @@ sealed interface ScannedPayload {
     data class MessagePsbt(
         val base64: String,
         val replyFormat: OutputFormat,
-        val inputFingerprints: Set<String>
+        val inputFingerprints: Set<String>,
+        /** As [Psbt.claimedNetwork]. */
+        val claimedNetwork: ScanNetwork? = null
     ) : ScannedPayload
 
     /** A Bitcoin address, bare or from a BIP-21 `bitcoin:` URI (whose optional fields are kept). */
@@ -124,7 +142,19 @@ data class ScannedExtendedKey(
     val network: ScanNetwork,
     val childPath: String? = null,
     val descriptorScript: ScriptType? = null
-)
+) {
+    /** [derivationPath] read as a path; null when there is none or it can't be read. */
+    internal val originPath: KeyPath?
+        get() = derivationPath?.let { runCatching { KeyPath(it.replace('H', 'h')) }.getOrNull() }
+
+    /** [childPath] when it derives addresses outside the receive (0) and change (1) branches. */
+    internal val otherBranch: String?
+        get() = childPath?.takeIf { it !in STANDARD_BRANCHES }
+
+    private companion object {
+        val STANDARD_BRANCHES = setOf("0/*", "1/*", "<0;1>/*")
+    }
+}
 
 enum class SignatureEncoding {
     /** 65-byte recoverable ECDSA (Electrum / BIP-137 headers). */

@@ -1,6 +1,7 @@
-    package com.gorunjinian.metrovault.domain.service.bitcoin
+package com.gorunjinian.metrovault.domain.service.bitcoin
 
-import com.gorunjinian.vaultovich.Block
+import com.gorunjinian.metrovault.data.model.AddressFormat
+import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
 import com.gorunjinian.vaultovich.BlockHash
 import com.gorunjinian.vaultovich.DeterministicWallet
 import com.gorunjinian.vaultovich.KeyPath
@@ -36,11 +37,8 @@ data class SignMessageRequest(
      * testnet) because the requester derived the address from that same path; a path without a
      * recognisable coin type falls back to the active wallet's chain.
      */
-    fun chainHash(walletChainHash: BlockHash): BlockHash = when (keyPath.path.getOrNull(1)) {
-        DeterministicWallet.hardened(0) -> Block.LivenetGenesisBlock.hash
-        DeterministicWallet.hardened(1) -> Block.Testnet4GenesisBlock.hash
-        else -> walletChainHash
-    }
+    fun chainHash(walletChainHash: BlockHash): BlockHash =
+        keyPath.isTestnetCoinType()?.let(BitcoinUtils::getChainHash) ?: walletChainHash
 
     /** Derive the key at [keyPath] from [masterPrivateKey] and encode its address. */
     fun resolve(
@@ -136,14 +134,9 @@ data class SignMessageRequest(
             }
         }
 
+        /** The address type of the path's purpose, which the library names as it does the script type. */
         private fun addressTypeForPurpose(keyPath: KeyPath): MessageSigning.AddressType? =
-            when (keyPath.path.firstOrNull()) {
-                DeterministicWallet.hardened(44) -> MessageSigning.AddressType.P2PKH
-                DeterministicWallet.hardened(49) -> MessageSigning.AddressType.P2SH_P2WPKH
-                DeterministicWallet.hardened(84) -> MessageSigning.AddressType.P2WPKH
-                DeterministicWallet.hardened(86) -> MessageSigning.AddressType.P2TR
-                else -> null
-            }
+            AddressFormat.of(keyPath)?.scriptType?.let { MessageSigning.AddressType.valueOf(it.name) }
 
         /** Hex payloads carry text; anything that is not valid UTF-8 cannot be shown or signed as a string. */
         private fun decodeHexText(hex: String): String? {

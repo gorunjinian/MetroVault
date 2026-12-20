@@ -13,17 +13,20 @@ import com.gorunjinian.metrovault.core.qr.keptQrMessage
 import com.gorunjinian.metrovault.data.model.CosignerInfo
 import com.gorunjinian.metrovault.data.model.InputSigningRefusal
 import com.gorunjinian.metrovault.data.model.PsbtDetails
+import com.gorunjinian.metrovault.data.model.PsbtNetworkMismatch
 import com.gorunjinian.metrovault.domain.Wallet
 import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseFingerprint
-import com.gorunjinian.metrovault.domain.service.bitcoin.WalletSigningService.SigningError
 import com.gorunjinian.metrovault.domain.service.multisig.CosignerSeed
-import com.gorunjinian.metrovault.domain.service.psbt.PsbtService
+import com.gorunjinian.metrovault.domain.service.psbt.PsbtUtils
+import com.gorunjinian.metrovault.domain.service.psbt.SigningError
+import com.gorunjinian.metrovault.domain.service.psbt.SigningResult
 import com.gorunjinian.metrovault.domain.service.file.PsbtFileExport
 import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
 import com.gorunjinian.metrovault.domain.service.scan.ScannedPayload
 import com.gorunjinian.metrovault.feature.scan.mismatchMessage
 import com.gorunjinian.metrovault.feature.transaction.components.OutputWithType
 import com.gorunjinian.metrovault.feature.transaction.components.formatAmount
+import com.gorunjinian.vaultovich.Psbt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -66,11 +69,11 @@ internal fun ScanPSBTViewModel.Stage.Signed.fileToSave(): PsbtFileExport? =
     }
 
 /** Whether "Sign Anyway" may waive this refusal: only previous transactions are missing. */
-internal val Wallet.PsbtSigningResult.Failure.canSignAnyway: Boolean
+internal val SigningResult.Failure.canSignAnyway: Boolean
     get() = refusals.any { it is InputSigningRefusal.MissingPreviousTransaction }
 
 /** What the review shows for this refusal; one the user may waive says when waiving is safe. */
-internal val Wallet.PsbtSigningResult.Failure.reviewMessage: String
+internal val SigningResult.Failure.reviewMessage: String
     get() = if (canSignAnyway) "$message\n\n$SIGN_ANYWAY_NOTE" else message
 
 /**
@@ -95,6 +98,19 @@ class ScanPSBTViewModel(application: Application) : AndroidViewModel(application
         data object Parsing : Stage
 
         /**
+         * The PSBT is for the network the wallet isn't on, so it gets no review: its addresses would
+         * be written for the wrong one and its change not recognized.
+         *
+         * @property error Why switching the wallet failed
+         */
+        data class WrongNetwork(
+            val psbt: Psbt,
+            val mismatch: PsbtNetworkMismatch,
+            val isSwitching: Boolean = false,
+            val error: String = ""
+        ) : Stage
+
+        /**
          * @property signBlockedReason Why signing is blocked ([Wallet.signingBlockedReason]: an
          *   unverified multisig wallet, or an output posing as its change). Checked before any
          *   cosigner seed is asked for; [Wallet.signPsbt] checks again
@@ -104,7 +120,7 @@ class ScanPSBTViewModel(application: Application) : AndroidViewModel(application
          * @property hasSavedKeys The multisig wallet has saved keys, which can sign without a seed
          */
         data class Reviewing(
-            val psbt: String,
+            val psbt: Psbt,
             val details: PsbtDetails,
             val outputs: List<OutputWithType>,
             val signBlockedReason: String?,
@@ -144,7 +160,7 @@ class ScanPSBTViewModel(application: Application) : AndroidViewModel(application
          * @property showsFinalized Whether [drawing] is of [finalizedTx] rather than the signed PSBT
          */
         data class Signed(
-            val signing: Wallet.PsbtSigningResult.Success,
+            val signing: SigningResult.Success,
             val canFinalize: Boolean,
             val drawing: QrDrawing,
             val finalizedTx: String? = null,
@@ -199,28 +215,53 @@ class ScanPSBTViewModel(application: Application) : AndroidViewModel(application
 
     /** Back to the camera, for Cancel on the review and "Sign Another Transaction". */
     fun scanAgain() {
+        // A switch under way closes the wallet and opens it again, so it has to finish
+        if ((_uiState.value.stage as? Stage.WrongNetwork)?.isSwitching == true) return
         work?.cancel()
         _uiState.update { it.copy(stage = Stage.Scanning(), openedFromFile = false, fileName = null) }
     }
 
-    private fun open(psbt: String, replyFormat: OutputFormat) {
-        _uiState.update { it.copy(stage = Stage.Parsing, outputFormat = replyFormat) }
+    private fun open(base64: String, replyFormat: OutputFormat) {
+        _uiState.update { it.copy(outputFormat = replyFormat) }
+        work?.cancel()
+        work = viewModelScope.launch { load { PsbtUtils.parsePsbt(base64) } }
+    }
+
+    /** Shows the review of the PSBT [read] gives, or why this wallet has none for it. */
+    private suspend fun load(read: () -> Psbt?) {
+        setStage(Stage.Parsing)
+        // Both the network check and classifying outputs can scan the wallet's addresses
+        val next = inBackground("Parsing the PSBT") {
+            read()?.let { psbt -> wallet.psbtNetworkMismatch(psbt)?.let { Stage.WrongNetwork(psbt, it) } ?: review(psbt) }
+        }
+        setStage(next ?: Stage.Scanning("Failed to parse PSBT. Invalid format or unsupported transaction type."))
+    }
+
+    private fun review(psbt: Psbt): Stage.Reviewing? {
+        val details = wallet.getPsbtDetails(psbt) ?: return null
+        val ownership = wallet.classifyPsbtOutputs(psbt, details.outputs.map { it.address })
+        return Stage.Reviewing(
+            psbt = psbt,
+            details = details,
+            outputs = details.outputs.zip(ownership) { output, owner -> OutputWithType.of(output, owner) },
+            signBlockedReason = wallet.signingBlockedReason(psbt),
+            cosignersToScan = wallet.getCosignersToScan(),
+            hasSavedKeys = wallet.activeMultisigHasSavedKeys()
+        )
+    }
+
+    /**
+     * Switches the wallet to the PSBT's network, once the user has confirmed it, and reads the PSBT
+     * again from the start. The wallet stays on that network.
+     */
+    fun switchNetwork() {
+        val waiting = _uiState.value.stage as? Stage.WrongNetwork ?: return
+        if (waiting.isSwitching || !waiting.mismatch.canSwitch) return
+        setStage(waiting.copy(isSwitching = true, error = ""))
         work?.cancel()
         work = viewModelScope.launch {
-            // Classifying outputs can scan the wallet's addresses, so both run off the main thread
-            val review = inBackground("Parsing the PSBT") {
-                val details = wallet.getPsbtDetails(psbt) ?: return@inBackground null
-                val ownership = wallet.classifyPsbtOutputs(psbt, details.outputs.map { it.address })
-                Stage.Reviewing(
-                    psbt = psbt,
-                    details = details,
-                    outputs = details.outputs.zip(ownership) { output, owner -> OutputWithType.of(output, owner) },
-                    signBlockedReason = wallet.signingBlockedReason(psbt),
-                    cosignersToScan = wallet.getCosignersToScan(),
-                    hasSavedKeys = wallet.activeMultisigHasSavedKeys()
-                )
-            }
-            setStage(review ?: Stage.Scanning("Failed to parse PSBT. Invalid format or unsupported transaction type."))
+            val switched = inBackground("Switching the network") { wallet.switchActiveWalletNetwork(waiting.mismatch.isTestnet) }
+            if (switched == true) load { waiting.psbt } else setStage(waiting.copy(isSwitching = false, error = SWITCH_FAILED))
         }
     }
 
@@ -254,17 +295,17 @@ class ScanPSBTViewModel(application: Application) : AndroidViewModel(application
     }
 
     /** Where signing [review] goes next: the signed QR, or the review saying why not. */
-    private suspend fun outcome(review: Stage.Reviewing, signing: Wallet.PsbtSigningResult?): Stage {
+    private suspend fun outcome(review: Stage.Reviewing, signing: SigningResult?): Stage {
         val state = _uiState.value
         return when (signing) {
             null -> review.copy(error = "Something went wrong while signing. Try again.")
-            is Wallet.PsbtSigningResult.Failure -> review.copy(
+            is SigningResult.Failure -> review.copy(
                 // Before waiving, the fee is what to check, and its card may be scrolled out of view
                 error = signing.reviewMessage + (review.details.fee?.takeIf { signing.canSignAnyway }
                     ?.let { "\n\nFee the PSBT declares (unverified): ${formatAmount(it, showInSats = true)}" } ?: ""),
                 signAnywayAvailable = signing.canSignAnyway
             )
-            is Wallet.PsbtSigningResult.Success -> {
+            is SigningResult.Success -> {
                 val canFinalize = inBackground("Checking for a complete transaction") {
                     wallet.canFinalize(signing.signedPsbt)
                 } ?: false
@@ -339,7 +380,7 @@ class ScanPSBTViewModel(application: Application) : AndroidViewModel(application
             val signing = inBackground("Signing") {
                 wallet.signPsbt(waiting.review.psbt, waiting.trustWitnessUtxo, CosignerSeed(seed.words, passphrase))
             }
-            val seedError = (signing as? Wallet.PsbtSigningResult.Failure)?.takeIf {
+            val seedError = (signing as? SigningResult.Failure)?.takeIf {
                 it.error == SigningError.SEED_NOT_A_COSIGNER || it.error == SigningError.SEED_KEY_MISMATCH
             }
             val next = when {
@@ -384,15 +425,7 @@ class ScanPSBTViewModel(application: Application) : AndroidViewModel(application
         work = viewModelScope.launch {
             var tx = signed.finalizedTx
             if (showsFinalized && tx == null) {
-                tx = inBackground("Finalizing") {
-                    when (val result = wallet.finalizePsbt(signed.signing.signedPsbt)) {
-                        is PsbtService.FinalizePsbtResult.Success -> result.txHex
-                        is PsbtService.FinalizePsbtResult.Failure -> {
-                            AppLog.e(TAG) { "Finalization failed: ${result.message}" }
-                            null
-                        }
-                    }
-                }
+                tx = inBackground("Finalizing") { wallet.finalizePsbt(signed.signing.signedPsbt) }
                 if (tx == null) {
                     setStage(signed.copy(error = "Couldn't finalize this transaction. The signed PSBT is still shown."))
                     return@launch
@@ -425,7 +458,7 @@ class ScanPSBTViewModel(application: Application) : AndroidViewModel(application
      * Runs [block] off the main thread. An exception is logged and becomes null, so its text never
      * reaches the screen (release builds rename classes, and it means nothing to the user anyway).
      */
-    private suspend fun <T> inBackground(what: String, block: () -> T): T? = try {
+    private suspend fun <T> inBackground(what: String, block: suspend () -> T): T? = try {
         withContext(Dispatchers.Default) { block() }
     } catch (e: CancellationException) {
         throw e

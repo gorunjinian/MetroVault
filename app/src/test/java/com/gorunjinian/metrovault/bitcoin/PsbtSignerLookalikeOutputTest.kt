@@ -1,6 +1,7 @@
 package com.gorunjinian.metrovault.bitcoin
 
 import com.gorunjinian.metrovault.data.model.InputSigningRefusal
+import com.gorunjinian.metrovault.domain.service.bitcoin.SeedAccount
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtSigner
 import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
 import com.gorunjinian.vaultovich.ByteVector
@@ -19,7 +20,6 @@ import com.gorunjinian.vaultovich.Output
 import com.gorunjinian.vaultovich.Psbt
 import com.gorunjinian.vaultovich.Satoshi
 import com.gorunjinian.vaultovich.Script
-import com.gorunjinian.vaultovich.ScriptType
 import com.gorunjinian.vaultovich.Transaction
 import com.gorunjinian.vaultovich.TxId
 import com.gorunjinian.vaultovich.TxIn
@@ -45,7 +45,7 @@ class PsbtSignerLookalikeOutputTest {
         )
     )
     private val accountPath = KeyPath("m/84'/0'/0'")
-    private val accountKey = master.derivePrivateKey(accountPath)
+    private val account = SeedAccount(master, "m/84'/0'/0'")
     private val fingerprint = BitcoinUtils.computeFingerprintLong(master.publicKey)
     private val other = DeterministicWallet.generate(ByteArray(32) { 7 }).publicKey
     private val payee = Script.write(Script.pay2wpkh(other))
@@ -88,10 +88,7 @@ class PsbtSignerLookalikeOutputTest {
         return Psbt(Global(0, tx, emptyList(), emptyList()), listOf(input), outputs)
     }
 
-    private fun sign(psbt: Psbt, trustWitnessUtxo: Boolean = false) = PsbtSigner.signParsedPsbt(
-        psbt, master, accountKey, ScriptType.P2WPKH,
-        isTestnet = false, accountPath = accountPath, trustWitnessUtxo = trustWitnessUtxo,
-    )
+    private fun sign(psbt: Psbt, trustWitnessUtxo: Boolean = false) = PsbtSigner.signPsbt(psbt, account, trustWitnessUtxo)
 
     private fun refusals(psbt: Psbt, trustWitnessUtxo: Boolean = false): List<InputSigningRefusal> {
         val result = sign(psbt, trustWitnessUtxo)

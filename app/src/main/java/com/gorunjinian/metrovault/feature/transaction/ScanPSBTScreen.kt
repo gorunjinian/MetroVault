@@ -1,5 +1,6 @@
 package com.gorunjinian.metrovault.feature.transaction
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,6 +43,7 @@ import com.gorunjinian.metrovault.feature.transaction.ScanPSBTViewModel.Stage
 import com.gorunjinian.metrovault.feature.transaction.components.QrDensityButton
 import com.gorunjinian.metrovault.feature.transaction.components.SignedPSBTDisplay
 import com.gorunjinian.metrovault.feature.transaction.components.TransactionConfirmation
+import com.gorunjinian.metrovault.feature.transaction.components.WrongNetwork
 
 /**
  * PSBT scanning and signing: scan a PSBT in any supported QR format, review it, sign it, and show
@@ -65,11 +67,15 @@ fun ScanPSBTScreen(
         viewModel.begin(takeScan?.invoke())
     }
 
+    // Leaving halfway would close the wallet without opening it again on the new network
+    val isSwitching = (stage as? Stage.WrongNetwork)?.isSwitching == true
+    BackHandler(enabled = isSwitching) {}
+
     Scaffold(
         topBar = {
             MetroTopBar(
                 title = "Sign PSBT",
-                onBack = onBack,
+                onBack = { if (!isSwitching) onBack() },
                 actions = {
                     if (stage is Stage.Signed) {
                         if (stage.showsFinalized) {
@@ -104,6 +110,15 @@ fun ScanPSBTScreen(
                 }
 
                 Stage.Parsing -> ParsingIndicator()
+
+                is Stage.WrongNetwork -> WrongNetwork(
+                    mismatch = stage.mismatch,
+                    subject = SigningSubject.TRANSACTION,
+                    isSwitching = stage.isSwitching,
+                    error = stage.error,
+                    onSwitch = viewModel::switchNetwork,
+                    onCancel = if (uiState.openedFromFile) onBack else viewModel::scanAgain
+                )
 
                 is Stage.Reviewing -> TransactionConfirmation(
                     psbtDetails = stage.details,
@@ -150,7 +165,7 @@ fun ScanPSBTScreen(
                     isLoading = stage.isDrawingQr,
                     errorMessage = stage.error,
                     alternativePathsUsed = stage.signing.alternativePathsUsed,
-                    addressLookupFallbackUsed = stage.signing.usedAddressLookupFallback,
+                    addressLookupFallbackUsed = stage.signing.addressLookupInputIndices.isNotEmpty(),
                     addressLookupInputIndices = stage.signing.addressLookupInputIndices,
                     refusals = stage.signing.refusals,
                     canFinalize = stage.canFinalize,

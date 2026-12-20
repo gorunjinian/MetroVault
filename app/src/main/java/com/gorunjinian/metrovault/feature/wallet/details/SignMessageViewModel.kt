@@ -5,19 +5,25 @@ import android.app.Application
 import android.graphics.Bitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.gorunjinian.metrovault.core.logging.AppLog
 import com.gorunjinian.metrovault.core.qr.OutputFormat
 import com.gorunjinian.metrovault.core.qr.QRCodeUtils
 import com.gorunjinian.metrovault.core.qr.QRDensity
 import com.gorunjinian.metrovault.core.qr.QrDrawing
 import com.gorunjinian.metrovault.core.qr.givesWayTo
 import com.gorunjinian.metrovault.core.qr.keptQrMessage
+import com.gorunjinian.metrovault.data.model.PsbtNetworkMismatch
 import com.gorunjinian.metrovault.domain.service.file.PsbtFileExport
 import com.gorunjinian.metrovault.domain.Wallet
 import com.gorunjinian.metrovault.domain.service.bitcoin.SignMessageRequest
 import com.gorunjinian.metrovault.domain.service.bitcoin.WalletMessageSigner
+import com.gorunjinian.metrovault.domain.service.psbt.PsbtUtils
 import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
 import com.gorunjinian.metrovault.domain.service.scan.SignatureEncoding
+import com.gorunjinian.metrovault.feature.transaction.SWITCH_FAILED
 import com.gorunjinian.vaultovich.MessageSigning
+import com.gorunjinian.vaultovich.Psbt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +32,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private const val TAG = "SignMessageViewModel"
 
 /**
  * ViewModel for the Sign/Verify Message screen.
@@ -67,9 +75,12 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
 
         // A scanned-but-not-yet-signed BIP-322 message PSBT: signing waits for the Sign button.
         // Cleared when the user edits the request fields (the PSBT commits to the scanned values).
-        val pendingMessagePsbt: String? = null,
+        val pendingMessagePsbt: Psbt? = null,
         // The file pendingMessagePsbt was read from, for the review; shown only while it is pending
         val pendingFileName: String? = null,
+
+        // A message PSBT for the network the wallet isn't on, shown in place of the form
+        val wrongNetwork: WrongNetworkRequest? = null,
 
         // A scanned text request (signmessage / Coinkite JSON): signing uses the key at its path
         // rather than searching the active account for the address. Cleared when the address
@@ -96,6 +107,21 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
         /** What Save to File saves: the signed message PSBT. Parses, so call it off the main thread. */
         fun fileToSave(): PsbtFileExport? = signedMessagePsbt?.let(PsbtFileExport::signedPsbt)
     }
+
+    /**
+     * A message PSBT that needs the wallet on another network. It stays unread until then: its
+     * address would be written for the wrong one.
+     *
+     * @property fileName The file it was read from, if it was
+     * @property error Why switching the wallet failed
+     */
+    data class WrongNetworkRequest(
+        val psbt: Psbt,
+        val fileName: String?,
+        val mismatch: PsbtNetworkMismatch,
+        val isSwitching: Boolean = false,
+        val error: String = ""
+    )
 
     private val _uiState = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
@@ -205,7 +231,7 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
     /** @param fileName The file [input] was read from, if it was */
     private fun fillIn(input: MessageScanInput, fileName: String? = null) {
         when (input) {
-            is MessageScanInput.MessagePsbt -> if (verifyOnly) refuseSigning() else stageMessagePsbt(input.base64, fileName)
+            is MessageScanInput.MessagePsbt -> if (verifyOnly) refuseSigning() else stageMessagePsbt(fileName) { PsbtUtils.parsePsbt(input.base64) }
             is MessageScanInput.Request -> if (verifyOnly) refuseSigning() else stageSignRequest(input.request)
             is MessageScanInput.Address -> _uiState.update {
                 it.copy(
@@ -254,13 +280,21 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     /** A scanned BIP-322 message-signing PSBT: validate and fill the request, don't sign yet. */
-    private fun stageMessagePsbt(psbtBase64: String, fileName: String?) {
+    private fun stageMessagePsbt(fileName: String?, read: () -> Psbt?) {
         viewModelScope.launch {
             _uiState.update { it.copy(isProcessing = true, errorMessage = "", successMessage = "") }
             try {
-                val result = withContext(Dispatchers.Default) {
-                    WalletMessageSigner.parseMessagePsbtRequest(wallet, psbtBase64)
+                val psbt = withContext(Dispatchers.Default) { read() }
+                if (psbt == null) {
+                    _uiState.update { it.copy(errorMessage = "Could not parse the scanned PSBT") }
+                    return@launch
                 }
+                val mismatch = withContext(Dispatchers.Default) { wallet.psbtNetworkMismatch(psbt, messageSigning = true) }
+                if (mismatch != null) {
+                    _uiState.update { it.copy(wrongNetwork = WrongNetworkRequest(psbt, fileName, mismatch)) }
+                    return@launch
+                }
+                val result = withContext(Dispatchers.Default) { WalletMessageSigner.messagePsbtRequest(wallet, psbt) }
                 // Refused, rather than shown, when its message holds a secret (MessageSecretCheck)
                 result.fold(
                     onSuccess = { request ->
@@ -270,7 +304,7 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
                                 messageInput = request.message,
                                 signatureInput = "",
                                 signatureFormat = MessageSigning.SignatureFormat.BIP322,
-                                pendingMessagePsbt = psbtBase64,
+                                pendingMessagePsbt = psbt,
                                 pendingFileName = fileName,
                                 pendingSignRequest = null
                             )
@@ -286,6 +320,38 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
                 _uiState.update { it.copy(isProcessing = false) }
             }
         }
+    }
+
+    /**
+     * Switches the wallet to the waiting request's network, once the user has confirmed it, and
+     * stages the request. The wallet stays on that network.
+     */
+    fun switchNetwork() {
+        val waiting = _uiState.value.wrongNetwork ?: return
+        if (waiting.isSwitching || !waiting.mismatch.canSwitch) return
+        _uiState.update { it.copy(wrongNetwork = waiting.copy(isSwitching = true, error = "")) }
+        viewModelScope.launch {
+            val switched = try {
+                wallet.switchActiveWalletNetwork(waiting.mismatch.isTestnet)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.e(TAG, e) { "Switching the network failed" }
+                false
+            }
+            if (switched) {
+                _uiState.update { it.copy(wrongNetwork = null) }
+                stageMessagePsbt(waiting.fileName) { waiting.psbt }
+            } else {
+                _uiState.update { it.copy(wrongNetwork = waiting.copy(isSwitching = false, error = SWITCH_FAILED)) }
+            }
+        }
+    }
+
+    /** Back to the form, without the request. */
+    fun dismissWrongNetwork() {
+        if (_uiState.value.wrongNetwork?.isSwitching == true) return
+        _uiState.update { it.copy(wrongNetwork = null) }
     }
 
     /**

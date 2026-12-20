@@ -80,6 +80,12 @@ data class WalletMetadata(
     }
 
     /**
+     * Whether this wallet is on testnet. A multisig's [derivationPath] is only a label
+     * ("multisig/2of3"), so its cosigners say; see [MultisigConfig.isTestnet].
+     */
+    fun isTestnet(): Boolean = multisigConfig?.isTestnet() ?: DerivationPaths.isTestnet(derivationPath)
+
+    /**
      * Whether this multisig wallet is currently registered/verified for signing.
      *
      * The verified flag is bound to the descriptor that was verified: the caller passes the

@@ -1,6 +1,7 @@
 package com.gorunjinian.metrovault.bitcoin
 
 import com.gorunjinian.metrovault.bitcoin.OneInputSpend.Companion.JUNK_SIGNATURE
+import com.gorunjinian.metrovault.domain.service.psbt.MultisigScript
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtAnalyzer
 import com.gorunjinian.vaultovich.DeterministicWallet
 import com.gorunjinian.vaultovich.KeyPath
@@ -17,6 +18,7 @@ import com.gorunjinian.vaultovich.SigHash
 import com.gorunjinian.vaultovich.SigVersion
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -189,14 +191,14 @@ class PsbtAnalyzerSignatureCountTest {
     @Test
     fun onlyAnExactMultisigScriptIsAMultisig() {
         val (k1, k2) = listOf(a, b).map { OP_PUSHDATA(it.publicKey()) }
-        assertEquals(Triple(true, 2, 2), PsbtAnalyzer.parseMultisigScript(script))
-        assertEquals(Triple(true, 1, 2), PsbtAnalyzer.parseMultisigScript(Script.createMultiSigMofN(1, listOf(a, b).map { it.publicKey() })))
+        assertEquals(2 to 2, MultisigScript.of(script)?.let { it.required to it.keys.size })
+        assertEquals(1 to 2, MultisigScript.of(Script.createMultiSigMofN(1, listOf(a, b).map { it.publicKey() }))?.let { it.required to it.keys.size })
 
         // A third key that OP_2 doesn't count, and an OP_CODESEPARATOR, which changes what the
         // signatures hash
         val extraKey = listOf(OP_2, k1, k2, OP_PUSHDATA(strangers[0].publicKey()), OP_2, OP_CHECKMULTISIG)
-        assertFalse(PsbtAnalyzer.parseMultisigScript(extraKey).first)
+        assertNull(MultisigScript.of(extraKey))
         val codeSeparator = listOf(OP_2, k1, OP_CODESEPARATOR, k2, OP_2, OP_CHECKMULTISIG)
-        assertFalse(PsbtAnalyzer.parseMultisigScript(codeSeparator).first)
+        assertNull(MultisigScript.of(codeSeparator))
     }
 }

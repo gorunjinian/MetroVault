@@ -30,19 +30,8 @@ object NetworkUtils {
      * @return true if coin_type = 1 (testnet)
      */
     fun isTestnetPath(derivationPath: String): Boolean {
-        // Handle both formats: with or without 'm/' prefix
-        val normalizedPath = derivationPath.removePrefix("m/").removePrefix("M/")
-        val pathParts = normalizedPath.split("/").filter { it.isNotEmpty() }
-
-        // coin_type is the second element (purpose/coin_type/account)
-        if (pathParts.size >= 2) {
-            val coinType = pathParts[1]
-                .replace("'", "")
-                .replace("h", "")
-                .replace("H", "")
-            return coinType == "1"
-        }
-        return false
+        val steps = derivationPath.removePrefix("m/").removePrefix("M/").split("/").filter { it.isNotEmpty() }
+        return steps.getOrNull(1)?.filterNot { it in "'hH" } == "1"
     }
 
     // ==================== Xpub String Detection ====================
@@ -60,6 +49,9 @@ object NetworkUtils {
 
     // ==================== Convenience Methods ====================
 
+    /** The network's name in running text. Never which test network: nothing here can tell them apart. */
+    fun name(testnet: Boolean): String = if (testnet) "testnet" else "mainnet"
+
     /**
      * Determines testnet status from multiple sources, checking in order:
      * 1. Derivation path (if provided)
@@ -69,17 +61,6 @@ object NetworkUtils {
      * @param xpub Optional xpub string to check
      * @return true if any indicator suggests testnet, false otherwise
      */
-    fun isTestnet(derivationPath: String? = null, xpub: String? = null): Boolean {
-        // Check derivation path first (most reliable)
-        if (!derivationPath.isNullOrBlank() && isTestnetPath(derivationPath)) {
-            return true
-        }
-
-        // Check xpub prefix as fallback
-        if (!xpub.isNullOrBlank() && isTestnetXpub(xpub)) {
-            return true
-        }
-
-        return false
-    }
+    fun isTestnet(derivationPath: String? = null, xpub: String? = null): Boolean =
+        derivationPath?.let(::isTestnetPath) == true || xpub?.let(::isTestnetXpub) == true
 }

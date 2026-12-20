@@ -63,8 +63,8 @@ fun WalletDetailsScreen(
     var walletToDelete by remember { mutableStateOf<WalletMetadata?>(null) }
     
     // Calculate isTestnet early for app bar badge
-    val derivationPath = wallet.getActiveWalletDerivationPath()
-    val isTestnet = DerivationPaths.isTestnet(derivationPath)
+    val derivationPath = wallet.getActiveDerivationPath().orEmpty()
+    val isTestnet = activeWalletMetadata?.isTestnet() ?: DerivationPaths.isTestnet(derivationPath)
 
     // What this wallet is and which features it offers. A stored wallet's profile follows the
     // observed list, so an address-type switch re-renders this screen; a stateless one has no

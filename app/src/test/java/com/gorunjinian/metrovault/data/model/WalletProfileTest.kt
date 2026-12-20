@@ -32,10 +32,10 @@ class WalletProfileTest {
 
     @Test
     fun `stored wallet kind comes from its metadata flags`() {
-        assertEquals(singleSig, WalletProfile.of(metadata(DerivationPaths.TAPROOT)))
+        assertEquals(singleSig, WalletProfile.of(metadata(DerivationPaths.account(AddressFormat.TAPROOT))))
         assertEquals(
             silentPayment,
-            WalletProfile.of(metadata(DerivationPaths.SILENT_PAYMENT, isSilentPayment = true))
+            WalletProfile.of(metadata(DerivationPaths.account(AddressFormat.SILENT_PAYMENTS), isSilentPayment = true))
         )
         assertEquals(multisig, WalletProfile.of(metadata("multisig/2of3", isMultisig = true)))
     }
@@ -43,11 +43,11 @@ class WalletProfileTest {
     @Test
     fun `stateless wallet kind comes from its derivation path`() {
         assertEquals(statelessSingleSig, WalletProfile.stateless(DerivationPaths.NATIVE_SEGWIT))
-        assertEquals(statelessSingleSig, WalletProfile.stateless(DerivationPaths.legacy(2, testnet = true)))
-        assertEquals(statelessSilentPayment, WalletProfile.stateless(DerivationPaths.SILENT_PAYMENT))
+        assertEquals(statelessSingleSig, WalletProfile.stateless(DerivationPaths.account(AddressFormat.LEGACY, 2, testnet = true)))
+        assertEquals(statelessSilentPayment, WalletProfile.stateless(DerivationPaths.account(AddressFormat.SILENT_PAYMENTS)))
         assertEquals(
             statelessSilentPayment,
-            WalletProfile.stateless(DerivationPaths.silentPaymentAccount(3, testnet = true))
+            WalletProfile.stateless(DerivationPaths.account(AddressFormat.SILENT_PAYMENTS, 3, testnet = true))
         )
     }
 

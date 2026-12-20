@@ -15,6 +15,15 @@ class AddressService {
 
     companion object {
         private const val TAG = "AddressService"
+
+        /** The address of type [scriptType] that [publicKey] has on [chainHash]; BIP-86's for taproot. */
+        internal fun encodeAddress(publicKey: PublicKey, scriptType: ScriptType, chainHash: BlockHash): String =
+            when (scriptType) {
+                ScriptType.P2PKH -> Bitcoin.computeP2PkhAddress(publicKey, chainHash)
+                ScriptType.P2SH_P2WPKH -> Bitcoin.computeP2ShOfP2WpkhAddress(publicKey, chainHash)
+                ScriptType.P2WPKH -> Bitcoin.computeP2WpkhAddress(publicKey, chainHash)
+                ScriptType.P2TR -> Bitcoin.computeBIP86Address(XonlyPublicKey(publicKey), chainHash)
+            }
     }
 
     /**
@@ -148,11 +157,11 @@ class AddressService {
      * Finds each of [scripts] among the output scripts of the wallet's first [scanRange] receive
      * and change addresses, comparing bytes, in one pass that stops once all are found.
      */
-    private fun findScripts(
+    internal fun findScripts(
         scripts: Set<ByteVector>,
         accountPublicKey: DeterministicWallet.ExtendedPublicKey,
         scriptType: ScriptType,
-        scanRange: Int
+        scanRange: Int = WalletConstants.SINGLE_SIG_ADDRESS_GAP
     ): Map<ByteVector, AddressCheckResult> {
         val found = HashMap<ByteVector, AddressCheckResult>()
         if (scripts.isEmpty()) return found
@@ -176,14 +185,6 @@ class AddressService {
         }
         return found
     }
-
-    private fun encodeAddress(publicKey: PublicKey, scriptType: ScriptType, chainHash: BlockHash): String =
-        when (scriptType) {
-            ScriptType.P2PKH -> Bitcoin.computeP2PkhAddress(publicKey, chainHash)
-            ScriptType.P2SH_P2WPKH -> Bitcoin.computeP2ShOfP2WpkhAddress(publicKey, chainHash)
-            ScriptType.P2WPKH -> Bitcoin.computeP2WpkhAddress(publicKey, chainHash)
-            ScriptType.P2TR -> Bitcoin.computeBIP86Address(XonlyPublicKey(publicKey), chainHash)
-        }
 
     /**
      * Creates a scriptPubKey for a given public key and script type.

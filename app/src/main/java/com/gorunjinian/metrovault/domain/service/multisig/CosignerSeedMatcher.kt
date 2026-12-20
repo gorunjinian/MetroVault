@@ -1,19 +1,16 @@
 package com.gorunjinian.metrovault.domain.service.multisig
 
 import com.gorunjinian.metrovault.data.model.CosignerInfo
-import com.gorunjinian.metrovault.data.model.DerivationPaths
 import com.gorunjinian.metrovault.data.model.InputSigningRefusal
-import com.gorunjinian.metrovault.data.model.SigningResult
-import com.gorunjinian.metrovault.domain.service.bitcoin.BitcoinService
 import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseRule
 import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseSeeds
+import com.gorunjinian.metrovault.domain.service.bitcoin.SeedAccount
+import com.gorunjinian.metrovault.domain.service.bitcoin.SerializedXpub
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtSigner
+import com.gorunjinian.metrovault.domain.service.psbt.SigningResult
 import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
-import com.gorunjinian.vaultovich.Base58Check
 import com.gorunjinian.vaultovich.DeterministicWallet
-import com.gorunjinian.vaultovich.KeyPath
 import com.gorunjinian.vaultovich.Psbt
-import com.gorunjinian.vaultovich.ScriptType
 import com.gorunjinian.vaultovich.utils.Either
 
 /**
@@ -29,35 +26,14 @@ class CosignerSeed(val words: List<String>, val passphrase: String) {
  * leaves this object, which can only sign as [cosigner]. Keep it no longer than one signing:
  * nothing of it is saved, and the user scans the seed again next time.
  */
-class ExternalCosignerKey internal constructor(
-    val cosigner: CosignerInfo,
-    private val master: DeterministicWallet.ExtendedPrivateKey,
-    private val accountPath: KeyPath
-) {
+class ExternalCosignerKey internal constructor(val cosigner: CosignerInfo, private val account: SeedAccount) {
+
     /**
      * Signs [psbt] with the key at the cosigner's path. The PSBT signer signs only the inputs
      * whose derivations name this key, as it does for a saved one.
      */
-    fun sign(
-        bitcoinService: BitcoinService,
-        psbt: String,
-        trustWitnessUtxo: Boolean
-    ): Either<List<InputSigningRefusal>, SigningResult> = bitcoinService.signPsbt(
-        psbt, master, master.derivePrivateKey(accountPath), scriptType, isTestnet, accountPath, trustWitnessUtxo
-    )
-
-    /** [sign] on a parsed PSBT, which is where it ends up; for tests, as `PsbtSigner` does. */
-    internal fun signParsed(
-        psbt: Psbt,
-        trustWitnessUtxo: Boolean
-    ): Either<List<InputSigningRefusal>, PsbtSigner.ParsedSigningResult> = PsbtSigner.signParsedPsbt(
-        psbt, master, master.derivePrivateKey(accountPath), scriptType, isTestnet, accountPath, trustWitnessUtxo
-    )
-
-    /** The path as the signer's helpers read it, with its `m/`. */
-    private val pathText: String get() = "m/" + cosigner.derivationPath.trim().removePrefix("m/")
-    private val scriptType: ScriptType get() = DerivationPaths.getScriptType(pathText)
-    private val isTestnet: Boolean get() = DerivationPaths.isTestnet(pathText)
+    fun sign(psbt: Psbt, trustWitnessUtxo: Boolean): Either<List<InputSigningRefusal>, SigningResult.Success> =
+        PsbtSigner.signPsbt(psbt, account, trustWitnessUtxo)
 
     override fun toString(): String = "ExternalCosignerKey(${cosigner.fingerprint})"
 }
@@ -114,29 +90,14 @@ object CosignerSeedMatcher {
         val fingerprint = BitcoinUtils.computeFingerprintHex(master.publicKey)
         val sameFingerprint = candidates.filter { it.fingerprint.trim().equals(fingerprint, ignoreCase = true) }
         for (cosigner in sameFingerprint) {
-            val path = accountPath(cosigner) ?: continue
-            val derived = runCatching { master.derivePrivateKey(path).extendedPublicKey }.getOrNull() ?: continue
-            if (listsKey(cosigner.xpub, derived)) {
-                return CosignerSeedMatch.Found(ExternalCosignerKey(cosigner, master, path))
+            val path = "m/" + cosigner.derivationPath.trim().removePrefix("m").removePrefix("/").replace('H', 'h')
+            val account = runCatching { SeedAccount(master, path) }.getOrNull() ?: continue
+            // Version bytes (SLIP-132 or not) and depth don't count, as in `MultisigAddressService`
+            if (SerializedXpub.read(cosigner.xpub.trim())?.matches(account.publicKey) == true) {
+                return CosignerSeedMatch.Found(ExternalCosignerKey(cosigner, account))
             }
         }
         return sameFingerprint.firstOrNull()?.let { CosignerSeedMatch.WrongKey(it) }
             ?: CosignerSeedMatch.NotACosigner(fingerprint)
     }
-
-    private fun accountPath(cosigner: CosignerInfo): KeyPath? =
-        runCatching { KeyPath(cosigner.derivationPath.trim().replace('H', 'h')) }.getOrNull()
-
-    /**
-     * Whether [xpub] holds [key]'s public key and chain code, the only fields derivation reads.
-     * Version bytes (SLIP-132 or not) and depth are left out, as `MultisigAddressService` does.
-     */
-    private fun listsKey(xpub: String, key: DeterministicWallet.ExtendedPublicKey): Boolean {
-        val (_, data) = runCatching { Base58Check.decodeWithIntPrefix(xpub.trim()) }.getOrNull() ?: return false
-        return data.size == EXTENDED_KEY_PAYLOAD_SIZE && data.copyOfRange(9, 41).contentEquals(key.chaincode.toByteArray()) &&
-                data.copyOfRange(41, 74).contentEquals(key.publickeybytes.toByteArray())
-    }
-
-    /** Version bytes excluded: depth, parent, child number, chain code and key. */
-    private const val EXTENDED_KEY_PAYLOAD_SIZE = 74
 }

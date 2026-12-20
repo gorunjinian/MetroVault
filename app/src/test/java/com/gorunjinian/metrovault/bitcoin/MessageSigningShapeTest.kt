@@ -1,5 +1,6 @@
 package com.gorunjinian.metrovault.bitcoin
 
+import com.gorunjinian.metrovault.domain.service.bitcoin.SeedAccount
 import com.gorunjinian.metrovault.domain.service.bitcoin.WalletMessageSigner
 import com.gorunjinian.metrovault.domain.service.psbt.MessageSigningShape
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtSigner
@@ -24,7 +25,6 @@ import com.gorunjinian.vaultovich.PublicKey
 import com.gorunjinian.vaultovich.Satoshi
 import com.gorunjinian.vaultovich.Script
 import com.gorunjinian.vaultovich.ScriptElt
-import com.gorunjinian.vaultovich.ScriptType
 import com.gorunjinian.vaultovich.Transaction
 import com.gorunjinian.vaultovich.TxId
 import com.gorunjinian.vaultovich.TxIn
@@ -52,7 +52,7 @@ class MessageSigningShapeTest {
         )
     )
     private val accountPath = KeyPath("m/84'/0'/0'")
-    private val accountKey = master.derivePrivateKey(accountPath)
+    private val account = SeedAccount(master, "m/84'/0'/0'")
     private val fingerprint = BitcoinUtils.computeFingerprintLong(master.publicKey)
     private fun ours(branch: Long, index: Long): Pair<PublicKey, KeyPathWithMaster> {
         val path = accountPath.append(listOf(branch, index))
@@ -98,9 +98,7 @@ class MessageSigningShapeTest {
     /** BIP-322's virtual funding transaction for [text] to [address]. */
     private fun toSpend(text: String = message) = Bip322.toSpend(ByteVector(Script.write(Script.pay2wpkh(receiveKey.first))), text)
 
-    private fun sign(psbt: Psbt) = PsbtSigner.signParsedPsbt(
-        psbt, master, accountKey, ScriptType.P2WPKH, isTestnet = false, accountPath = accountPath,
-    )
+    private fun sign(psbt: Psbt) = PsbtSigner.signPsbt(psbt, account)
 
     @Test
     fun anUnlabeledMessageRequestIsRefusedBySignPsbt() {

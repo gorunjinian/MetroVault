@@ -1,9 +1,10 @@
 package com.gorunjinian.metrovault.bitcoin
 
-import com.gorunjinian.metrovault.data.model.DerivationPaths
 import com.gorunjinian.metrovault.data.model.InputSigningRefusal
+import com.gorunjinian.metrovault.domain.service.bitcoin.SeedAccount
 import com.gorunjinian.metrovault.domain.service.bitcoin.WalletSigningService
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtSigner
+import com.gorunjinian.metrovault.domain.service.psbt.SigningResult
 import com.gorunjinian.metrovault.domain.service.silentpayments.SilentPaymentReceiveSigner
 import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
 import com.gorunjinian.vaultovich.Bip322
@@ -53,8 +54,7 @@ import org.junit.Test
  * wallet's own inputs in the same PSBT are still signed.
  *
  * Every case signs within the scope `WalletSigningService.signSingleSig` passes to the signer
- * ([WalletSigningService.singleSigScope]); the call itself takes base64, which these JVM tests
- * cannot decode.
+ * ([SeedAccount.scope]).
  */
 class SignWithinAccountTest {
 
@@ -131,26 +131,23 @@ class SignWithinAccountTest {
      * scope it passes: the wallet's own, or none for a message request Sign Message has checked.
      */
     private fun sign(psbt: Psbt, accountPath: String = "m/84'/0'/0'", messageSigning: Boolean = false, acceptNothingToSign: Boolean = false) =
-        PsbtSigner.signParsedPsbt(
-            psbt, master, master.derivePrivateKey(KeyPath(accountPath)), DerivationPaths.getScriptType(accountPath),
-            isTestnet = DerivationPaths.isTestnet(accountPath), accountPath = KeyPath(accountPath),
-            acceptNothingToSign = acceptNothingToSign,
-            scope = WalletSigningService.singleSigScope(accountPath, messageSigning),
-        )
+        SeedAccount(master, accountPath).let { account ->
+            PsbtSigner.signPsbt(psbt, account, acceptNothingToSign = acceptNothingToSign, scope = account.scope.takeUnless { messageSigning })
+        }
 
-    private fun signedInputs(result: Either<List<InputSigningRefusal>, PsbtSigner.ParsedSigningResult>): List<Int> =
+    private fun signedInputs(result: Either<List<InputSigningRefusal>, SigningResult.Success>): List<Int> =
         (result as? Either.Right)?.value?.psbt?.inputs?.withIndex()
             ?.filter { (_, input) -> input.partialSigs.isNotEmpty() || input.taprootKeySignature != null }
             ?.map { it.index } ?: emptyList()
 
-    private fun refusals(result: Either<List<InputSigningRefusal>, PsbtSigner.ParsedSigningResult>): List<InputSigningRefusal> =
+    private fun refusals(result: Either<List<InputSigningRefusal>, SigningResult.Success>): List<InputSigningRefusal> =
         when (result) {
             is Either.Left -> result.value
             is Either.Right -> result.value.refusals
         }
 
     /** Nothing is signed, and input 0 is refused naming [path]. */
-    private fun assertRefused(label: String, result: Either<List<InputSigningRefusal>, PsbtSigner.ParsedSigningResult>, path: String) {
+    private fun assertRefused(label: String, result: Either<List<InputSigningRefusal>, SigningResult.Success>, path: String) {
         assertEquals("$label signed: $result", emptyList<Int>(), signedInputs(result))
         val refusal = refusals(result).singleOrNull()
         assertTrue("$label: one refusal for input 0: ${refusals(result)}", refusal?.inputIndex == 0)

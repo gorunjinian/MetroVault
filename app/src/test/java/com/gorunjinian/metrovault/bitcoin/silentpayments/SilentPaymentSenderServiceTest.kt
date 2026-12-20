@@ -1,9 +1,8 @@
 package com.gorunjinian.metrovault.bitcoin.silentpayments
 
-import com.gorunjinian.vaultovich.ScriptType
+import com.gorunjinian.metrovault.domain.service.bitcoin.SeedAccount
 import com.gorunjinian.metrovault.data.model.InputSigningRefusal
 import com.gorunjinian.metrovault.data.model.SilentPaymentError
-import com.gorunjinian.metrovault.domain.service.bitcoin.WalletSigningService
 import com.gorunjinian.metrovault.domain.service.silentpayments.SilentPaymentSender
 import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
 import com.gorunjinian.vaultovich.ByteVector
@@ -48,7 +47,7 @@ class SilentPaymentSenderServiceTest {
         ""
     )
     private val master = DeterministicWallet.generate(seed)
-    private val accountKey = master.derivePrivateKey(KeyPath("m/84'/1'/0'"))
+    private val account = SeedAccount(master, "m/84'/1'/0'")
     private val fingerprint = BitcoinUtils.computeFingerprintLong(master.publicKey)
     private val recipient = SilentPaymentAddress.decode(standardAddress)
 
@@ -102,13 +101,10 @@ class SilentPaymentSenderServiceTest {
     }
 
     private fun resolve(psbt: Psbt) =
-        SilentPaymentSender.resolve(psbt, master, accountKey, ScriptType.P2WPKH, isTestnet = true)
+        SilentPaymentSender.resolve(psbt, account)
 
     /** As `signSingleSig` resolves it for this wallet: within the scope its signer signs. */
-    private fun resolveInScope(psbt: Psbt) = SilentPaymentSender.resolve(
-        psbt, master, accountKey, ScriptType.P2WPKH, isTestnet = true,
-        scope = WalletSigningService.singleSigScope("m/84'/1'/0'", messageSigning = false),
-    )
+    private fun resolveInScope(psbt: Psbt) = SilentPaymentSender.resolve(psbt, account, account.scope)
 
     private fun outsideWallet(result: Either<SilentPaymentError, Psbt>): SilentPaymentError.InputsOutsideWallet {
         assertTrue("expected Left, got $result", result is Either.Left)

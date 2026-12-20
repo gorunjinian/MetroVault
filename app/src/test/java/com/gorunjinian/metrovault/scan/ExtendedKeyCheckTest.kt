@@ -1,7 +1,7 @@
 package com.gorunjinian.metrovault.scan
 
+import com.gorunjinian.metrovault.domain.service.bitcoin.SeedAccount
 import com.gorunjinian.metrovault.domain.service.scan.ExtendedKeyChecker
-import com.gorunjinian.metrovault.domain.service.scan.KeyCheckWallet
 import com.gorunjinian.metrovault.domain.service.scan.KeyIssue
 import com.gorunjinian.metrovault.domain.service.scan.KeyOwnership
 import com.gorunjinian.metrovault.domain.service.scan.ScanPayloadClassifier
@@ -10,7 +10,6 @@ import com.gorunjinian.vaultovich.Descriptor
 import com.gorunjinian.vaultovich.DeterministicWallet
 import com.gorunjinian.vaultovich.KeyPath
 import com.gorunjinian.vaultovich.MnemonicCode
-import com.gorunjinian.vaultovich.ScriptType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -28,7 +27,7 @@ class ExtendedKeyCheckTest {
     private val fingerprint = "73c5da0a"
     private val otherMaster = DeterministicWallet.generate(MnemonicCode.toSeed(List(11) { "zoo" } + "wrong", ""))
 
-    private val wallet = KeyCheckWallet(master, KeyPath("m/84'/0'/0'"), ScriptType.P2WPKH, isTestnet = false)
+    private val wallet = SeedAccount(master, "m/84'/0'/0'")
 
     private fun publicKey(path: String, from: DeterministicWallet.ExtendedPrivateKey = master) =
         from.derivePrivateKey(KeyPath(path)).extendedPublicKey
@@ -42,7 +41,7 @@ class ExtendedKeyCheckTest {
     private fun withChecksum(descriptor: String) = "$descriptor#${Descriptor.checksum(descriptor)}"
 
     /** Through the classifier, as a scan arrives, then the check. */
-    private fun check(text: String, against: KeyCheckWallet = wallet): KeyOwnership {
+    private fun check(text: String, against: SeedAccount = wallet): KeyOwnership {
         val payload = ScanPayloadClassifier.classifyText(text)
         assertTrue("expected keys, got $payload", payload is ScannedPayload.ExtendedKeys)
         return ExtendedKeyChecker.check((payload as ScannedPayload.ExtendedKeys).keys, against).single().ownership
@@ -115,7 +114,7 @@ class ExtendedKeyCheckTest {
 
     @Test
     fun aTestnetWalletMatchesItsOwnEncoding() {
-        val testnet = KeyCheckWallet(master, KeyPath("m/84'/1'/0'"), ScriptType.P2WPKH, isTestnet = true)
+        val testnet = SeedAccount(master, "m/84'/1'/0'")
         assertEquals(account(), check(encoded("m/84'/1'/0'", DeterministicWallet.vpub), testnet))
         assertEquals(account(KeyIssue.NETWORK), check(encoded("m/84'/1'/0'", DeterministicWallet.zpub), testnet))
     }
@@ -175,7 +174,7 @@ class ExtendedKeyCheckTest {
     @Test
     fun aPassphraseMakesItAnotherSeed() {
         val withPassphrase = DeterministicWallet.generate(MnemonicCode.toSeed(words, "TREZOR"))
-        val sessionWallet = KeyCheckWallet(withPassphrase, KeyPath("m/84'/0'/0'"), ScriptType.P2WPKH, isTestnet = false)
+        val sessionWallet = SeedAccount(withPassphrase, "m/84'/0'/0'")
         // The key exported without the passphrase, under the no-passphrase fingerprint
         assertEquals(KeyOwnership.NotOurs, check("[$fingerprint/84'/0'/0']$accountZpub", sessionWallet))
     }

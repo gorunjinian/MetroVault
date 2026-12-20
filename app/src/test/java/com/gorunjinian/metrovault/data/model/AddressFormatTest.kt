@@ -17,7 +17,7 @@ class AddressFormatTest {
     fun `every format round-trips through its base path on both networks`() {
         for (format in AddressFormat.entries) {
             for (testnet in listOf(false, true)) {
-                val base = DerivationPaths.baseForFormat(format, testnet)
+                val base = DerivationPaths.account(format, testnet = testnet)
                 assertEquals(format, AddressFormat.fromPath(base))
                 assertEquals(testnet, DerivationPaths.isTestnet(base))
                 assertEquals(format.purpose, DerivationPaths.getPurpose(base))
@@ -48,7 +48,7 @@ class AddressFormatTest {
                 assertNull(format.scriptType)
             } else {
                 assertFalse(format.isSilentPayment)
-                assertEquals(DerivationPaths.getScriptType(DerivationPaths.baseForFormat(format, false)), format.scriptType)
+                assertEquals(DerivationPaths.getScriptType(DerivationPaths.account(format, testnet = false)), format.scriptType)
             }
         }
     }

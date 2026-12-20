@@ -16,10 +16,10 @@ import com.gorunjinian.bcur.registry.URKeypath
 import com.gorunjinian.bcur.registry.UROutputDescriptor
 import com.gorunjinian.bcur.registry.pathcomponent.IndexPathComponent
 import com.gorunjinian.metrovault.core.qr.AssembledQR
+import com.gorunjinian.metrovault.domain.service.bitcoin.SeedAccount
 import com.gorunjinian.metrovault.domain.service.scan.ExtendedKeyChecker
 import com.gorunjinian.metrovault.domain.service.scan.InvalidKind
 import com.gorunjinian.metrovault.domain.service.scan.KeyAddresses
-import com.gorunjinian.metrovault.domain.service.scan.KeyCheckWallet
 import com.gorunjinian.metrovault.domain.service.scan.KeyIssue
 import com.gorunjinian.metrovault.domain.service.scan.KeyOwnership
 import com.gorunjinian.metrovault.domain.service.scan.ScanPayloadClassifier
@@ -37,7 +37,6 @@ import com.gorunjinian.vaultovich.DeterministicWallet
 import com.gorunjinian.vaultovich.KeyPath
 import com.gorunjinian.vaultovich.MnemonicCode
 import com.gorunjinian.vaultovich.Script
-import com.gorunjinian.vaultovich.ScriptType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -60,7 +59,7 @@ class DescriptorWithOtherKeysTest {
     private val fingerprint = "73c5da0a"
 
     private val accountPath = KeyPath("m/86'/0'/0'")
-    private val wallet = KeyCheckWallet(ours, accountPath, ScriptType.P2TR, isTestnet = false)
+    private val wallet = SeedAccount(ours, accountPath.toString())
     private val checked = CheckedWallet("Savings", accountPath, fingerprint)
 
     private fun xpub(master: DeterministicWallet.ExtendedPrivateKey, path: String = "m/86'/0'/0'") =
@@ -343,7 +342,7 @@ class DescriptorWithOtherKeysTest {
                 KeyOwnership.SameSeed(KeyPath("m/84'/0'/0'"), emptySet()),
                 KeyOwnership.WalletAccount(emptySet())
             ),
-            ExtendedKeyChecker.check(keys, KeyCheckWallet(master, accountPath, ScriptType.P2TR, isTestnet = false)).map { it.ownership }
+            ExtendedKeyChecker.check(keys, SeedAccount(master, accountPath.toString())).map { it.ownership }
         )
     }
 }
