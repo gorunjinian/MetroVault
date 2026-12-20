@@ -76,7 +76,7 @@ It reads single codes and animated BC-UR (v1/v2), BBQr and `p1/n` codes, and wor
 
 ### 💼 Wallet Management
 - **Address Types**: Taproot (`bc1p…`), Native SegWit (`bc1q…`), Nested SegWit (`3…`), Legacy (`1…`) and Silent Payments (`sp1q…`). Switch a single-seed wallet's type, or between mainnet and testnet4, without re-importing the seed
-- **Silent Payments (BIP-352)**: dedicated SP wallets, sending to `sp1q…` from any wallet (the derived `bc1p…` output is shown for review), and spending received SP outputs (BIP-374). Only the scan key is exported to the watching wallet; the spend key never leaves the phone
+- **Silent Payments (BIP-352)**: dedicated SP wallets, sending to `sp1q…` from any single-sig wallet, which signs alone and spends only its own coins (the derived `bc1p…` output is shown for review), and spending received SP outputs (BIP-374). Only the scan key is exported to the watching wallet; the spend key never leaves the phone
 - **Passphrase Support**: optional BIP-39 passphrase, saved on the phone or kept for the session only; a Home shortcut applies a session passphrase to an existing wallet
 - **Seed Tools**: add your own entropy with dice rolls or coin flips; checksum calculator and validator
 - **BIP-85**: derive child seeds (12/24 words) and passwords from your master seed
@@ -84,7 +84,7 @@ It reads single codes and animated BC-UR (v1/v2), BBQr and `p1/n` codes, and wor
 
 ### 📝 Transaction Signing
 - **PSBT Workflow** (BIP-174 + BIP-370 v2): review and sign single-sig and multisig transactions, and finalize fully signed ones for broadcast
-- **Fee-Attack Protection**: multi-input SegWit v0 PSBTs must include their previous transactions (blocking the BIP-143 fee attack), with a "Sign Anyway" override for coordinators that leave them out
+- **Fee-Attack Protection**: multi-input SegWit v0 PSBTs must include their previous transactions (blocking the BIP-143 fee attack), with a "Sign Anyway" override for coordinators that leave them out. A silent payment has no override: its outputs are worked out from every input's script, so each must be proven
 - **Output Ownership Check**: change and self-transfer outputs are proven to be yours before you sign; an output whose derivation data claims your wallet but pays elsewhere is flagged **NOT YOURS** (multisig signing is refused)
 - **Address Verification**: confirm receive and change addresses on the trusted screen
 - **Animated QR Output**: signed PSBTs, descriptors and account exports too large for one code are shown as animated BC-UR (v1/v2) or BBQr

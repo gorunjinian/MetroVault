@@ -440,6 +440,8 @@ Each address type uses different script encoding:
 
 Inputs that match this wallet but break the policy are reported with the reason. When a multi-input PSBT lacks previous transactions, every signature is withheld unless the user chooses "Sign Anyway": without them the fee cannot be verified (the BIP-143 fee attack, CVE-2020-14199). A single-input spend signs from its witness UTXO, because the attack needs two inputs.
 
+A payment to a silent-payment address (`sp1q…`) is stricter, and "Sign Anyway" does not apply to it. Its outputs are worked out from the keys of all its inputs, as BIP-352 receivers will see them, so the wallet must be the only signer and sum every input itself. The payment is refused if any input has no UTXO data, is already finalized, is of a kind BIP-352 doesn't count, or has a script that only looks standard. With several inputs that are not all taproot, every input must also carry its previous transaction. A segwit v0 signature doesn't show which script it spends, and a coin passed off as P2WPKH could be one that receivers skip.
+
 ---
 
 ## Memory Security
