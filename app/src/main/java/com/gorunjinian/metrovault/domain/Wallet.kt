@@ -790,13 +790,10 @@ class   Wallet(context: Context) : WalletPassphrases, MultisigImportWallet {
 
     /**
      * Decides which outputs of [psbt] pay the active wallet; see [PsbtOutputClassifier].
-     * [outputAddresses] are the addresses shown for each output, in output order. They are looked
-     * for among the wallet's all at once, and only if an output isn't proven the wallet's without.
+     * [outputAddresses] are the addresses shown for each output, in output order.
      */
-    fun classifyPsbtOutputs(psbt: Psbt, outputAddresses: List<String>): List<PsbtOutputOwnership> {
-        val found by lazy { findWalletAddresses(outputAddresses.toSet()) }
-        return PsbtOutputClassifier.classify(outputAddresses, outputOwnershipCheck(psbt)) { found[it] }
-    }
+    fun classifyPsbtOutputs(psbt: Psbt, outputAddresses: List<String>): List<PsbtOutputOwnership> =
+        PsbtOutputClassifier.classify(outputAddresses, outputOwnershipCheck(psbt), ::findWalletAddresses)
 
     /**
      * vaultovich's `Psbt.verifyOutput` bound to the active wallet's account. Null when there is no
@@ -872,9 +869,9 @@ class   Wallet(context: Context) : WalletPassphrases, MultisigImportWallet {
             is AddressSource.SingleKey -> with(source.account) {
                 addressService.findAddresses(addresses, publicKey, scriptType, isTestnet)
             }
-            is AddressSource.Multisig -> addresses.mapNotNull { address ->
-                checkAddressBelongsToWallet(address)?.takeIf { it.belongs }?.let { address to it }
-            }.toMap()
+            is AddressSource.Multisig -> addresses.associateWith { address ->
+                multisigAddressService.checkAddressBelongsToMultisig(address, source.config, source.config.isTestnet())
+            }.filterValues { it.belongs }
             null -> emptyMap()
         }
 

@@ -8,18 +8,26 @@ import com.gorunjinian.metrovault.bitcoin.NetworkSpends.master
 import com.gorunjinian.metrovault.bitcoin.NetworkSpends.script
 import com.gorunjinian.metrovault.bitcoin.NetworkSpends.spend
 import com.gorunjinian.metrovault.bitcoin.NetworkSpends.stranger
+import com.gorunjinian.metrovault.core.storage.SecureStorage
 import com.gorunjinian.metrovault.data.model.AddressFormat
 import com.gorunjinian.metrovault.data.model.DerivationPaths
 import com.gorunjinian.metrovault.data.model.InputSigningRefusal
 import com.gorunjinian.metrovault.data.model.KeysElsewhere
+import com.gorunjinian.metrovault.domain.service.bitcoin.BitcoinService
 import com.gorunjinian.metrovault.domain.service.bitcoin.SeedAccount
+import com.gorunjinian.metrovault.domain.service.bitcoin.WalletSigningService
+import com.gorunjinian.metrovault.domain.service.multisig.MultisigAddressService
+import com.gorunjinian.metrovault.domain.service.multisig.MultisigChangeValidator
 import com.gorunjinian.metrovault.domain.service.psbt.InputKey
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtNetworkCheck
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtSigner
+import com.gorunjinian.metrovault.domain.service.psbt.SigningError
 import com.gorunjinian.metrovault.domain.service.psbt.SigningResult
 import com.gorunjinian.metrovault.domain.service.silentpayments.SilentPaymentWalletService
+import com.gorunjinian.metrovault.storage.RamContext
 import com.gorunjinian.vaultovich.ByteVector
 import com.gorunjinian.vaultovich.ByteVector32
+import com.gorunjinian.vaultovich.Crypto
 import com.gorunjinian.vaultovich.DataEntry
 import com.gorunjinian.vaultovich.KeyPath
 import com.gorunjinian.vaultovich.KeyPathWithMaster
@@ -28,6 +36,7 @@ import com.gorunjinian.vaultovich.Psbt
 import com.gorunjinian.vaultovich.Script
 import com.gorunjinian.vaultovich.ScriptElt
 import com.gorunjinian.vaultovich.ScriptType
+import com.gorunjinian.vaultovich.SigHash
 import com.gorunjinian.vaultovich.byteVector
 import com.gorunjinian.vaultovich.utils.Either
 import org.junit.Assert.assertEquals
@@ -115,7 +124,7 @@ class PsbtNetworkCheckTest {
         assertEquals(
             "Inputs #1 and #2: These inputs are for testnet: they need keys such as the one at " +
                 "m/84'/1'/0'/0/1. This wallet is set to mainnet, so MetroVault did not sign them. " +
-                "To sign them, switch the wallet to testnet.",
+                "To sign them, use a wallet set to testnet that signs with those keys.",
             InputSigningRefusal.describe(signed.refusals)
         )
     }
@@ -127,7 +136,8 @@ class PsbtNetworkCheckTest {
         assertEquals(InputSigningRefusal.OtherNetwork(0, "$segwit/0/1", keyIsTestnet = false), refusal)
         assertEquals(
             "Input #0: This input is for mainnet: it needs the key at m/84'/0'/0'/0/1. This wallet is " +
-                "set to testnet, so MetroVault did not sign it. To sign it, switch the wallet to mainnet.",
+                "set to testnet, so MetroVault did not sign it. To sign it, use a wallet set to mainnet " +
+                "that signs with this key.",
             refusal.message
         )
     }
@@ -244,6 +254,38 @@ class PsbtNetworkCheckTest {
     fun aTweakThatDoesNotGiveTheOutputProvesNothing() {
         for (declared in listOf(ByteVector("04".repeat(32)), ByteVector("00".repeat(32)), ByteVector("ff".repeat(32)), ByteVector("0303"), ByteVector.empty)) {
             assertEquals(declared.toHex(), emptyList<InputKey>(), check(spend(receivedCoin(true, declared)), silentPayments))
+        }
+    }
+
+    /** Signed by the silent payment wallet through `signSingleSig`, which signs received coins itself. */
+    private fun signInSilentPaymentWallet(psbt: Psbt): SigningResult =
+        WalletSigningService(SecureStorage(RamContext()), BitcoinService(), MultisigChangeValidator(MultisigAddressService()))
+            .signSingleSig(psbt, SeedAccount(master, silentPayments))
+
+    @Test
+    fun aReceivedSilentPaymentIsSignedBesideAnInputForTheOtherNetwork() {
+        // As any wallet signs its own inputs of a mixed PSBT, and names the rest
+        val psbt = spend(receivedCoin(testnet = false), coin("$segwitTestnet/0/1"))
+        val signed = signInSilentPaymentWallet(psbt) as SigningResult.Success
+        assertEquals(listOf(InputSigningRefusal.OtherNetwork(1, "$segwitTestnet/0/1", keyIsTestnet = true)), signed.refusals)
+        assertTrue("signed for the other network", signed.psbt.inputs[1].partialSigs.isEmpty())
+
+        // The signature commits to both inputs' amounts and scripts (BIP-341), so releasing it gives nothing away
+        val sighash = psbt.global.tx.hashForSigningTaprootKeyPath(0, psbt.inputs.map { it.witnessUtxo!! }, SigHash.SIGHASH_DEFAULT)
+        val outputKey = Script.pay2trOutputKey(Script.parse(psbt.inputs[0].witnessUtxo!!.publicKeyScript))!!
+        assertTrue(Crypto.verifySignatureSchnorr(sighash, signed.psbt.inputs[0].taprootKeySignature!!, outputKey))
+    }
+
+    @Test
+    fun aReceivedSilentPaymentIsStillWithheldForAnyOtherRefusal() {
+        val received = receivedCoin(testnet = false)
+        val ownOtherAccount = coin("$segwit/0/0") // This network's key, but not the open wallet's
+        val otherNetwork = coin("$segwitTestnet/0/1")
+        for (coins in listOf(arrayOf(received, ownOtherAccount), arrayOf(received, ownOtherAccount, otherNetwork), arrayOf(otherNetwork, ownOtherAccount, received))) {
+            val result = signInSilentPaymentWallet(spend(*coins)) as SigningResult.Failure
+            assertEquals(SigningError.SIGNING_FAILED, result.error)
+            assertEquals(coins.size - 1, result.refusals.size)
+            assertTrue(result.refusals.any { it is InputSigningRefusal.OutsideWallet })
         }
     }
 

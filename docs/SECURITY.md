@@ -1192,9 +1192,10 @@ change someone else's.
   network.
 - **A stateless wallet** has no saved setting, so its seed is opened again.
 
-Signing checks the network again, whatever the review showed. The test networks
-share one coin type, so MetroVault says "testnet" and can't tell which one a
-PSBT was made for.
+Signing checks the network again, whatever the review showed. When a PSBT mixes a
+single-key wallet's own inputs with inputs for the other network, the wallet signs
+its own and names the others. The test networks share one coin type, so MetroVault
+says "testnet" and can't tell which one a PSBT was made for.
 
 ---
 

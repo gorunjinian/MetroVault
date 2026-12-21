@@ -105,6 +105,23 @@ class ExtendedKeyCheckTest {
     }
 
     @Test
+    fun halfOfTheAccountKeyIsNotTheAccount() {
+        // With the wallet's public key but another chain code, a watch-only wallet would show
+        // addresses that are no one's, and the wallet's seed could not spend from them
+        val accountKey = publicKey("m/84'/0'/0'")
+        val otherKey = publicKey("m/84'/0'/1'")
+        val halves = mapOf(
+            "another chain code" to accountKey.copy(chaincode = otherKey.chaincode),
+            "another public key" to accountKey.copy(publickeybytes = otherKey.publickeybytes),
+        )
+        for ((label, forgedKey) in halves) {
+            val forged = forgedKey.encode(DeterministicWallet.zpub)
+            assertEquals(label, KeyOwnership.NotOurs, check(forged))
+            assertEquals(label, KeyOwnership.ClaimMismatch(KeyPath("m/84'/0'/0'")), check("[$fingerprint/84'/0'/0']$forged"))
+        }
+    }
+
+    @Test
     fun wrongDepthBytesDontHideTheAccount() {
         // Same key and chain code, serialized as if it were a master key
         val accountKey = publicKey("m/84'/0'/0'")

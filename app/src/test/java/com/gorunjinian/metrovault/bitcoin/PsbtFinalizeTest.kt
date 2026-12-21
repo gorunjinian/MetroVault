@@ -8,6 +8,7 @@ import com.gorunjinian.vaultovich.DeterministicWallet
 import com.gorunjinian.vaultovich.Global
 import com.gorunjinian.vaultovich.Input
 import com.gorunjinian.vaultovich.KeyPath
+import com.gorunjinian.vaultovich.OP_PUSHDATA
 import com.gorunjinian.vaultovich.OutPoint
 import com.gorunjinian.vaultovich.Output
 import com.gorunjinian.vaultovich.PrivateKey
@@ -116,6 +117,8 @@ class PsbtFinalizeTest {
 
     private fun finalizes(psbt: Psbt) = PsbtFinalizer.finalizePsbt(psbt).isRight
 
+    private fun transaction(psbt: Psbt): Transaction = (PsbtFinalizer.finalizePsbt(psbt) as Either.Right).value
+
     private fun count(psbt: Psbt) = PsbtAnalyzer.analyzeInputSignatures(psbt, 0).currentSignatures
 
     @Test
@@ -157,6 +160,28 @@ class PsbtFinalizeTest {
 
         assertTrue(finalizes(signed))
         assertTrue(PsbtAnalyzer.canFinalize(signed))
+    }
+
+    @Test
+    fun aMultisigInP2shFinalizesWithItsScripts() {
+        val multisig = Script.createMultiSigMofN(2, listOf(ours, cosignerKey.publicKey()))
+        val witnessProgram = Script.pay2wsh(multisig)
+        val nested = witnessPsbt(Script.pay2sh(witnessProgram), witnessProgram, multisig)
+        val legacy = legacyPsbt(Script.pay2sh(multisig), multisig)
+        for ((label, unsigned) in listOf("P2SH-P2WSH" to nested, "P2SH" to legacy)) {
+            assertFalse("$label with one signature", PsbtAnalyzer.canFinalize(unsigned.signedBy(ourKey)))
+            assertTrue(label, PsbtAnalyzer.canFinalize(unsigned.signedBy(ourKey, cosignerKey)))
+        }
+
+        // BIP-141: the scriptSig is exactly a push of the witness program, and the witness ends with the script
+        val nestedInput = transaction(nested.signedBy(ourKey, cosignerKey)).txIn[0]
+        assertEquals(ByteVector(Script.write(listOf(OP_PUSHDATA(Script.write(witnessProgram))))), nestedInput.signatureScript)
+        assertEquals(ByteVector(Script.write(multisig)), nestedInput.witness.stack.last())
+
+        // BIP-16: the scriptSig ends with the serialized redeem script, and there is no witness
+        val legacyInput = transaction(legacy.signedBy(ourKey, cosignerKey)).txIn[0]
+        assertEquals(OP_PUSHDATA(Script.write(multisig)), Script.parse(legacyInput.signatureScript).last())
+        assertTrue(legacyInput.witness.isNull())
     }
 
     @Test

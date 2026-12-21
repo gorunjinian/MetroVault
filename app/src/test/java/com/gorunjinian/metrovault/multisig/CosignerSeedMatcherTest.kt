@@ -146,6 +146,20 @@ class CosignerSeedMatcherTest {
     }
 
     @Test
+    fun halfOfTheListedKeyIsWrongKey() {
+        // An xpub is a public key and a chain code, and both decide the wallet's addresses. A setup
+        // with either one swapped is another wallet's, whatever the other half says
+        val halves = mapOf(
+            "another chain code" to a.account.copy(chaincode = b.account.chaincode),
+            "another public key" to a.account.copy(publickeybytes = b.account.publickeybytes),
+        )
+        for ((label, forgedKey) in halves) {
+            val forged = a.cosigner().copy(xpub = DeterministicWallet.encode(forgedKey, DeterministicWallet.tpub))
+            assertEquals(label, CosignerSeedMatch.WrongKey(forged), match(a, listOf(forged)))
+        }
+    }
+
+    @Test
     fun anUnreadableSetupKeyNeverMatches() {
         val broken = a.cosigner().copy(xpub = "not-an-xpub")
         assertEquals(CosignerSeedMatch.WrongKey(broken), match(a, listOf(broken)))

@@ -105,10 +105,10 @@ class WalletSigningService(
         }
 
         // Once the SP inputs are signed, the normal signer finding nothing else of ours (a pure
-        // silent-payment spend) is a success, which it reports explicitly. Anything it does not
-        // report as one fails the whole attempt and holds back the SP signatures too: a refusal (a
-        // missing previous transaction above all), and also an empty refusal list, which is what an
-        // exception gives.
+        // silent-payment spend), or only inputs for the other network, is a success, which it
+        // reports explicitly. Anything it does not report as one fails the whole attempt and holds
+        // back the SP signatures too: any other refusal (a missing previous transaction above all),
+        // and also an empty refusal list, which is what an exception gives.
         return when (val signed = PsbtSigner.signPsbt(received, account, trustWitnessUtxo, acceptNothingToSign = spendsReceived, scope)) {
             is Either.Right -> signed.value
             is Either.Left -> SigningResult.Failure(SigningError.SIGNING_FAILED, describeSigningFailure(signed.value), signed.value)

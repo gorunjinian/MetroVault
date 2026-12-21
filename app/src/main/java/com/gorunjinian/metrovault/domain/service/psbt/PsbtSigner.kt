@@ -27,9 +27,10 @@ internal object PsbtSigner {
      * @param trustWitnessUtxo the user's explicit override for a multi-input transaction whose
      *   segwit v0 inputs omit their previous transactions; see the policy note in the body.
      * @param acceptNothingToSign Return [psbt] unchanged, as a success, when none of its inputs is
-     *   this wallet's to sign or to refuse. For a caller that has signed inputs itself (the
-     *   silent-payment pre-stage): "nothing else to sign" is then a result, which an empty refusal
-     *   list, also what an exception gives, cannot tell apart.
+     *   this wallet's to sign or to refuse, apart from inputs for the other network, which the
+     *   success lists as refused. For a caller that has signed inputs itself (the silent-payment
+     *   pre-stage): "nothing else to sign" is then a result, which an empty refusal list, also what
+     *   an exception gives, cannot tell apart.
      * @param scope Which inputs this session may sign, and with which keys. Every key resolved for
      *   an input is checked against it before that input is signed; an input it declines is
      *   refused with its reason, and the others are still signed. An input that spends a received
@@ -153,7 +154,9 @@ internal object PsbtSigner {
                 )
             }
         }
-        if (signedInputs.isEmpty() && refusals.isEmpty() && acceptNothingToSign) return Either.Right(SigningResult.Success(psbt))
+        if (signedInputs.isEmpty() && acceptNothingToSign && refusals.all { it is InputSigningRefusal.OtherNetwork }) {
+            return Either.Right(SigningResult.Success(psbt, refusals = refusals))
+        }
         // A missing previous transaction is the one refusal the user may override. Until they do,
         // no signature may leave the device: a PSBT with some inputs signed is exactly the first
         // half of the two-round fee attack, so the attempt is reported as refused rather than as a

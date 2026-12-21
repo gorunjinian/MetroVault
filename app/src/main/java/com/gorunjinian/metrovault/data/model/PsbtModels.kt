@@ -247,7 +247,8 @@ sealed class InputSigningRefusal {
      * The input needs one of this seed's keys, but on the network the wallet isn't set to: the
      * PSBT declares it at a path with that network's coin type, the seed gives the key there, and
      * the coin is locked to it. Refused because the review shows every address for the wallet's
-     * network.
+     * network. The advice doesn't say to switch this wallet: a stateless one can't be, and another
+     * address type or account may be what holds the key.
      *
      * @property keyPath the key's path below the master key, as the PSBT declares it
      * @property keyIsTestnet the key's network; the wallet is set to the other one
@@ -262,14 +263,15 @@ sealed class InputSigningRefusal {
 
         override val detail: String
             get() = "This input is for $keyNetwork: it needs the key at $keyPath. This wallet is set to " +
-                "$walletNetwork, so MetroVault did not sign it. To sign it, switch the wallet to $keyNetwork."
+                "$walletNetwork, so MetroVault did not sign it. To sign it, use a wallet set to " +
+                "$keyNetwork that signs with this key."
 
         override val groupKey: String get() = "on $keyNetwork"
 
         override fun groupDetail(count: Int): String = if (count == 1) detail else
             "These inputs are for $keyNetwork: they need keys such as the one at $keyPath. This wallet " +
-                "is set to $walletNetwork, so MetroVault did not sign them. To sign them, switch the " +
-                "wallet to $keyNetwork."
+                "is set to $walletNetwork, so MetroVault did not sign them. To sign them, use a " +
+                "wallet set to $keyNetwork that signs with those keys."
     }
 
     data class Other(

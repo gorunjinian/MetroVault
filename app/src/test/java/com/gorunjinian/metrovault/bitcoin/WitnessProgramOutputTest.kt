@@ -257,7 +257,7 @@ class WitnessProgramOutputTest {
         val ownership = PsbtOutputClassifier.classify(
             details.outputs.map { it.address },
             { index -> psbt.verifyOutput(index, account) },
-            { address -> addressService.checkAddressBelongsToWallet(address, account.accountKey, ScriptType.P2WPKH, scanRange = 20) }
+            { addresses -> addressService.findAddresses(addresses, account.accountKey, ScriptType.P2WPKH, scanRange = 20) }
         )
         val rows = details.outputs.zip(ownership) { output, owner -> OutputWithType.of(output, owner) }
         return ownership to sendingTotal(details, rows)

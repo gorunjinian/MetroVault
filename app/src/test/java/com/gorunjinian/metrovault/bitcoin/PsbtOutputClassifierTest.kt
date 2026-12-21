@@ -41,7 +41,9 @@ class PsbtOutputClassifierTest {
     private fun found(isChange: Boolean) = AddressCheckResult(true, "m/84'/0'/0'/${if (isChange) 1 else 0}/3", 3, isChange)
 
     private fun classifyOne(verdict: OutputOwnership?, scanResult: AddressCheckResult?): PsbtOutputOwnership =
-        PsbtOutputClassifier.classify(listOf("addr"), verdict?.let { v -> { _: Int -> v } }, { scanResult }).single()
+        PsbtOutputClassifier.classify(listOf("addr"), verdict?.let { v -> { _: Int -> v } }) { addresses ->
+            scanResult?.let { found -> addresses.associateWith { found } }.orEmpty()
+        }.single()
 
     // ========== Decision table ==========
 
@@ -51,10 +53,49 @@ class PsbtOutputClassifierTest {
         val result = PsbtOutputClassifier.classify(
             listOf("addr"),
             { OutputOwnership.Ours(branch = 1, index = 7) },
-            { scanned = true; notFound }
+            { scanned = true; emptyMap() }
         )
         assertEquals(listOf(PsbtOutputOwnership.Ours(isChange = true)), result)
         assertTrue("an Ours verdict is proof; the scan must not run", !scanned)
+    }
+
+    @Test
+    fun onlyTheOutputsNotProvenAreScannedAndOnlyOnce() {
+        // For a multisig wallet each address scanned is a thousand scripts of its own
+        val verdicts = listOf(
+            OutputOwnership.Ours(branch = 1, index = 7),
+            OutputOwnership.External,
+            OutputOwnership.Mismatch("test"),
+            OutputOwnership.Ours(branch = 1, index = 1_000_000),
+            OutputOwnership.External,
+        )
+        val scans = mutableListOf<Set<String>>()
+        val result = PsbtOutputClassifier.classify(listOf("change", "payment", "claimed", "far", "unnamed"), { verdicts[it] }) {
+            scans += it
+            mapOf("unnamed" to found(true))
+        }
+        assertEquals(listOf(setOf("payment", "claimed", "unnamed")), scans)
+        assertEquals(
+            listOf(
+                PsbtOutputOwnership.Ours(isChange = true),
+                PsbtOutputOwnership.External,
+                PsbtOutputOwnership.ClaimMismatch,
+                PsbtOutputOwnership.UntrackedIndex,
+                PsbtOutputOwnership.Ours(isChange = true),
+            ),
+            result
+        )
+    }
+
+    @Test
+    fun twoOutputsToOneAddressAreEachJudged() {
+        // The declared one is proven, and the other is found by the scan
+        val result = PsbtOutputClassifier.classify(
+            listOf("addr", "addr"),
+            { if (it == 0) OutputOwnership.Ours(branch = 0, index = 3) else OutputOwnership.External },
+            { addresses -> addresses.associateWith { found(false) } }
+        )
+        assertEquals(List(2) { PsbtOutputOwnership.Ours(isChange = false) }, result)
     }
 
     @Test
@@ -91,7 +132,7 @@ class PsbtOutputClassifierTest {
 
     @Test
     fun aThrowingVerifierFallsBackToTheScan() {
-        val result = PsbtOutputClassifier.classify(listOf("addr"), { error("boom") }, { found(false) })
+        val result = PsbtOutputClassifier.classify(listOf("addr"), { error("boom") }, { mapOf("addr" to found(false)) })
         assertEquals(listOf(PsbtOutputOwnership.Ours(isChange = false)), result)
     }
 
@@ -139,7 +180,7 @@ class PsbtOutputClassifierTest {
         val result = PsbtOutputClassifier.classify(
             listOf("payment", "fake change", "change"),
             { index -> parsed.verifyOutput(index, account) },
-            { notFound }
+            { emptyMap() }
         )
 
         assertEquals(
@@ -165,7 +206,7 @@ class PsbtOutputClassifierTest {
         val result = PsbtOutputClassifier.classify(
             listOf("payment", "far change"),
             { index -> parsed.verifyOutput(index, account) },
-            { notFound }
+            { emptyMap() }
         )
 
         assertEquals(listOf(PsbtOutputOwnership.External, PsbtOutputOwnership.UntrackedIndex), result)
