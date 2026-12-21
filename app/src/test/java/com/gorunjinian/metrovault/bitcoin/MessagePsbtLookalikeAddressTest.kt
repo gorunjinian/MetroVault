@@ -1,6 +1,8 @@
 package com.gorunjinian.metrovault.bitcoin
 
 import com.gorunjinian.metrovault.domain.service.bitcoin.WalletMessageSigner
+import com.gorunjinian.metrovault.domain.service.psbt.PsbtUtils
+import com.gorunjinian.vaultovich.Base58Check
 import com.gorunjinian.vaultovich.Bip322
 import com.gorunjinian.vaultovich.Block
 import com.gorunjinian.vaultovich.ByteVector
@@ -15,8 +17,11 @@ import com.gorunjinian.vaultovich.Psbt
 import com.gorunjinian.vaultovich.Script
 import com.gorunjinian.vaultovich.utils.Either
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.util.Base64
 
 /**
  * Sign Message shows the address a scanned BIP-322 message PSBT signs for. vaultovich names it
@@ -85,6 +90,29 @@ class MessagePsbtLookalikeAddressTest {
         assertTrue("premise: vaultovich names an address for it", Bip322.parseMessagePsbt(request, chain) != null)
 
         assertTrue(WalletMessageSigner.messagePsbtRequest(request, chain).isFailure)
+    }
+
+    /**
+     * The scanner and Sign PSBT read a PSBT whose global xpub doesn't fit its path by leaving that
+     * xpub out (`PsbtUtils.readPsbt`), so Sign Message has to as well.
+     */
+    @Test
+    fun aGlobalXpubThatDoesNotFitItsPathIsNoReasonToRefuse() {
+        val bytes = Psbt.write(messageRequest(ByteVector(Script.write(Script.pay2wpkh(receiveKey))))).toByteArray()
+        val accountKey = master.derivePrivateKey(KeyPath("m/84'/0'/0'")).extendedPublicKey
+        val entry = ByteArrayOutputStream().apply {
+            write(byteArrayOf(79, 0x01) + Base58Check.decode(accountKey.encode(DeterministicWallet.xpub)).let { (prefix, key) -> byteArrayOf(prefix) + key })
+            // The key is 3 levels deep; the path written for it has 4
+            write(byteArrayOf(20) + ByteArray(20))
+        }.toByteArray()
+        val psbt = bytes.copyOfRange(0, 5) + entry + bytes.copyOfRange(5, bytes.size)
+        assertTrue("premise: vaultovich refuses it", Psbt.read(psbt) is Either.Left)
+
+        assertEquals(
+            Bip322.MessagePsbtRequest(address, message),
+            WalletMessageSigner.messagePsbtRequest(PsbtUtils.parsePsbt(Base64.getEncoder().encodeToString(psbt))!!, chain).getOrThrow()
+        )
+        assertNull(PsbtUtils.parsePsbt("not a PSBT"))
     }
 
     @Test

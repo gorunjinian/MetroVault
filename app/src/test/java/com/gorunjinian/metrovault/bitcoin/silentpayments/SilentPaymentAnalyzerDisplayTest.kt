@@ -1,10 +1,8 @@
 package com.gorunjinian.metrovault.bitcoin.silentpayments
 
-import com.gorunjinian.vaultovich.ScriptType
+import com.gorunjinian.metrovault.domain.service.bitcoin.SeedAccount
 import com.gorunjinian.metrovault.data.model.SilentPaymentError
-import com.gorunjinian.metrovault.domain.service.bitcoin.WalletSigningService
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtAnalyzer
-import com.gorunjinian.metrovault.domain.service.silentpayments.SilentPaymentDisplayContext
 import com.gorunjinian.metrovault.domain.service.silentpayments.SilentPaymentSender
 import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
 import com.gorunjinian.vaultovich.Bitcoin
@@ -37,9 +35,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Exercises the PsbtAnalyzer display glue (Option A) directly on a parsed Psbt — the public
- * `getPsbtDetails(base64, …)` entrypoint can't run on the JVM because it decodes via
- * android.util.Base64, which isn't available in unit tests.
+ * What the review shows for a silent payment: the recipient's address and the output derived for it.
  */
 class SilentPaymentAnalyzerDisplayTest {
     private val standardAddress =
@@ -49,7 +45,7 @@ class SilentPaymentAnalyzerDisplayTest {
         "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about".split(" "), ""
     )
     private val master = DeterministicWallet.generate(seed)
-    private val accountKey = master.derivePrivateKey(KeyPath("m/84'/1'/0'"))
+    private val account = SeedAccount(master, "m/84'/1'/0'")
     private val fingerprint = BitcoinUtils.computeFingerprintLong(master.publicKey)
     private val recipient = SilentPaymentAddress.decode(standardAddress)
     private val chainHash = BitcoinUtils.getChainHash(isTestnet = true)
@@ -100,9 +96,8 @@ class SilentPaymentAnalyzerDisplayTest {
     }
 
     @Test
-    fun withContextResolvesNominalAndDerivedAddresses() {
-        val context = SilentPaymentDisplayContext(master, accountKey, ScriptType.P2WPKH)
-        val result = PsbtAnalyzer.resolveSilentPaymentsForDisplay(spPsbt(), isTestnet = true, chainHash, context)
+    fun withTheAccountResolvesNominalAndDerivedAddresses() {
+        val result = PsbtAnalyzer.resolveSilentPaymentsForDisplay(spPsbt(), isTestnet = true, chainHash, account)
 
         // Nominal sp1q… (re-encoded for testnet → tsp1q…) is surfaced per output index.
         assertEquals(recipient.encode(isTestnet = true), result.nominalByIndex[0])
@@ -121,9 +116,9 @@ class SilentPaymentAnalyzerDisplayTest {
     }
 
     @Test
-    fun withoutContextShowsNoSilentPaymentAddress() {
+    fun withoutAnAccountShowsNoSilentPaymentAddress() {
         // A multisig wallet derives nothing, so an sp1q… label would vouch for the PSBT's own script
-        val result = PsbtAnalyzer.resolveSilentPaymentsForDisplay(spPsbt(), isTestnet = true, chainHash, context = null)
+        val result = PsbtAnalyzer.resolveSilentPaymentsForDisplay(spPsbt(), isTestnet = true, chainHash, account = null)
         assertTrue(result.nominalByIndex.isEmpty())
         assertTrue(result.resolutions.isEmpty())
         // Without keys we cannot derive the real output; the placeholder script is left in place.
@@ -132,20 +127,16 @@ class SilentPaymentAnalyzerDisplayTest {
 
     @Test
     fun theReviewDerivesOutputsOnlyFromKeysTheSignerUses() {
-        // The context Wallet builds carries the scope Sign PSBT signs within
-        val scope = WalletSigningService.singleSigScope("m/84'/1'/0'", messageSigning = false)
-        val context = SilentPaymentDisplayContext(master, accountKey, ScriptType.P2WPKH, scope = scope)
-
         // The wallet's own inputs still resolve
-        val own = PsbtAnalyzer.resolveSilentPaymentsForDisplay(spPsbt(), isTestnet = true, chainHash, context)
+        val own = PsbtAnalyzer.resolveSilentPaymentsForDisplay(spPsbt(), isTestnet = true, chainHash, account)
         assertEquals(expectedDerivedAddress(), own.resolutions.single().derivedOutputAddress)
 
         // An input of account 1 is not summed: the nominal address only, as signing will refuse it
         val mixed = spPsbt(listOf(walletInput(0), p2wpkhInput("m/84'/1'/1'/0/0")))
         // The refusal is the scope's, not a missing previous transaction's
-        val signer = SilentPaymentSender.resolve(mixed, master, accountKey, ScriptType.P2WPKH, isTestnet = true, scope = scope)
+        val signer = SilentPaymentSender.resolve(mixed, account, account.scope)
         assertTrue("expected InputsOutsideWallet, got $signer", (signer as? Either.Left)?.value is SilentPaymentError.InputsOutsideWallet)
-        val result = PsbtAnalyzer.resolveSilentPaymentsForDisplay(mixed, isTestnet = true, chainHash, context)
+        val result = PsbtAnalyzer.resolveSilentPaymentsForDisplay(mixed, isTestnet = true, chainHash, account)
         assertEquals(recipient.encode(isTestnet = true), result.nominalByIndex[0])
         assertTrue(result.resolutions.isEmpty())
         assertEquals(mixed.global.tx.txOut[0].publicKeyScript, result.effectiveTx.txOut[0].publicKeyScript)

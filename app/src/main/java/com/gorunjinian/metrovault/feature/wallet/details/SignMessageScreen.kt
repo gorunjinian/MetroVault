@@ -24,8 +24,10 @@ import com.gorunjinian.metrovault.core.ui.components.SegmentedToggle
 import com.gorunjinian.metrovault.core.util.SecurityUtils
 import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
 import com.gorunjinian.metrovault.feature.scan.components.ScannerView
+import com.gorunjinian.metrovault.feature.transaction.SigningSubject
 import com.gorunjinian.metrovault.feature.transaction.components.QrDensityButton
 import com.gorunjinian.metrovault.feature.transaction.components.SignedPSBTDisplay
+import com.gorunjinian.metrovault.feature.transaction.components.WrongNetwork
 import com.gorunjinian.vaultovich.MessageSigning
 
 /**
@@ -62,10 +64,15 @@ fun SignMessageScreen(
         takeScan?.invoke()?.let { viewModel.onScanHandedOver(it) }
     }
 
-    // Back gesture: close the scanner or the signed-PSBT display before leaving the screen
-    BackHandler(enabled = uiState.isScanning || uiState.showSignedPsbtDisplay) {
-        if (uiState.isScanning) viewModel.stopScanning() else viewModel.setShowSignedPsbtDisplay(false)
+    // Back closes the scanner, the network notice or the signed-PSBT display before leaving the
+    // screen. The notice stays while the wallet is switching, which has to finish.
+    val closeInnerScreen: (() -> Unit)? = when {
+        uiState.isScanning -> viewModel::stopScanning
+        uiState.wrongNetwork != null -> viewModel::dismissWrongNetwork
+        uiState.showSignedPsbtDisplay -> ({ viewModel.setShowSignedPsbtDisplay(false) })
+        else -> null
     }
+    BackHandler(enabled = closeInnerScreen != null) { closeInnerScreen?.invoke() }
 
     Scaffold(
         topBar = {
@@ -81,13 +88,7 @@ fun SignMessageScreen(
                 } else {
                     "Sign/Verify Message"
                 },
-                onBack = {
-                        when {
-                            uiState.isScanning -> viewModel.stopScanning()
-                            uiState.showSignedPsbtDisplay -> viewModel.setShowSignedPsbtDisplay(false)
-                            else -> onBack()
-                        }
-                    },
+                onBack = closeInnerScreen ?: onBack,
                 actions = {
                     // QR density control, only while the signed message PSBT is displayed
                     if (uiState.showSignedPsbtDisplay && uiState.signedDrawing != null) {
@@ -105,6 +106,7 @@ fun SignMessageScreen(
             )
         }
 
+        val wrongNetwork = uiState.wrongNetwork
         when {
             uiState.isScanning -> {
                 ScannerView(
@@ -113,6 +115,20 @@ fun SignMessageScreen(
                         viewModel.onScan(scan)
                         true
                     },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(padding)
+                )
+            }
+
+            wrongNetwork != null -> {
+                WrongNetwork(
+                    mismatch = wrongNetwork.mismatch,
+                    subject = SigningSubject.MESSAGE,
+                    isSwitching = wrongNetwork.isSwitching,
+                    error = wrongNetwork.error,
+                    onSwitch = viewModel::switchNetwork,
+                    onCancel = viewModel::dismissWrongNetwork,
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(padding)

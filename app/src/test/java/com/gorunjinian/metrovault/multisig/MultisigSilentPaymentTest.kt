@@ -118,7 +118,7 @@ class MultisigSilentPaymentTest {
     @Test
     fun theReviewDoesNotLabelAScriptThisWalletCannotDeriveWithTheSilentPaymentAddress() {
         val coordinatorScript = Script.write(Script.pay2tr(coordinator.key(0, 0).xOnly())).byteVector()
-        // A multisig wallet gives the review no keys to derive with (no SilentPaymentDisplayContext)
+        // A multisig wallet gives the review no keys to derive with (no SeedAccount)
         val shown = PsbtAnalyzer.resolveSilentPaymentsForDisplay(psbt(coordinatorScript), false, BitcoinUtils.getChainHash(false), null)
         assertTrue("sp1q… shown for the coordinator's script: ${shown.nominalByIndex}", shown.nominalByIndex.isEmpty())
         assertTrue(shown.resolutions.isEmpty())

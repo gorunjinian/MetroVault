@@ -104,7 +104,7 @@ private fun issueLine(issue: KeyIssue, key: ScannedExtendedKey, foundAt: KeyPath
     when (issue) {
         KeyIssue.NETWORK -> {
             val other = if (key.network == ScanNetwork.MAINNET) "testnet" else "mainnet"
-            val network = networkName(key.network)
+            val network = key.network.label
             "It's encoded for $network, so a watch-only wallet built from it shows $network addresses, not $other ones."
         }
         KeyIssue.ADDRESS_TYPE -> {
@@ -140,7 +140,7 @@ data class KeyFact(val label: String, val value: String, val isCode: Boolean = f
 fun ScannedExtendedKey.facts(): List<KeyFact> = listOfNotNull(
     KeyFact("Key", shortKey(xpub), isCode = true),
     originText()?.let { KeyFact("Origin", it, isCode = true) } ?: KeyFact("Origin", "Not given"),
-    KeyFact("Network", networkName(network).replaceFirstChar { it.uppercase() }),
+    KeyFact("Network", network.label.replaceFirstChar { it.uppercase() }),
     KeyFact("Type", claimedAddressType() ?: "Not stated"),
     childPath?.let { KeyFact("Derives", "/$it") }
 )
@@ -276,9 +276,3 @@ fun originText(fingerprint: String, path: KeyPath): String =
 
 /** Enough of a key to tell it apart: its first 12 and last 8 characters. */
 fun shortKey(xpub: String): String = if (xpub.length <= 24) xpub else "${xpub.take(12)}…${xpub.takeLast(8)}"
-
-private fun networkName(network: ScanNetwork): String = when (network) {
-    ScanNetwork.MAINNET -> "mainnet"
-    ScanNetwork.TESTNET -> "testnet"
-    ScanNetwork.REGTEST -> "regtest"
-}

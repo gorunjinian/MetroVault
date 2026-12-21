@@ -1,5 +1,6 @@
 package com.gorunjinian.metrovault.data.model
 
+import com.gorunjinian.metrovault.core.util.NetworkUtils
 import com.gorunjinian.vaultovich.UpdateFailure
 
 /**
@@ -16,6 +17,7 @@ data class PsbtDetails(
     // (see TransactionValidity.moneyTotal): the transaction can never be valid, and [fee] is null.
     val amountsInRange: Boolean = true,
     val virtualSize: Int,  // Transaction size in virtual bytes (vBytes)
+    val isTestnet: Boolean,  // The open wallet's network, which the addresses are written for
     val isMultisig: Boolean = false,  // Whether this is a multisig transaction
     val requiredSignatures: Int = 1,  // m in m-of-n multisig (or 1 for single-sig)
     val totalSigners: Int = 1,        // n in m-of-n multisig (or 1 for single-sig)
@@ -77,30 +79,6 @@ sealed interface PsbtOutputOwnership {
      */
     data object UntrackedIndex : PsbtOutputOwnership
 }
-
-/**
- * Result of PSBT signing operation.
- * Contains the signed PSBT and information about any alternative paths used.
- *
- * @property usedAddressLookupFallback true if Stage 3 (script-derivation fallback
- *   via buildAddressLookup) fired for any input. When true, the incoming PSBT
- *   did not correctly declare the input as belonging to this wallet via
- *   PSBT_IN_BIP32_DERIVATION — MetroVault matched it by deriving addresses
- *   from the loaded seed. Surfaces a user warning in the confirmation UI.
- * @property addressLookupInputIndices The input indices that were signed via
- *   Stage 3 fallback. Empty when `usedAddressLookupFallback` is false.
- * @property refusals Inputs that matched this wallet but which MetroVault declined to
- *   sign. Non-empty here means the PSBT is only *partially* signed — the user must be
- *   warned, since a partially-signed PSBT looks like a success otherwise.
- */
-data class SigningResult(
-    val signedPsbt: String,
-    val usedAlternativePath: Boolean,
-    val alternativePathsUsed: List<String> = emptyList(),
-    val usedAddressLookupFallback: Boolean = false,
-    val addressLookupInputIndices: List<Int> = emptyList(),
-    val refusals: List<InputSigningRefusal> = emptyList(),
-)
 
 /**
  * Why MetroVault declined to sign an input it had already matched to this wallet.
@@ -263,6 +241,37 @@ sealed class InputSigningRefusal {
         override fun groupDetail(count: Int): String = if (count == 1) detail else
             "These inputs spend scripts this wallet does not make, with keys of this wallet such as " +
                 "the key at $keyPath. MetroVault signs only this wallet's own addresses, so it refused."
+    }
+
+    /**
+     * The input needs one of this seed's keys, but on the network the wallet isn't set to: the
+     * PSBT declares it at a path with that network's coin type, the seed gives the key there, and
+     * the coin is locked to it. Refused because the review shows every address for the wallet's
+     * network. The advice doesn't say to switch this wallet: a stateless one can't be, and another
+     * address type or account may be what holds the key.
+     *
+     * @property keyPath the key's path below the master key, as the PSBT declares it
+     * @property keyIsTestnet the key's network; the wallet is set to the other one
+     */
+    data class OtherNetwork(
+        override val inputIndex: Int,
+        val keyPath: String,
+        val keyIsTestnet: Boolean,
+    ) : InputSigningRefusal() {
+        private val keyNetwork: String get() = NetworkUtils.name(keyIsTestnet)
+        private val walletNetwork: String get() = NetworkUtils.name(!keyIsTestnet)
+
+        override val detail: String
+            get() = "This input is for $keyNetwork: it needs the key at $keyPath. This wallet is set to " +
+                "$walletNetwork, so MetroVault did not sign it. To sign it, use a wallet set to " +
+                "$keyNetwork that signs with this key."
+
+        override val groupKey: String get() = "on $keyNetwork"
+
+        override fun groupDetail(count: Int): String = if (count == 1) detail else
+            "These inputs are for $keyNetwork: they need keys such as the one at $keyPath. This wallet " +
+                "is set to $walletNetwork, so MetroVault did not sign them. To sign them, use a " +
+                "wallet set to $keyNetwork that signs with those keys."
     }
 
     data class Other(

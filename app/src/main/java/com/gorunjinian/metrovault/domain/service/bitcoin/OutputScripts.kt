@@ -72,10 +72,12 @@ internal object OutputScripts {
      * of version 1 to 16 is never one, whatever its length. The answer is the same on every network.
      */
     fun isLookalike(script: ByteVector): Boolean {
-        val chainHash = Block.LivenetGenesisBlock.hash
-        if (addressOf(script, chainHash) != null) return false
-        return witnessProgram(script) != null || nominalAddressOf(script, chainHash) != null
+        if (hasAddress(script)) return false
+        return witnessProgram(script) != null || nominalAddressOf(script, Block.LivenetGenesisBlock.hash) != null
     }
+
+    /** Whether [script] has an address ([addressOf]), which it then has on every network. */
+    fun hasAddress(script: ByteVector): Boolean = addressOf(script, Block.LivenetGenesisBlock.hash) != null
 
     /**
      * The output script [address] pays on [chainHash], or null when it is not a valid address
@@ -88,6 +90,26 @@ internal object OutputScripts {
         (Bitcoin.addressToPublicKeyScript(chainHash, address) as? Either.Right)?.value
             ?.let { Script.write(it).byteVector() }
     }.getOrNull() ?: witnessScriptOf(address, chainHash)
+
+    /**
+     * The network [address] is valid on, or null when it is on none. Testnet and regtest share
+     * their Base58 prefixes, so such an address counts as testnet.
+     */
+    fun chainOf(address: String): BlockHash? =
+        listOf(Block.LivenetGenesisBlock, Block.Testnet4GenesisBlock, Block.RegtestGenesisBlock)
+            .map { it.hash }.firstOrNull { scriptOf(address, it) != null }
+
+    /**
+     * [text] in lower case when it is bech32 written all in upper case, as QR codes do to stay
+     * small; otherwise as it is. Base58 and mixed-case bech32 keep their case, which changes what
+     * the first means and makes the second invalid.
+     */
+    fun normalizeBech32Case(text: String): String {
+        val lower = text.lowercase()
+        return if (BECH32_PREFIXES.any(lower::startsWith) && text == text.uppercase()) lower else text
+    }
+
+    private val BECH32_PREFIXES = listOf("bc1", "tb1", "bcrt1", "sp1", "tsp1")
 
     private fun witnessScriptOf(address: String, chainHash: BlockHash): ByteVector? = runCatching {
         // Checks the checksum (bech32 for version 0, bech32m above), the version and the length

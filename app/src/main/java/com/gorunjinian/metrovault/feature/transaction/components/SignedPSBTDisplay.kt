@@ -174,7 +174,7 @@ fun SignedPSBTDisplay(
             }
         }
 
-        // Alternative path warning card (Stage 2 fallback)
+        // Alternative path warning card
         if (alternativePathsUsed.isNotEmpty()) {
             Spacer(modifier = Modifier.height(12.dp))
             Card(
@@ -211,14 +211,14 @@ fun SignedPSBTDisplay(
             }
         }
 
-        // Address-lookup fallback warning card (Stage 3 fallback)
+        // Address-lookup fallback warning card
         //
-        // Fires when Stage 1 (BIP-174 fingerprint match) missed for at least one
-        // input and Stage 3 (script-derivation from the wallet's own seed) had to
-        // rescue the signing. The PSBT is malformed in the sense that it doesn't
+        // Fires when the key declared for at least one input (BIP-174) could not sign
+        // it, and looking through the wallet's own addresses had to rescue the
+        // signing. The PSBT is malformed in the sense that it doesn't
         // declare which of its inputs belong to this wallet via
-        // PSBT_IN_BIP32_DERIVATION. Signing still succeeded (and the plan's Part 2
-        // fix wrote the missing derivation fields back onto the signed output), but
+        // PSBT_IN_BIP32_DERIVATION. Signing still succeeded (and the signer
+        // wrote the missing derivation fields into the signed PSBT), but
         // the user's source wallet should be fixed — otherwise every future PSBT
         // from it will also hit this fallback, and hardware wallets using strict
         // fingerprint matching (Jade, Coldcard, etc.) will reject them entirely.

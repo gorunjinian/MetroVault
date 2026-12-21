@@ -3,6 +3,7 @@ package com.gorunjinian.metrovault.multisig
 import com.gorunjinian.metrovault.data.model.CosignerInfo
 import com.gorunjinian.metrovault.data.model.MultisigConfig
 import com.gorunjinian.metrovault.data.model.MultisigScriptType
+import com.gorunjinian.metrovault.domain.service.bitcoin.SeedAccount
 import com.gorunjinian.metrovault.domain.service.multisig.MultisigAddressService
 import com.gorunjinian.metrovault.domain.service.multisig.MultisigChangeValidator
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtSigner
@@ -24,7 +25,6 @@ import com.gorunjinian.vaultovich.Satoshi
 import com.gorunjinian.vaultovich.Script
 import com.gorunjinian.vaultovich.ScriptElt
 import com.gorunjinian.vaultovich.ScriptTree
-import com.gorunjinian.vaultovich.ScriptType
 import com.gorunjinian.vaultovich.TaprootBip32DerivationPath
 import com.gorunjinian.vaultovich.Transaction
 import com.gorunjinian.vaultovich.TxId
@@ -224,10 +224,8 @@ class MultisigForeignInputTest {
     }
 
     /** Signs [psbt] with [a]'s seed, as a signing session on the account at [accountPath] does. */
-    private fun signAs(accountPath: String, psbt: Psbt, scriptType: ScriptType): Psbt {
-        val result = PsbtSigner.signParsedPsbt(
-            psbt, a.master, a.master.derivePrivateKey(KeyPath(accountPath)), scriptType, false, KeyPath(accountPath)
-        )
+    private fun signAs(accountPath: String, psbt: Psbt): Psbt {
+        val result = PsbtSigner.signPsbt(psbt, SeedAccount(a.master, accountPath))
         assertTrue("expected signatures, got $result", result is Either.Right)
         return (result as Either.Right).value.psbt
     }
@@ -240,7 +238,7 @@ class MultisigForeignInputTest {
         val spend = psbt(multisigInput(0, 3), singleSigInput(a, "m/48'/0'/0'/2'/0/2", claimed = false))
         assertEquals(MultisigChangeValidator.Result.Valid, validator.validate(spend, config()))
 
-        val signed = signAs("m/48'/0'/0'/2'", spend, ScriptType.P2WPKH)
+        val signed = signAs("m/48'/0'/0'/2'", spend)
         assertEquals(1, signed.inputs[1].partialSigs.size)
         assertEquals(1, validator.signedForeignInput(spend, signed, config()))
     }
@@ -254,7 +252,7 @@ class MultisigForeignInputTest {
             .copy(partialSigs = mapOf(b.key(path) to ByteVector("3044")))
         val spend = psbt(alreadySigned, singleSigInput(stranger, "m/84'/0'/0'/0/1"))
 
-        val signed = signAs("m/48'/0'/0'/2'", spend, ScriptType.P2WPKH)
+        val signed = signAs("m/48'/0'/0'/2'", spend)
         assertEquals(2, signed.inputs[0].partialSigs.size)
         assertNull(validator.signedForeignInput(spend, signed, config()))
     }

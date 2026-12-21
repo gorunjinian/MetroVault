@@ -2,15 +2,14 @@ package com.gorunjinian.metrovault.domain.service.psbt
 
 import com.gorunjinian.metrovault.data.model.InputSigningRefusal
 import com.gorunjinian.metrovault.domain.service.bitcoin.AddressService
+import com.gorunjinian.metrovault.domain.service.bitcoin.addressUnder
 import com.gorunjinian.vaultovich.ByteVector
-import com.gorunjinian.vaultovich.DeterministicWallet
 import com.gorunjinian.vaultovich.Input
 import com.gorunjinian.vaultovich.KeyPath
 import com.gorunjinian.vaultovich.OP_PUSHDATA
 import com.gorunjinian.vaultovich.PublicKey
 import com.gorunjinian.vaultovich.Script
 import com.gorunjinian.vaultovich.ScriptType
-import com.gorunjinian.vaultovich.silentpayments.Bip374Fields
 
 /**
  * What a single-sig wallet signs: keys on its own receive and change branches, `account/0/i` and
@@ -47,7 +46,7 @@ class SingleSigSigningScope(
      * sign input [inputIndex]; null when it may.
      */
     internal fun refusal(inputIndex: Int, input: Input, keyPath: KeyPath, publicKey: PublicKey): InputSigningRefusal? {
-        if (!onWalletBranches(keyPath)) {
+        if (keyPath.addressUnder(accountPath) == null) {
             return InputSigningRefusal.OutsideWallet(inputIndex, keyPath.toString(), accountPath.toString())
         }
         // Without its UTXO the input cannot be signed at all, and vaultovich says so
@@ -64,21 +63,7 @@ class SingleSigSigningScope(
      * receive or change branches, so checking it here would refuse the input and withhold that
      * signature.
      */
-    internal fun isReceivedSilentPayment(input: Input): Boolean =
-        input.unknown.any { it.key.size() == 1 && it.key[0] == Bip374Fields.PSBT_IN_SP_TWEAK }
-
-    /**
-     * Whether [keyPath] is `accountPath/branch/index` with branch 0 (receive) or 1 (change) and an
-     * unhardened index, where the wallet keeps its addresses. The index is not bounded: a coin at a
-     * deep index is still the wallet's own.
-     */
-    private fun onWalletBranches(keyPath: KeyPath): Boolean {
-        val account = accountPath.path
-        val path = keyPath.path
-        if (path.size != account.size + 2 || path.subList(0, account.size) != account) return false
-        val branch = path[account.size]
-        return (branch == 0L || branch == 1L) && !DeterministicWallet.isHardened(path[account.size + 1])
-    }
+    internal fun isReceivedSilentPayment(input: Input): Boolean = input.hasSilentPaymentTweak
 
     /**
      * The refusal for an input whose [scriptPubKey] is not the one the wallet makes for the key at

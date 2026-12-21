@@ -45,22 +45,8 @@ data class MultisigConfig(
     val canSignHere: Boolean
         get() = cosigners.any { it.isLocal || it.isExternal }
 
-    /**
-     * Determines if this is a testnet multisig wallet.
-     * Delegates to NetworkUtils for consistent testnet detection across the codebase.
-     */
-    fun isTestnet(): Boolean {
-        // Check any cosigner's derivation path or xpub for testnet indicators
-        for (cosigner in cosigners) {
-            if (NetworkUtils.isTestnet(
-                derivationPath = cosigner.derivationPath,
-                xpub = cosigner.xpub
-            )) {
-                return true
-            }
-        }
-        return false
-    }
+    /** Whether any cosigner's derivation path or xpub is testnet's. */
+    fun isTestnet(): Boolean = cosigners.any { NetworkUtils.isTestnet(it.derivationPath, it.xpub) }
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("m", m)

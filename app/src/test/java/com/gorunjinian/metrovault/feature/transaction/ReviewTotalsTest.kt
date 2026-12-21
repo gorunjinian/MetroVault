@@ -33,6 +33,7 @@ class ReviewTotalsTest {
         feeVerified = feeVerified,
         amountsInRange = amountsInRange,
         virtualSize = 141,
+        isTestnet = false,
     )
 
     @Test

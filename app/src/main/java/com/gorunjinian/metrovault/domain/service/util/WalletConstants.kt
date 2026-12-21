@@ -9,7 +9,7 @@ object WalletConstants {
 
     /**
      * Number of addresses to scan when looking for a matching address.
-     * Used by PsbtService for fallback address-based signing.
+     * Used by Check Address, and by signing when a PSBT does not declare its key.
      * Higher value = slower but covers wallets with more transaction history.
      */
     const val SINGLE_SIG_ADDRESS_GAP = 2000

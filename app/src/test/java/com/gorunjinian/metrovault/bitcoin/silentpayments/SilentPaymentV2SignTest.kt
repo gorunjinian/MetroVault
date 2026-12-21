@@ -1,6 +1,6 @@
 package com.gorunjinian.metrovault.bitcoin.silentpayments
 
-import com.gorunjinian.vaultovich.ScriptType
+import com.gorunjinian.metrovault.domain.service.bitcoin.SeedAccount
 import com.gorunjinian.metrovault.data.model.SilentPaymentError
 import com.gorunjinian.metrovault.domain.service.silentpayments.SilentPaymentReceiveSigner
 import com.gorunjinian.metrovault.domain.service.silentpayments.SilentPaymentSender
@@ -48,7 +48,7 @@ class SilentPaymentV2SignTest {
         "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about".split(" "), ""
     )
     private val master = DeterministicWallet.generate(seed)
-    private val accountKey = master.derivePrivateKey(KeyPath("m/84'/1'/0'"))
+    private val account = SeedAccount(master, "m/84'/1'/0'")
     private val fingerprint = BitcoinUtils.computeFingerprintLong(master.publicKey)
     private val recipient = SilentPaymentAddress.decode(standardAddress)
     private val op0 = OutPoint(TxId(ByteVector32("0101010101010101010101010101010101010101010101010101010101010101")), 0L)
@@ -87,7 +87,7 @@ class SilentPaymentV2SignTest {
         val psbt = Psbt(Global(2, tx, emptyList(), emptyList(), fallbackLocktime = 0L), listOf(input), listOf(output))
 
         // 1) Resolve: derive the real taproot output and splice its script in.
-        val resolved = (SilentPaymentSender.resolve(psbt, master, accountKey, ScriptType.P2WPKH, isTestnet = true) as Either.Right).value
+        val resolved = (SilentPaymentSender.resolve(psbt, account) as Either.Right).value
         assertTrue("SP output script must be filled after resolution", Script.isPay2tr(resolved.global.tx.txOut[0].publicKeyScript))
 
         // 2) Sign the input (must happen after resolution, since the P2WPKH sighash commits to the output script).
@@ -134,7 +134,7 @@ class SilentPaymentV2SignTest {
         fun psbt(version: Long, txModifiable: Byte?) =
             Psbt(Global(version, tx, emptyList(), emptyList(), fallbackLocktime = 0L.takeIf { version >= 2 }, txModifiable = txModifiable), listOf(input), listOf(output))
         fun resolvedFlags(version: Long, txModifiable: Byte?): Byte? =
-            (SilentPaymentSender.resolve(psbt(version, txModifiable), master, accountKey, ScriptType.P2WPKH, isTestnet = true) as Either.Right).value.global.txModifiable
+            (SilentPaymentSender.resolve(psbt(version, txModifiable), account) as Either.Right).value.global.txModifiable
 
         assertEquals(0.toByte(), resolvedFlags(2, 0b011))
         assertEquals(0.toByte(), resolvedFlags(2, null))
@@ -144,7 +144,7 @@ class SilentPaymentV2SignTest {
         assertEquals(null, resolvedFlags(0, null))
 
         // The cleared field is what the signed PSBT carries
-        val resolved = (SilentPaymentSender.resolve(psbt(2, 0b011), master, accountKey, ScriptType.P2WPKH, isTestnet = true) as Either.Right).value
+        val resolved = (SilentPaymentSender.resolve(psbt(2, 0b011), account) as Either.Right).value
         val signed = (resolved.sign(inputKey.privateKey, 0) as Either.Right).value.psbt
         val reread = (Psbt.read(Psbt.write(signed).toByteArray()) as Either.Right).value
         assertEquals(0.toByte(), reread.global.txModifiable)
@@ -177,7 +177,7 @@ class SilentPaymentV2SignTest {
         )
         val psbt = Psbt(Global(2, tx, emptyList(), emptyList(), fallbackLocktime = 0L), listOf(input), listOf(output))
 
-        val resolved = (SilentPaymentSender.resolve(psbt, master, accountKey, ScriptType.P2WPKH, isTestnet = true) as Either.Right).value
+        val resolved = (SilentPaymentSender.resolve(psbt, account) as Either.Right).value
 
         // The verifier sums the public keys it extracts from the (final) witnesses — here one P2WPKH key.
         val summedPubKey = pub
@@ -203,7 +203,7 @@ class SilentPaymentV2SignTest {
         )
 
         // Re-resolving must replace the proof entries, not duplicate them (drongo rejects duplicate keys).
-        val reResolved = (SilentPaymentSender.resolve(resolved, master, accountKey, ScriptType.P2WPKH, isTestnet = true) as Either.Right).value
+        val reResolved = (SilentPaymentSender.resolve(resolved, account) as Either.Right).value
         assertEquals(1, reResolved.global.silentPaymentEcdhShares.size)
         assertEquals(1, reResolved.global.silentPaymentDleqProofs.size)
         assertEquals("ECDH share must be deterministic across re-resolution", share, reResolved.global.silentPaymentEcdhShares[recipient.scanPubKey])
@@ -248,17 +248,17 @@ class SilentPaymentV2SignTest {
         )
 
         // Without the spend key the input is unresolvable (the pre-fix failure mode).
-        val withoutKey = SilentPaymentSender.resolve(psbt, master, accountKey, ScriptType.P2WPKH, isTestnet = true)
+        val withoutKey = SilentPaymentSender.resolve(psbt, account)
         assertTrue(withoutKey is Either.Left && withoutKey.value is SilentPaymentError.MissingPrivateKey)
 
         // A wrong tweak must be rejected before any derivation output is produced.
         val badTweak = ByteVector32("0404040404040404040404040404040404040404040404040404040404040404")
         val badInput = input.copy(unknown = listOf(DataEntry(ByteVector("20"), ByteVector(badTweak.toByteArray()))))
-        val mismatch = SilentPaymentSender.resolve(psbt.copy(inputs = listOf(badInput)), master, accountKey, ScriptType.P2WPKH, isTestnet = true, spendPrivateKey = spendKey)
+        val mismatch = SilentPaymentSender.resolve(psbt.copy(inputs = listOf(badInput)), SeedAccount(master, "m/352'/1'/0'"))
         assertTrue(mismatch is Either.Left && mismatch.value is SilentPaymentError.TweakMismatch)
 
         // With the spend key: both SP outputs derive, change is untouched.
-        val resolved = (SilentPaymentSender.resolve(psbt, master, accountKey, ScriptType.P2WPKH, isTestnet = true, spendPrivateKey = spendKey) as Either.Right).value
+        val resolved = (SilentPaymentSender.resolve(psbt, SeedAccount(master, "m/352'/1'/0'")) as Either.Right).value
         assertTrue(Script.isPay2tr(resolved.global.tx.txOut[0].publicKeyScript))
         assertTrue(Script.isPay2tr(resolved.global.tx.txOut[1].publicKeyScript))
         assertTrue("same-address outputs must derive distinct scripts (k=0 vs k=1)",

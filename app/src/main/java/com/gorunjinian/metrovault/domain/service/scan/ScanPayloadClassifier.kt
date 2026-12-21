@@ -18,13 +18,13 @@ import com.gorunjinian.metrovault.core.qr.AssembledQR
 import com.gorunjinian.metrovault.core.qr.OutputFormat
 import com.gorunjinian.metrovault.core.qr.SeedQRUtils
 import com.gorunjinian.metrovault.core.qr.URDescriptors
+import com.gorunjinian.metrovault.domain.service.bitcoin.OutputScripts
 import com.gorunjinian.metrovault.domain.service.bitcoin.SignMessageRequest
+import com.gorunjinian.metrovault.domain.service.bitcoin.isTestnetCoinType
 import com.gorunjinian.metrovault.domain.service.multisig.MultisigDescriptorParser
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtUtils
 import com.gorunjinian.vaultovich.BIP39Wordlist
 import com.gorunjinian.vaultovich.Bip322
-import com.gorunjinian.vaultovich.Bitcoin
-import com.gorunjinian.vaultovich.Block
 import com.gorunjinian.vaultovich.Crypto
 import com.gorunjinian.vaultovich.Descriptor
 import com.gorunjinian.vaultovich.DeterministicWallet
@@ -32,7 +32,6 @@ import com.gorunjinian.vaultovich.MnemonicCode
 import com.gorunjinian.vaultovich.ScriptType
 import com.gorunjinian.vaultovich.ScriptWitness
 import com.gorunjinian.vaultovich.Transaction
-import com.gorunjinian.vaultovich.utils.Either
 import java.math.BigDecimal
 import java.net.URLDecoder
 import java.nio.ByteBuffer
@@ -302,18 +301,20 @@ object ScanPayloadClassifier {
         )
 
         val base64 = Base64.getEncoder().encodeToString(bytes)
-        val fingerprints = psbt.inputs.flatMap { input ->
-            input.derivationPaths.values.map { it.masterKeyFingerprint } +
-                input.taprootDerivationPaths.values.map { it.masterKeyFingerprint }
-        }.mapTo(mutableSetOf()) { Descriptor.formatFingerprint(it) }
+        val origins = psbt.inputs.flatMap { input ->
+            input.derivationPaths.values.map { it.masterKeyFingerprint to it.keyPath } +
+                input.taprootDerivationPaths.values.map { it.masterKeyFingerprint to it.keyPath }
+        }
+        val fingerprints = origins.mapTo(mutableSetOf()) { (fingerprint, _) -> Descriptor.formatFingerprint(fingerprint) }
+        val claimedNetwork = origins.mapNotNull { (_, path) -> path.isTestnetCoinType() }.distinct().singleOrNull()?.let(ScanNetwork::of)
 
         val isMessageRequest = psbt.global.unknown.any {
             it.key.size() == 1 && it.key[0] == Bip322.PSBT_GLOBAL_GENERIC_SIGNED_MESSAGE
         }
         return if (isMessageRequest) {
-            ScannedPayload.MessagePsbt(base64, replyFormat, fingerprints)
+            ScannedPayload.MessagePsbt(base64, replyFormat, fingerprints, claimedNetwork)
         } else {
-            ScannedPayload.Psbt(base64, replyFormat, fingerprints)
+            ScannedPayload.Psbt(base64, replyFormat, fingerprints, claimedNetwork)
         }
     }
 
@@ -321,12 +322,12 @@ object ScanPayloadClassifier {
 
     private fun classifyBip21(uri: String): ScannedPayload {
         val rest = uri.substring(BIP21_SCHEME.length)
-        val target = normalizeBech32Case(rest.substringBefore('?').trim())
+        val target = OutputScripts.normalizeBech32Case(rest.substringBefore('?').trim())
         val params = parseQuery(rest.substringAfter('?', ""))
 
         if (target.isEmpty()) {
             // BIP-352 lets a payment link carry only a silent payment address.
-            val sp = params["sp"]?.let { normalizeBech32Case(it.trim()) }
+            val sp = params["sp"]?.let { OutputScripts.normalizeBech32Case(it.trim()) }
                 ?: return ScannedPayload.Invalid(InvalidKind.ADDRESS, "This bitcoin: link has no address.")
             return silentPaymentAddress(sp)
                 ?: ScannedPayload.Invalid(InvalidKind.ADDRESS, "This bitcoin: link has an invalid silent payment address.")
@@ -348,7 +349,7 @@ object ScanPayloadClassifier {
 
     /** A bare address, or null when [token] isn't one (so later checks can claim it). */
     private fun classifyAddress(token: String): ScannedPayload? {
-        val candidate = normalizeBech32Case(token)
+        val candidate = OutputScripts.normalizeBech32Case(token)
         if (looksLikeSilentPayment(candidate)) {
             return silentPaymentAddress(candidate)
                 ?: ScannedPayload.Invalid(InvalidKind.ADDRESS, "This silent payment address is invalid.")
@@ -357,9 +358,8 @@ object ScanPayloadClassifier {
         return addressNetwork(candidate)?.let { ScannedPayload.Address(candidate, it) }
     }
 
-    private fun addressNetwork(address: String): ScanNetwork? = ADDRESS_CHAINS.firstOrNull { (_, chainHash) ->
-        Bitcoin.addressToPublicKeyScript(chainHash, address) is Either.Right
-    }?.first
+    private fun addressNetwork(address: String): ScanNetwork? =
+        OutputScripts.chainOf(address)?.let { chain -> ScanNetwork.entries.first { it.chainHash == chain } }
 
     private fun looksLikeSilentPayment(candidate: String): Boolean {
         val lower = candidate.lowercase()
@@ -380,13 +380,6 @@ object ScanPayloadClassifier {
             scanPubKeyHex = decoded.scanPubKey.value.toHex().lowercase(),
             spendPubKeyHex = decoded.spendPubKey.value.toHex().lowercase()
         )
-    }
-
-    /** Bech32 is case-insensitive and QR alphanumeric mode is upper case; Base58 is left alone. */
-    private fun normalizeBech32Case(candidate: String): String {
-        val lower = candidate.lowercase()
-        val isBech32 = BECH32_PREFIXES.any { lower.startsWith(it) }
-        return if (isBech32 && candidate == candidate.uppercase()) lower else candidate
     }
 
     private fun parseQuery(query: String): Map<String, String> {
@@ -525,11 +518,7 @@ object ScanPayloadClassifier {
                 xpub = expression.groupValues[3],
                 fingerprint = fingerprint,
                 derivationPath = origin?.path,
-                network = if (hdKey.useInfo?.resolvedNetwork == CryptoCoinInfo.Network.TESTNET) {
-                    ScanNetwork.TESTNET
-                } else {
-                    ScanNetwork.MAINNET
-                },
+                network = ScanNetwork.of(testnet = hdKey.useInfo?.resolvedNetwork == CryptoCoinInfo.Network.TESTNET),
                 childPath = expression.groupValues[4].removePrefix("/").ifEmpty { null }
             )
         }
@@ -764,12 +753,6 @@ object ScanPayloadClassifier {
     /** The smallest real transaction (one input, one output) is about 60 bytes. */
     private const val MIN_TRANSACTION_HEX_LENGTH = 120
 
-    private val ADDRESS_CHAINS = listOf(
-        ScanNetwork.MAINNET to Block.LivenetGenesisBlock.hash,
-        ScanNetwork.TESTNET to Block.Testnet4GenesisBlock.hash,
-        ScanNetwork.REGTEST to Block.RegtestGenesisBlock.hash
-    )
-    private val BECH32_PREFIXES = listOf("bc1", "tb1", "bcrt1", "sp1", "tsp1")
     private val SINGLE_SIG_SCRIPTS = mapOf(
         "pkh(" to ScriptType.P2PKH,
         "wpkh(" to ScriptType.P2WPKH,

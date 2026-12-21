@@ -2,7 +2,6 @@ package com.gorunjinian.metrovault.bitcoin
 
 import com.gorunjinian.metrovault.data.model.PsbtOutput
 import com.gorunjinian.metrovault.data.model.PsbtOutputOwnership
-import com.gorunjinian.metrovault.domain.service.bitcoin.AddressCheckResult
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtOutputClassifier
 import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
 import com.gorunjinian.metrovault.feature.transaction.components.OutputWithType
@@ -40,10 +39,8 @@ import org.junit.Test
  */
 class PsbtOutputUntrackedIndexTest {
 
-    private val notFound = AddressCheckResult(false, null, null, null)
-
     private fun classifyOne(verdict: OutputOwnership): PsbtOutputOwnership =
-        PsbtOutputClassifier.classify(listOf("addr"), { verdict }, { notFound }).single()
+        PsbtOutputClassifier.classify(listOf("addr"), { verdict }, { emptyMap() }).single()
 
     @Test
     fun oursAtOrPastTheIndexLimitIsUntrackedNotChange() {
@@ -93,7 +90,7 @@ class PsbtOutputUntrackedIndexTest {
         val result = PsbtOutputClassifier.classify(
             listOf("payment", "far change"),
             { index -> psbt.verifyOutput(index, account) },
-            { notFound }
+            { emptyMap() }
         )
 
         assertEquals(listOf(PsbtOutputOwnership.External, PsbtOutputOwnership.UntrackedIndex), result)

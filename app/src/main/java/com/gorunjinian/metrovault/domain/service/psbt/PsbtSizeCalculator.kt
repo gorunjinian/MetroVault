@@ -200,8 +200,8 @@ internal object PsbtSizeCalculator {
         partialSigs: Map<PublicKey, ByteVector>
     ): InputSizeResult {
         if (witnessScript != null) {
-            val (isMultisig, m, _) = PsbtAnalyzer.parseMultisigScript(witnessScript)
-            if (isMultisig) {
+            val m = MultisigScript.of(witnessScript)?.required
+            if (m != null) {
                 val witnessScriptSize = Script.write(witnessScript).size
                 val witnessSize = calculateMultisigWitnessSize(m, partialSigs, witnessScriptSize)
                 val baseWeight = 41 * 4
@@ -235,8 +235,8 @@ internal object PsbtSizeCalculator {
             if (redeemScript.size == 2 && Script.isPay2wsh(redeemScript)) {
                 val witnessScript = input.witnessScript
                 if (witnessScript != null) {
-                    val (isMultisig, m, _) = PsbtAnalyzer.parseMultisigScript(witnessScript)
-                    if (isMultisig) {
+                    val m = MultisigScript.of(witnessScript)?.required
+                    if (m != null) {
                         val witnessScriptSize = Script.write(witnessScript).size
                         val witnessSize = calculateMultisigWitnessSize(m, input.partialSigs, witnessScriptSize)
                         // scriptSig: push of 34-byte P2WSH redeem script = 35 bytes
@@ -261,8 +261,8 @@ internal object PsbtSizeCalculator {
         partialSigs: Map<PublicKey, ByteVector>
     ): InputSizeResult {
         if (redeemScript != null) {
-            val (isMultisig, m, _) = PsbtAnalyzer.parseMultisigScript(redeemScript)
-            if (isMultisig) {
+            val m = MultisigScript.of(redeemScript)?.required
+            if (m != null) {
                 val redeemScriptSize = Script.write(redeemScript).size
                 val sigSizes = computeSignatureSizes(m, partialSigs)
                 // scriptSig: OP_0(1) + m×(push_prefix(1) + sig) + push_prefix + redeemScript

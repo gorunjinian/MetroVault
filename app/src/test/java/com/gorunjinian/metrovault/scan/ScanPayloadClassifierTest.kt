@@ -17,10 +17,12 @@ import com.gorunjinian.bcur.registry.UROutputDescriptor
 import com.gorunjinian.bcur.registry.pathcomponent.IndexPathComponent
 import com.gorunjinian.bcur.registry.pathcomponent.PairPathComponent
 import com.gorunjinian.bcur.registry.pathcomponent.WildcardPathComponent
+import com.gorunjinian.metrovault.bitcoin.NetworkSpends
 import com.gorunjinian.metrovault.core.qr.AssembledQR
 import com.gorunjinian.metrovault.core.qr.OutputFormat
 import com.gorunjinian.metrovault.core.qr.QRFrameAssembler
 import com.gorunjinian.metrovault.core.qr.SeedQRUtils
+import com.gorunjinian.metrovault.domain.service.bitcoin.OutputScripts
 import com.gorunjinian.metrovault.domain.service.scan.InvalidKind
 import com.gorunjinian.metrovault.domain.service.multisig.MultisigSetupFormat
 import com.gorunjinian.metrovault.domain.service.scan.ScanNetwork
@@ -205,6 +207,24 @@ class ScanPayloadClassifierTest {
     }
 
     @Test
+    fun aPsbtClaimsTheNetworkItsCoinTypesAgreeOn() {
+        fun claimed(vararg paths: String) = text(
+            Base64.getEncoder().encodeToString(Psbt.write(NetworkSpends.spend(*paths.map { NetworkSpends.coin(it) }.toTypedArray())).toByteArray())
+        ).expect<ScannedPayload.Psbt>().claimedNetwork
+
+        assertEquals(ScanNetwork.TESTNET, claimed("m/84'/1'/0'/0/0", "m/49'/1'/2'/0/0"))
+        assertEquals(ScanNetwork.MAINNET, claimed("m/84'/0'/0'/0/0"))
+        assertEquals("a path without a coin type says nothing", ScanNetwork.TESTNET, claimed("m/84'/1'/0'/0/0", "m/45'/0/0"))
+        assertEquals(null, claimed("m/45'/0/0"))
+        assertEquals(null, claimed("m/84'/1'/0'/0/0", "m/84'/0'/0'/0/0"))
+        assertEquals(null, claimed("m/84'/2'/0'/0/0"))
+        assertEquals(null, text(Base64.getEncoder().encodeToString(spendPsbt(withDerivation = false))).expect<ScannedPayload.Psbt>().claimedNetwork)
+
+        val message = scan(ur("crypto-psbt", messagePsbt())).expect<ScannedPayload.MessagePsbt>()
+        assertTrue("a message request says too", message.claimedNetwork != null)
+    }
+
+    @Test
     fun hexPsbtIsReencodedAsBase64() {
         val bytes = spendPsbt()
         val psbt = text(bytes.hex()).expect<ScannedPayload.Psbt>()
@@ -303,6 +323,21 @@ class ScanPayloadClassifierTest {
     @Test
     fun upperCaseBech32IsNormalizedToLowerCase() {
         assertEquals(mainnetAddress, text(mainnetAddress.uppercase()).expect<ScannedPayload.Address>().address)
+    }
+
+    /** Witness programs vaultovich doesn't decode: pay-to-anchor, and the longest BIP-141 allows. */
+    @Test
+    fun everyValidSegwitAddressIsAnAddress() {
+        val longest = ByteVector("5128" + "02".repeat(40))
+        val addresses = listOf("bc1pfeessrawgf" to ScanNetwork.MAINNET, "tb1pfees9rn5nz" to ScanNetwork.TESTNET) +
+            listOf(mainnet to ScanNetwork.MAINNET, testnet to ScanNetwork.TESTNET).map { (chain, network) ->
+                OutputScripts.addressOf(longest, chain)!! to network
+            }
+        for ((address, network) in addresses) {
+            assertEquals(ScannedPayload.Address(address, network), text(address))
+            assertEquals(ScannedPayload.Address(address, network), text(address.uppercase()))
+            assertEquals(address, text("bitcoin:$address").expect<ScannedPayload.Address>().address)
+        }
     }
 
     @Test

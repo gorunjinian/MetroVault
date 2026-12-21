@@ -1,6 +1,7 @@
 package com.gorunjinian.metrovault.bitcoin
 
 import com.gorunjinian.metrovault.data.model.InputSigningRefusal
+import com.gorunjinian.metrovault.domain.service.bitcoin.SeedAccount
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtSigner
 import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
 import com.gorunjinian.vaultovich.ByteVector
@@ -17,7 +18,6 @@ import com.gorunjinian.vaultovich.Psbt
 import com.gorunjinian.vaultovich.PublicKey
 import com.gorunjinian.vaultovich.Satoshi
 import com.gorunjinian.vaultovich.Script
-import com.gorunjinian.vaultovich.ScriptType
 import com.gorunjinian.vaultovich.SigHash
 import com.gorunjinian.vaultovich.Transaction
 import com.gorunjinian.vaultovich.TxId
@@ -44,7 +44,7 @@ class PsbtSignerNothingToSignTest {
         )
     )
     private val accountPath = KeyPath("m/84'/0'/0'")
-    private val accountKey = master.derivePrivateKey(accountPath)
+    private val account = SeedAccount(master, "m/84'/0'/0'")
     private val fingerprint = BitcoinUtils.computeFingerprintLong(master.publicKey)
     private val ourKey: PublicKey = master.derivePrivateKey(KeyPath("m/84'/0'/0'/0/0")).publicKey
     private val strangerKey: PublicKey = DeterministicWallet.generate(ByteArray(32) { 3 }).publicKey
@@ -65,10 +65,7 @@ class PsbtSignerNothingToSignTest {
         return Psbt(Global(0, tx, emptyList(), emptyList()), listOf(input), listOf(Output.UnspecifiedOutput(emptyMap(), null, emptyMap(), emptyList())))
     }
 
-    private fun sign(psbt: Psbt, acceptNothingToSign: Boolean) = PsbtSigner.signParsedPsbt(
-        psbt, master, accountKey, ScriptType.P2WPKH,
-        isTestnet = false, accountPath = accountPath, acceptNothingToSign = acceptNothingToSign,
-    )
+    private fun sign(psbt: Psbt, acceptNothingToSign: Boolean) = PsbtSigner.signPsbt(psbt, account, acceptNothingToSign = acceptNothingToSign)
 
     @Test
     fun nothingOfOursIsAnEmptyRefusalListByDefault() {
@@ -101,14 +98,5 @@ class PsbtSignerNothingToSignTest {
 
         assertTrue("expected a signature: $result", result is Either.Right)
         assertTrue((result as Either.Right).value.psbt.inputs[0].partialSigs.containsKey(ourKey))
-    }
-
-    @Test
-    fun aPsbtThatCannotBeReadIsStillAFailure() {
-        val result = PsbtSigner.signPsbt(
-            "not a PSBT", master, accountKey, ScriptType.P2WPKH,
-            isTestnet = false, accountPath = accountPath, acceptNothingToSign = true,
-        )
-        assertEquals(Either.Left(emptyList<InputSigningRefusal>()), result)
     }
 }

@@ -1,11 +1,10 @@
 package com.gorunjinian.metrovault.domain.service.scan
 
-import com.gorunjinian.metrovault.core.util.NetworkUtils
 import com.gorunjinian.metrovault.data.model.WalletFeature
 import com.gorunjinian.metrovault.data.model.WalletKind
 import com.gorunjinian.metrovault.data.model.WalletMetadata
 import com.gorunjinian.metrovault.data.model.WalletProfile
-import com.gorunjinian.vaultovich.DeterministicWallet
+import com.gorunjinian.metrovault.domain.service.bitcoin.isTestnetCoinType
 
 /**
  * A wallet as the router sees it: only what deciding where a scan goes needs. Built from stored
@@ -30,8 +29,6 @@ data class ScanWallet(
     companion object {
         fun of(metadata: WalletMetadata): ScanWallet {
             val config = metadata.multisigConfig
-            // A multisig's derivationPath is a display label ("multisig/2of3"); its cosigners carry the chain.
-            val isTestnet = config?.isTestnet() ?: NetworkUtils.isTestnetPath(metadata.derivationPath)
             val fingerprints = (
                 listOf(metadata.masterFingerprint) +
                     config?.localKeyFingerprints.orEmpty() +
@@ -42,7 +39,7 @@ data class ScanWallet(
             return ScanWallet(
                 id = metadata.id,
                 profile = WalletProfile.of(metadata),
-                isTestnet = isTestnet,
+                isTestnet = metadata.isTestnet(),
                 fingerprints = fingerprints,
                 silentPaymentScanPubKey = metadata.silentPaymentScanPubKey.lowercase(),
                 silentPaymentSpendPubKey = metadata.silentPaymentSpendPubKey.lowercase()
@@ -67,7 +64,10 @@ sealed interface WalletTarget {
     /** The wallet the scanner was opened from. */
     data object ActiveWallet : WalletTarget
 
-    /** Exactly one stored wallet holds a key the payload names. */
+    /**
+     * Exactly one stored wallet holds a key the payload names, or several do and one alone is on
+     * the network the payload claims.
+     */
     data class Resolved(val walletId: String) : WalletTarget
 
     /** The user picks from [walletIds], never empty, in vault order. */
@@ -191,10 +191,14 @@ sealed interface ScanAction {
 class ScanRouter(private val seedFingerprint: (List<String>) -> String?) {
 
     fun route(payload: ScannedPayload, context: ScanContext): ScanAction = when (payload) {
-        is ScannedPayload.Psbt -> routeWalletAction(payload, context, payload.inputFingerprints, PSBT_SIGNING) { target, match ->
+        is ScannedPayload.Psbt -> routeWalletAction(
+            payload, context, payload.inputFingerprints, PSBT_SIGNING, claimedNetwork = payload.claimedNetwork
+        ) { target, match ->
             ScanAction.SignPsbt(payload, target, match)
         }
-        is ScannedPayload.MessagePsbt -> routeWalletAction(payload, context, payload.inputFingerprints, MESSAGE_PSBT_SIGNING) { target, match ->
+        is ScannedPayload.MessagePsbt -> routeWalletAction(
+            payload, context, payload.inputFingerprints, MESSAGE_PSBT_SIGNING, claimedNetwork = payload.claimedNetwork
+        ) { target, match ->
             ScanAction.SignMessagePsbt(payload, target, match)
         }
         is ScannedPayload.SignRequest -> routeWalletAction(payload, context, emptySet(), textRequestSigning(payload)) { target, _ ->
@@ -235,6 +239,9 @@ class ScanRouter(private val seedFingerprint: (List<String>) -> String?) {
     )
 
     /**
+     * @param claimedNetwork The network the payload claims to be for, without proof. When several
+     *   stored wallets hold its keys and one alone is on that network, it goes to that one. It never
+     *   refuses a wallet: the open wallet checks the claim.
      * @param noWalletAction What to do instead when, from Home, no stored wallet can take it
      * @param noMatchAction What to do instead of offering every wallet when, from Home, the payload
      *   names fingerprints and none of the wallets that can take it has one
@@ -244,6 +251,7 @@ class ScanRouter(private val seedFingerprint: (List<String>) -> String?) {
         context: ScanContext,
         fingerprints: Set<String>,
         eligibility: Eligibility,
+        claimedNetwork: ScanNetwork? = null,
         noWalletAction: (() -> ScanAction)? = null,
         noMatchAction: (() -> ScanAction)? = null,
         action: (WalletTarget, KeyMatch) -> ScanAction
@@ -274,7 +282,12 @@ class ScanRouter(private val seedFingerprint: (List<String>) -> String?) {
             0 -> noMatchAction?.invoke()
                 ?: action(WalletTarget.Choose(eligible.ids(), ChooseReason.NO_MATCH), KeyMatch.NOT_MATCHED)
             1 -> action(WalletTarget.Resolved(matched.single().id!!), KeyMatch.MATCHED)
-            else -> action(WalletTarget.Choose(matched.ids(), ChooseReason.SEVERAL_MATCH), KeyMatch.MATCHED)
+            else -> {
+                val onNetwork = claimedNetwork?.let { network -> matched.filter { it.acceptsNetwork(network) } }?.singleOrNull()
+                val target = onNetwork?.let { WalletTarget.Resolved(it.id!!) }
+                    ?: WalletTarget.Choose(matched.ids(), ChooseReason.SEVERAL_MATCH)
+                action(target, KeyMatch.MATCHED)
+            }
         }
     }
 
@@ -328,11 +341,7 @@ class ScanRouter(private val seedFingerprint: (List<String>) -> String?) {
 
         fun textRequestSigning(payload: ScannedPayload.SignRequest): Eligibility {
             // The requester derived its address from this path, so its coin type fixes the chain.
-            val network = when (payload.request.keyPath.path.getOrNull(1)) {
-                DeterministicWallet.hardened(0) -> ScanNetwork.MAINNET
-                DeterministicWallet.hardened(1) -> ScanNetwork.TESTNET
-                else -> null
-            }
+            val network = payload.request.keyPath.isTestnetCoinType()?.let(ScanNetwork::of)
             return Eligibility(
                 emptyReason = NO_WALLET_TO_SIGN_MESSAGES,
                 noWalletReason = "None of your wallets can sign this request."
@@ -375,12 +384,5 @@ class ScanRouter(private val seedFingerprint: (List<String>) -> String?) {
             val walletNetwork = if (network == ScanNetwork.MAINNET) "testnet" else "mainnet"
             return "This is a ${network.label} $what, but this wallet is on $walletNetwork."
         }
-
-        val ScanNetwork.label: String
-            get() = when (this) {
-                ScanNetwork.MAINNET -> "mainnet"
-                ScanNetwork.TESTNET -> "testnet"
-                ScanNetwork.REGTEST -> "regtest"
-            }
     }
 }

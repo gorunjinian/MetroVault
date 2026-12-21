@@ -1165,6 +1165,38 @@ Behavior:
           │                                        │
 ```
 
+### Mainnet and Testnet Transactions
+
+Nothing in a PSBT says which network it is for. The wallet's own setting
+decides the network every address is shown on and every key is taken from, and
+a wallet never signs with a key of the other network.
+
+The key paths a coordinator writes into a PSBT carry a hint: the coin type of
+BIP-44, `0'` for mainnet and `1'` for the test networks. MetroVault treats it as
+a claim. It can refuse, explain, or pick between two wallets that hold the same
+key, but it never decides the network a transaction is shown or signed on.
+Otherwise a PSBT could turn a test into a payment with real bitcoin.
+
+When an open wallet meets a PSBT for the other network, it first proves the
+claim: the wallet's seed gives the declared key at the declared path, and the
+coin is locked to that key. A coin with no declared key is looked up among the
+wallet's addresses on the other network instead. A multisig wallet compares its
+setup's cosigner keys. Then a message takes the place of the review, which would
+otherwise write the addresses for the wrong network and call the wallet's own
+change someone else's.
+
+- **A saved single-key wallet** can be switched there, after a confirmation. It
+  stays on the new network until it is switched back. Nothing switches by itself,
+  and the PSBT is read again from the start afterwards.
+- **A multisig wallet** can't be switched, since its cosigner keys are for one
+  network.
+- **A stateless wallet** has no saved setting, so its seed is opened again.
+
+Signing checks the network again, whatever the review showed. When a PSBT mixes a
+single-key wallet's own inputs with inputs for the other network, the wallet signs
+its own and names the others. The test networks share one coin type, so MetroVault
+says "testnet" and can't tell which one a PSBT was made for.
+
 ---
 
 ## PSBT Files

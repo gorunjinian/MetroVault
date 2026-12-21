@@ -19,6 +19,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.gorunjinian.metrovault.data.model.PsbtDetails
+import com.gorunjinian.metrovault.feature.wallet.list.WalletBadge
 
 /** Shown for a total past 21 million BTC, which no valid transaction has. */
 private const val OUT_OF_RANGE = "Out of range"
@@ -27,6 +28,7 @@ private const val OUT_OF_RANGE = "Out of range"
 * Transaction confirmation component for reviewing PSBT details before signing.
  *
  * Displays:
+ * - The network the transaction is shown for, which is the wallet's
  * - Inputs with addresses/UTXOs and amounts
  * - Outputs labeled CHANGE or RECEIVE when the address belongs to this wallet, NOT YOURS when
  *   the PSBT claims an output for this wallet that does not derive from its keys, and UNTRACKED
@@ -102,6 +104,14 @@ fun TransactionConfirmation(
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold
             )
+
+            // Always said, mainnet too: the addresses below are the only other sign of it
+            Spacer(modifier = Modifier.height(4.dp))
+            if (psbtDetails.isTestnet) {
+                WalletBadge("Testnet", MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
+            } else {
+                WalletBadge("Mainnet", MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
+            }
 
             if (fileName != null) {
                 Spacer(modifier = Modifier.height(4.dp))

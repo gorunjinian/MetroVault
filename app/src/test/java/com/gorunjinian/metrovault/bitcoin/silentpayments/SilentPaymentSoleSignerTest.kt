@@ -1,7 +1,7 @@
 package com.gorunjinian.metrovault.bitcoin.silentpayments
 
 import com.gorunjinian.metrovault.data.model.SilentPaymentError
-import com.gorunjinian.metrovault.domain.service.bitcoin.WalletSigningService
+import com.gorunjinian.metrovault.domain.service.bitcoin.SeedAccount
 import com.gorunjinian.metrovault.domain.service.silentpayments.SilentPaymentSender
 import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
 import com.gorunjinian.vaultovich.ByteVector
@@ -20,7 +20,6 @@ import com.gorunjinian.vaultovich.Output
 import com.gorunjinian.vaultovich.Psbt
 import com.gorunjinian.vaultovich.Satoshi
 import com.gorunjinian.vaultovich.Script
-import com.gorunjinian.vaultovich.ScriptType
 import com.gorunjinian.vaultovich.ScriptWitness
 import com.gorunjinian.vaultovich.TaprootBip32DerivationPath
 import com.gorunjinian.vaultovich.Transaction
@@ -50,7 +49,7 @@ class SilentPaymentSoleSignerTest {
     private val master = DeterministicWallet.generate(MnemonicCode.toSeed(
         "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about".split(" "), ""
     ))
-    private val accountKey = master.derivePrivateKey(KeyPath("m/84'/1'/0'"))
+    private val account = SeedAccount(master, "m/84'/1'/0'")
     private val fingerprint = BitcoinUtils.computeFingerprintLong(master.publicKey)
     private val recipient = SilentPaymentAddress.decode(standardAddress)
 
@@ -84,13 +83,10 @@ class SilentPaymentSoleSignerTest {
         return Psbt(Global(2, tx, emptyList(), emptyList(), fallbackLocktime = 0L), inputs.map { it.first }, listOf(output))
     }
 
-    private fun resolve(psbt: Psbt) = SilentPaymentSender.resolve(psbt, master, accountKey, ScriptType.P2WPKH, isTestnet = true)
+    private fun resolve(psbt: Psbt) = SilentPaymentSender.resolve(psbt, account)
 
     /** As `signSingleSig` resolves it: within the scope its signer signs. */
-    private fun resolveInScope(psbt: Psbt) = SilentPaymentSender.resolve(
-        psbt, master, accountKey, ScriptType.P2WPKH, isTestnet = true,
-        scope = WalletSigningService.singleSigScope("m/84'/1'/0'", messageSigning = false),
-    )
+    private fun resolveInScope(psbt: Psbt) = SilentPaymentSender.resolve(psbt, account, account.scope)
 
     /** The error [resolve] refused with, or null when it resolved. */
     private fun refusal(result: Either<SilentPaymentError, Psbt>): SilentPaymentError? = (result as? Either.Left)?.value

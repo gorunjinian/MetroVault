@@ -1,7 +1,9 @@
 package com.gorunjinian.metrovault.bitcoin
 
 import com.gorunjinian.metrovault.data.model.InputSigningRefusal
+import com.gorunjinian.metrovault.domain.service.bitcoin.SeedAccount
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtSigner
+import com.gorunjinian.metrovault.domain.service.psbt.SigningResult
 import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
 import com.gorunjinian.vaultovich.ByteVector
 import com.gorunjinian.vaultovich.ByteVector32
@@ -17,7 +19,6 @@ import com.gorunjinian.vaultovich.Output
 import com.gorunjinian.vaultovich.Psbt
 import com.gorunjinian.vaultovich.Satoshi
 import com.gorunjinian.vaultovich.Script
-import com.gorunjinian.vaultovich.ScriptType
 import com.gorunjinian.vaultovich.Transaction
 import com.gorunjinian.vaultovich.TxId
 import com.gorunjinian.vaultovich.TxIn
@@ -42,7 +43,7 @@ class PsbtSignerTransactionValidityTest {
         )
     )
     private val accountPath = KeyPath("m/84'/0'/0'")
-    private val accountKey = master.derivePrivateKey(accountPath)
+    private val account = SeedAccount(master, "m/84'/0'/0'")
     private val fingerprint = BitcoinUtils.computeFingerprintLong(master.publicKey)
     private val payee = Script.pay2wpkh(DeterministicWallet.generate(ByteArray(32) { 7 }).publicKey)
 
@@ -68,12 +69,9 @@ class PsbtSignerTransactionValidityTest {
         return Psbt(Global(0, tx, emptyList(), emptyList()), inputs, outputs)
     }
 
-    private fun sign(psbt: Psbt, trustWitnessUtxo: Boolean = false) = PsbtSigner.signParsedPsbt(
-        psbt, master, accountKey, ScriptType.P2WPKH,
-        isTestnet = false, accountPath = accountPath, trustWitnessUtxo = trustWitnessUtxo,
-    )
+    private fun sign(psbt: Psbt, trustWitnessUtxo: Boolean = false) = PsbtSigner.signPsbt(psbt, account, trustWitnessUtxo)
 
-    private fun refusalsWithNothingSigned(result: Either<List<InputSigningRefusal>, PsbtSigner.ParsedSigningResult>): List<InputSigningRefusal> {
+    private fun refusalsWithNothingSigned(result: Either<List<InputSigningRefusal>, SigningResult.Success>): List<InputSigningRefusal> {
         assertTrue("a signature was released: $result", result is Either.Left)
         return (result as Either.Left).value
     }

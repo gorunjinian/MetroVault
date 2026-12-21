@@ -1,5 +1,6 @@
 package com.gorunjinian.metrovault.domain.service.psbt
 
+import com.gorunjinian.metrovault.domain.service.bitcoin.OutputScripts
 import com.gorunjinian.vaultovich.ByteVector
 import com.gorunjinian.vaultovich.Input
 import com.gorunjinian.vaultovich.Psbt
@@ -9,6 +10,7 @@ import com.gorunjinian.vaultovich.ScriptFlags
 import com.gorunjinian.vaultovich.ScriptWitness
 import com.gorunjinian.vaultovich.SigVersion
 import com.gorunjinian.vaultovich.TxOut
+import com.gorunjinian.vaultovich.byteVector
 
 /**
  * Whether the signatures a PSBT input carries sign its transaction, as vaultovich's script
@@ -49,7 +51,7 @@ internal object PsbtSignatureVerifier {
      * signatures are still BIP-143 ones.
      */
     fun signingScript(input: Input): SigningScript? {
-        val spent = spentOutput(input)?.publicKeyScript?.toByteArray() ?: return null
+        val spent = PsbtUtils.spentOutput(input)?.publicKeyScript?.toByteArray() ?: return null
         val redeemScript = input.redeemScript
         val layer = when {
             redeemScript == null -> spent
@@ -57,7 +59,7 @@ internal object PsbtSignatureVerifier {
             else -> return null
         }
         val witnessScript = input.witnessScript
-        val witnessProgram = witnessProgram(layer)
+        val witnessProgram = OutputScripts.witnessProgram(layer.byteVector())
         return when {
             witnessScript != null -> {
                 if (!Script.write(Script.pay2wsh(witnessScript)).contentEquals(layer)) return null
@@ -73,21 +75,38 @@ internal object PsbtSignatureVerifier {
     }
 
     /**
-     * The version and program of [script] when it is a witness program, else null. As in Bitcoin
-     * Core's `IsWitnessProgram`, that is decided by its bytes: a version opcode and one direct push
-     * of 2 to 40 bytes. The same program pushed with OP_PUSHDATA1 is no witness program, and the
-     * network runs it as a legacy script.
+     * The valid partial signature of input [index] by the key it is locked to, with that key: the
+     * key a P2WPKH or P2PKH script pays to, natively, behind P2SH or as the witness script
+     * ([signingScript]). Null when no partial signature by that key verifies. Any other script,
+     * even one that pushes the key (P2PK, `<A> OP_CHECKSIGVERIFY <B> OP_CHECKSIG`, a bare multisig
+     * output), has no single key whose signature completes it.
      */
-    private fun witnessProgram(script: ByteArray): Pair<Int, ByteArray>? {
-        if (script.size !in 4..42) return null
-        val version = when (val op = script[0].toInt() and 0xff) {
-            0x00 -> 0
-            in 0x51..0x60 -> op - 0x50
-            else -> return null
-        }
-        if ((script[1].toInt() and 0xff) + 2 != script.size) return null
-        return version to script.copyOfRange(2, script.size)
+    fun singleKeySignature(psbt: Psbt, index: Int): Pair<PublicKey, ByteVector>? {
+        val input = psbt.inputs.getOrNull(index) ?: return null
+        val script = signingScript(input) ?: return null
+        return input.partialSigs.entries.firstOrNull { (key, sig) ->
+            paysTo(script.program, key) && verifiesPartialSignature(psbt, index, script, key, sig)
+        }?.toPair()
     }
+
+    /**
+     * The valid partial signatures of input [index] by the keys of its m-of-n multisig script, the
+     * one [signingScript] finds the spent output committing to, by key. Empty when that script is
+     * unknown or not a multisig.
+     */
+    fun multisigSignatures(psbt: Psbt, index: Int): Map<ByteVector, ByteVector> {
+        val input = psbt.inputs.getOrNull(index) ?: return emptyMap()
+        val script = signingScript(input) ?: return emptyMap()
+        val multisig = runCatching { Script.parse(script.program) }.getOrNull()?.let(MultisigScript::of) ?: return emptyMap()
+        return input.partialSigs.filter { (key, sig) ->
+            key.value in multisig.keys && verifiesPartialSignature(psbt, index, script, key, sig)
+        }.mapKeys { it.key.value }
+    }
+
+    /** Whether [program], a serialized script, is exactly the P2WPKH or the P2PKH script of [key]. */
+    private fun paysTo(program: ByteArray, key: PublicKey): Boolean =
+        Script.write(Script.pay2wpkh(key)).contentEquals(program) ||
+            Script.write(Script.pay2pkh(key)).contentEquals(program)
 
     /**
      * Whether [signature], listed under [key], is a valid signature by [key] for input [index] of
@@ -102,7 +121,7 @@ internal object PsbtSignatureVerifier {
         signature: ByteVector,
     ): Boolean {
         val input = psbt.inputs.getOrNull(index) ?: return false
-        val amount = spentOutput(input)?.amount ?: return false
+        val amount = PsbtUtils.spentOutput(input)?.amount ?: return false
         // The legacy and BIP-143 hashes use the input's own amount and no other spent output
         val context = Script.Context(psbt.global.tx, index, amount, emptyList())
         return runCatching {
@@ -120,7 +139,7 @@ internal object PsbtSignatureVerifier {
     fun verifiesKeyPathSignature(psbt: Psbt, index: Int): Boolean {
         val input = psbt.inputs.getOrNull(index) ?: return false
         val signature = input.taprootKeySignature ?: return false
-        val spent = spentOutput(input) ?: return false
+        val spent = PsbtUtils.spentOutput(input) ?: return false
         if (!runCatching { Script.isPay2tr(spent.publicKeyScript) }.getOrDefault(false)) return false
         val spentOutputs = spentOutputs(psbt) ?: return false
         return spends(psbt, index, spent, spentOutputs, ByteArray(0), ScriptWitness(listOf(signature)))
@@ -135,7 +154,7 @@ internal object PsbtSignatureVerifier {
      */
     fun verifiesFinalScripts(psbt: Psbt, index: Int): Boolean {
         val input = psbt.inputs.getOrNull(index) ?: return false
-        val spent = spentOutput(input) ?: return false
+        val spent = PsbtUtils.spentOutput(input) ?: return false
         val scriptSig = input.scriptSig?.let { Script.write(it) } ?: ByteArray(0)
         // Only a taproot spend hashes the other spent outputs, and it fails without them
         val spentOutputs = spentOutputs(psbt).orEmpty()
@@ -177,13 +196,6 @@ internal object PsbtSignatureVerifier {
             .verifyScripts(scriptSig, spent.publicKeyScript.toByteArray(), witness)
     }.getOrDefault(false)
 
-    /** The output [input] spends, as the PSBT gives it; null without UTXO data. */
-    private fun spentOutput(input: Input): TxOut? = when (input) {
-        is Input.WitnessInput -> input.txOut
-        is Input.NonWitnessInput -> input.inputTx.txOut.getOrNull(input.outputIndex)
-        is Input.PartiallySignedInputWithoutUtxo, is Input.FinalizedInputWithoutUtxo -> null
-    }
-
     /** The outputs every input of [psbt] spends, in order; null when any is unknown. */
-    private fun spentOutputs(psbt: Psbt): List<TxOut>? = psbt.inputs.map { spentOutput(it) ?: return null }
+    private fun spentOutputs(psbt: Psbt): List<TxOut>? = psbt.inputs.map { PsbtUtils.spentOutput(it) ?: return null }
 }

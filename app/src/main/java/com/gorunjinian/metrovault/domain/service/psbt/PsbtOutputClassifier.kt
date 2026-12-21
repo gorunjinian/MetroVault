@@ -12,7 +12,8 @@ import com.gorunjinian.vaultovich.OutputOwnership
  * claims from the account xpub we hold and rebuilds the script, so its `Ours` is proof and costs
  * one derivation. It can only judge outputs that carry such an entry, though, and coordinators
  * leave them off outputs they do not recognize as the wallet's, so an output it does not prove
- * ours falls back to the gap-limit address scan, which reads nothing from the PSBT.
+ * ours falls back to the gap-limit address scan, which reads nothing from the PSBT. The scan costs
+ * thousands of derivations, so it runs once, for those outputs only, and not at all without any.
  *
  * A `Mismatch` the scan cannot place either becomes [PsbtOutputOwnership.ClaimMismatch]: an entry
  * claims the wallet, but the script pays someone else. An `Ours` past [AddressIndexBound] becomes
@@ -27,31 +28,34 @@ internal object PsbtOutputClassifier {
      *   output's script, so the scan never places bytes that merely look like a wallet script
      * @param verify `Psbt.verifyOutput` against the active wallet's account for one output index,
      *   or null when there is no account to check against (silent-payment wallets)
-     * @param scan the gap-limit search for an address in the active wallet, which compares the
-     *   address's output script with the wallet's byte for byte, never the address text
+     * @param scan the gap-limit search for addresses in the active wallet, giving those it finds. It
+     *   compares each address's output script with the wallet's byte for byte, never the address text
      */
     fun classify(
         outputAddresses: List<String>,
         verify: ((Int) -> OutputOwnership)?,
-        scan: (String) -> AddressCheckResult?,
-    ): List<PsbtOutputOwnership> = outputAddresses.mapIndexed { index, address ->
-        val verdict = verify?.let { runCatching { it(index) }.getOrNull() }
-        // Ours past the address index bound: shown as a payment, never as change
-        if (verdict != null && AddressIndexBound.isPastLimit(verdict)) {
-            return@mapIndexed PsbtOutputOwnership.UntrackedIndex
-        }
-        if (verdict is OutputOwnership.Ours) {
-            return@mapIndexed PsbtOutputOwnership.Ours(verdict.isChange)
-        }
-        val scanned = scan(address)
-        when {
-            scanned?.belongs == true -> PsbtOutputOwnership.Ours(scanned.isChange == true)
-            verdict is OutputOwnership.Mismatch -> {
-                // The reason is diagnostic text from vaultovich, never shown to the user
-                AppLog.w(TAG) { "Output $index claims this wallet but does not derive from it: ${verdict.reason}" }
-                PsbtOutputOwnership.ClaimMismatch
+        scan: (Set<String>) -> Map<String, AddressCheckResult>,
+    ): List<PsbtOutputOwnership> {
+        val verdicts = outputAddresses.indices.map { index -> verify?.let { runCatching { it(index) }.getOrNull() } }
+        val unproven = outputAddresses.filterIndexedTo(HashSet()) { index, _ -> verdicts[index] !is OutputOwnership.Ours }
+        val scanned = if (unproven.isEmpty()) emptyMap() else scan(unproven)
+
+        return outputAddresses.mapIndexed { index, address ->
+            val verdict = verdicts[index]
+            val found = scanned[address]
+            when {
+                // Ours past the address index bound: shown as a payment, never as change
+                verdict is OutputOwnership.Ours ->
+                    if (AddressIndexBound.isPastLimit(verdict)) PsbtOutputOwnership.UntrackedIndex
+                    else PsbtOutputOwnership.Ours(verdict.isChange)
+                found?.belongs == true -> PsbtOutputOwnership.Ours(found.isChange == true)
+                verdict is OutputOwnership.Mismatch -> {
+                    // The reason is diagnostic text from vaultovich, never shown to the user
+                    AppLog.w(TAG) { "Output $index claims this wallet but does not derive from it: ${verdict.reason}" }
+                    PsbtOutputOwnership.ClaimMismatch
+                }
+                else -> PsbtOutputOwnership.External
             }
-            else -> PsbtOutputOwnership.External
         }
     }
 }

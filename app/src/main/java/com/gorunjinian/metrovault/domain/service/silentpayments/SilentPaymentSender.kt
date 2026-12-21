@@ -1,19 +1,18 @@
 package com.gorunjinian.metrovault.domain.service.silentpayments
 
 import com.gorunjinian.metrovault.core.logging.AppLog
-import com.gorunjinian.vaultovich.ScriptType
+import com.gorunjinian.metrovault.domain.service.bitcoin.OutputScripts
+import com.gorunjinian.metrovault.domain.service.bitcoin.SeedAccount
 import com.gorunjinian.metrovault.data.model.InputSigningRefusal
 import com.gorunjinian.metrovault.data.model.SilentPaymentError
 import com.gorunjinian.metrovault.domain.service.psbt.FeeVerification
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtKeyResolver
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtUtils
+import com.gorunjinian.metrovault.domain.service.psbt.isFinalized
 import com.gorunjinian.metrovault.domain.service.psbt.SingleSigSigningScope
-import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
 import com.gorunjinian.vaultovich.ByteVector
 import com.gorunjinian.vaultovich.DataEntry
-import com.gorunjinian.vaultovich.DeterministicWallet
 import com.gorunjinian.vaultovich.Input
-import com.gorunjinian.vaultovich.PrivateKey
 import com.gorunjinian.vaultovich.Psbt
 import com.gorunjinian.vaultovich.Script
 import com.gorunjinian.vaultovich.SigHash
@@ -55,20 +54,16 @@ internal object SilentPaymentSender {
     /** Bits 0 (Inputs Modifiable) and 1 (Outputs Modifiable) of PSBT_GLOBAL_TX_MODIFIABLE (BIP-370). */
     private const val INPUTS_AND_OUTPUTS_MODIFIABLE = 0b11
 
-    /** True if the PSBT declares at least one silent-payment recipient output. */
-    fun hasSilentPaymentRecipients(psbt: Psbt): Boolean =
-        psbt.outputs.any { it.silentPaymentInfo != null }
-
     /**
      * Resolve all silent-payment outputs in [psbt], returning the PSBT with their placeholder
      * scripts replaced by the derived P2TR scripts. If the PSBT has no SP recipients, returns it
      * unchanged. The per-output SP fields are left intact (preserved as unknown entries) so a
      * downstream wallet can keep the nominal→derived mapping.
      *
-     * @param spendPrivateKey the wallet's BIP-352 spend key (`b_spend`), required to resolve inputs
-     * that spend a *received* SP output (carrying `PSBT_IN_SP_TWEAK`): their one-shot key
-     * `d = b_spend + tweak` exists on no BIP-32 branch, so it must be derived from the tweak. Null
-     * for non-SP wallets — a tweaked input then fails with [SilentPaymentError.MissingPrivateKey].
+     * @param account The wallet's. Its spend key ([SeedAccount.spendKey]) resolves inputs that spend
+     * a *received* SP output (carrying `PSBT_IN_SP_TWEAK`): their one-shot key `d = b_spend + tweak`
+     * exists on no BIP-32 branch, so it must be derived from the tweak. Without one, a tweaked input
+     * fails with [SilentPaymentError.MissingPrivateKey].
      * @param scope The keys the signer will sign with, as `signSingleSig` passes it. A key the PSBT
      * declares outside it falls back to the address lookup, as in `PsbtSigner`; an input still
      * outside it fails the whole payment with [SilentPaymentError.InputsOutsideWallet]. Null takes
@@ -76,11 +71,7 @@ internal object SilentPaymentSender {
      */
     fun resolve(
         psbt: Psbt,
-        masterPrivateKey: DeterministicWallet.ExtendedPrivateKey,
-        accountPrivateKey: DeterministicWallet.ExtendedPrivateKey,
-        scriptType: ScriptType,
-        isTestnet: Boolean,
-        spendPrivateKey: PrivateKey? = null,
+        account: SeedAccount,
         scope: SingleSigSigningScope? = null,
     ): Either<SilentPaymentError, Psbt> {
         // 1. Find SP recipient outputs (txOut index -> declared recipient keys).
@@ -130,8 +121,7 @@ internal object SilentPaymentSender {
         // else, or a finalized P2SH-P2WPKH input whose redeem script is only in its scriptSig. It
         // also refuses one whose script only has the shape of the kind it is classified as
         // (isStandardScript): receivers don't count that one, so its key must not be summed either.
-        val walletFingerprint = BitcoinUtils.computeFingerprintLong(masterPrivateKey.publicKey)
-        val addressLookup by lazy { PsbtKeyResolver.buildAddressLookup(accountPrivateKey, scriptType) }
+        val keys = PsbtKeyResolver(psbt, account)
         val eligibleKeys = mutableListOf<EligibleInputKey>()
         val outsideWallet = mutableListOf<InputSigningRefusal>()
         val kinds = psbt.inputs.mapIndexed { index, input ->
@@ -147,8 +137,7 @@ internal object SilentPaymentSender {
             val kind = kinds[index]
             val outPoint = psbt.global.tx.txIn[index].outPoint
             val outpoint = outPoint.toString()
-            val finalized = input is Input.WitnessInput.FinalizedWitnessInput || input is Input.NonWitnessInput.FinalizedNonWitnessInput
-            if (finalized || kind == SpInputKind.INELIGIBLE || !isStandardScript(kind, scriptPubKey, redeemScript)) {
+            if (input.isFinalized || kind == SpInputKind.INELIGIBLE || !isStandardScript(kind, scriptPubKey, redeemScript)) {
                 AppLog.w(TAG) { "Input $index is finalized, non-standard, or not one this wallet signs" }
                 return Either.Left(SilentPaymentError.InputNotOurs(outpoint))
             }
@@ -162,12 +151,13 @@ internal object SilentPaymentSender {
                 // BIP-32 branch, so derive it from PSBT_IN_SP_TWEAK and verify it against the input's
                 // taproot output key (P_k = d·G directly, no taptweak) — same check the receive signer
                 // makes before signing.
-                if (spendPrivateKey == null) {
+                val spendKey = account.spendKey
+                if (spendKey == null) {
                     AppLog.w(TAG) { "Input $index spends a received SP output but no spend key is available" }
                     return Either.Left(SilentPaymentError.MissingPrivateKey(outpoint))
                 }
                 val d = try {
-                    SilentPaymentSpending.deriveSpendingPrivateKey(spendPrivateKey, tweak)
+                    SilentPaymentSpending.deriveSpendingPrivateKey(spendKey, tweak)
                 } catch (_: IllegalArgumentException) {
                     return Either.Left(SilentPaymentError.TweakMismatch(outpoint))
                 }
@@ -180,13 +170,9 @@ internal object SilentPaymentSender {
             } else {
                 // A declared key the signer would refuse falls back to the address lookup, as in
                 // PsbtSigner. The lookup holds only the wallet's own scripts on its own branches.
-                val declared = PsbtKeyResolver.resolveFromDerivationPaths(input, masterPrivateKey, walletFingerprint, isTestnet)
-                val declaredRefusal = if (declared != null && scope != null) {
-                    val keyPath = checkNotNull(declared.keyPath) { "resolveFromDerivationPaths sets the key path" }
-                    scope.refusal(index, input, keyPath, declared.publicKey)
-                } else null
-                val resolved = (if (declaredRefusal == null) declared else null)
-                    ?: PsbtKeyResolver.resolveFromAddressLookup(input, accountPrivateKey, addressLookup)?.first
+                val declared = keys.declared(input)
+                val declaredRefusal = declared?.let { scope?.refusal(index, input, it.path, it.publicKey) }
+                val resolved = declared?.takeIf { declaredRefusal == null } ?: keys.byAddress(input)
                 if (resolved == null) {
                     if (declaredRefusal != null) {
                         AppLog.w(TAG) { "SP-eligible input $index needs a key outside the open wallet" }
@@ -279,20 +265,14 @@ internal object SilentPaymentSender {
      * takes only a direct push), and BIP-352 receivers match the exact templates, so they skip such
      * an input: a sum that includes its key derives an output they never find.
      */
-    private fun isStandardScript(kind: SpInputKind, scriptPubKey: ByteVector, redeemScript: ByteVector?): Boolean {
-        fun ByteArray.at(i: Int) = this[i].toInt() and 0xff
-        fun isP2wpkh(s: ByteArray) = s.size == 22 && s.at(0) == 0x00 && s.at(1) == 0x14
-        val s = scriptPubKey.toByteArray()
-        return when (kind) {
-            SpInputKind.P2WPKH -> isP2wpkh(s)
-            SpInputKind.P2TR -> s.size == 34 && s.at(0) == 0x51 && s.at(1) == 0x20
-            SpInputKind.P2PKH -> s.size == 25 && s.at(0) == 0x76 && s.at(1) == 0xa9 && s.at(2) == 0x14 &&
-                s.at(23) == 0x88 && s.at(24) == 0xac
-            SpInputKind.P2SH_P2WPKH -> s.size == 23 && s.at(0) == 0xa9 && s.at(1) == 0x14 && s.at(22) == 0x87 &&
-                redeemScript != null && isP2wpkh(redeemScript.toByteArray())
+    private fun isStandardScript(kind: SpInputKind, scriptPubKey: ByteVector, redeemScript: ByteVector?): Boolean =
+        when (kind) {
+            SpInputKind.P2TR, SpInputKind.P2WPKH, SpInputKind.P2PKH -> OutputScripts.hasAddress(scriptPubKey)
+            SpInputKind.P2SH_P2WPKH -> redeemScript != null &&
+                OutputScripts.hasAddress(scriptPubKey) &&
+                OutputScripts.hasAddress(redeemScript)
             SpInputKind.INELIGIBLE -> false
         }
-    }
 
     private fun mapMathError(
         e: SilentPayments.SilentPaymentMathException,

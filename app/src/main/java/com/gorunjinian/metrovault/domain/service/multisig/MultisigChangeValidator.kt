@@ -1,17 +1,20 @@
 package com.gorunjinian.metrovault.domain.service.multisig
 
 import com.gorunjinian.metrovault.core.logging.AppLog
-import com.gorunjinian.metrovault.data.model.DerivationPaths
 import com.gorunjinian.metrovault.data.model.MultisigConfig
+import com.gorunjinian.metrovault.domain.service.bitcoin.addressUnder
+import com.gorunjinian.metrovault.domain.service.bitcoin.isOnNetwork
 import com.gorunjinian.metrovault.domain.service.psbt.AddressIndexBound
+import com.gorunjinian.metrovault.domain.service.psbt.DeclaredKeys
+import com.gorunjinian.metrovault.domain.service.psbt.InputKey
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtUtils
-import com.gorunjinian.vaultovich.DeterministicWallet
+import com.gorunjinian.metrovault.domain.service.psbt.isFinalized
+import com.gorunjinian.metrovault.domain.service.psbt.hasSilentPaymentTweak
 import com.gorunjinian.vaultovich.Input
 import com.gorunjinian.vaultovich.KeyPath
 import com.gorunjinian.vaultovich.MultisigAccount
 import com.gorunjinian.vaultovich.OutputOwnership
 import com.gorunjinian.vaultovich.Psbt
-import com.gorunjinian.vaultovich.silentpayments.Bip374Fields
 import com.gorunjinian.vaultovich.verifyOutput
 import com.gorunjinian.vaultovich.silentpayments.isSilentPaymentOutput
 
@@ -90,20 +93,19 @@ class MultisigChangeValidator(
          * signature be made for the other. Neither is picked.
          */
         data class NetworkMismatch(val inputIndex: Int, val walletIsTestnet: Boolean, val keyPath: String) : Result
+        /**
+         * The PSBT is for the network the registered wallet isn't on ([otherNetworkKeys]), testnet
+         * when [isTestnet]. Reported ahead of the others, which would blame its change or inputs.
+         */
+        data class OtherNetwork(val isTestnet: Boolean) : Result
     }
 
-    /**
-     * @param psbtBase64 the base64-encoded PSBT to validate
-     * @param config the registered multisig descriptor
-     */
-    fun validate(psbtBase64: String, config: MultisigConfig): Result {
-        // If we can't parse, don't block here — the signing step uses the same parser and will fail
-        // for real reasons. No signature is produced from an unparseable PSBT.
-        val psbt = PsbtUtils.parsePsbt(psbtBase64) ?: return Result.Valid
-        return validate(psbt, config)
-    }
-
+    /** Whether [psbt] may be signed with the wallet registered as [config], or the first reason it may not. */
     fun validate(psbt: Psbt, config: MultisigConfig): Result {
+        if (otherNetworkKeys(psbt, config).isNotEmpty()) {
+            AppLog.e(TAG) { "The PSBT is for the network this wallet isn't on" }
+            return Result.OtherNetwork(isTestnet = !config.isTestnet())
+        }
         // Read without parsing the field, so a malformed one is refused too
         psbt.outputs.indexOfFirst { it.isSilentPaymentOutput }.takeIf { it >= 0 }?.let { index ->
             AppLog.e(TAG) { "Output $index pays a silent-payment address, which the app doesn't verify for a multisig wallet" }
@@ -134,9 +136,7 @@ class MultisigChangeValidator(
             }
         }
         // Read without parsing the field, so a malformed one is refused too
-        psbt.inputs.indexOfFirst { input ->
-            input.unknown.any { it.key.size() == 1 && it.key[0] == Bip374Fields.PSBT_IN_SP_TWEAK }
-        }.takeIf { it >= 0 }?.let { index ->
+        psbt.inputs.indexOfFirst { it.hasSilentPaymentTweak }.takeIf { it >= 0 }?.let { index ->
             AppLog.e(TAG) { "Input $index carries a silent-payment tweak, which a multisig wallet never signs" }
             return Result.SilentPaymentTweak(index)
         }
@@ -149,7 +149,7 @@ class MultisigChangeValidator(
             AppLog.e(TAG) { "Input $index names a key this wallet signs with but doesn't spend from it" }
             return Result.ForeignInput(index)
         }
-        networkMismatch(psbt, config)?.let { return it }
+        networkMismatch(psbt, config, account)?.let { return it }
         return Result.Valid
     }
 
@@ -160,13 +160,13 @@ class MultisigChangeValidator(
      * inputs that name a key are signed with it here: one that names none is caught by
      * [signedForeignInput].
      */
-    private fun networkMismatch(psbt: Psbt, config: MultisigConfig): Result.NetworkMismatch? {
+    private fun networkMismatch(psbt: Psbt, config: MultisigConfig, account: MultisigAccount?): Result.NetworkMismatch? {
+        // Without an account, an input that names one of our keys was refused already
+        if (account == null) return null
         val shownTestnet = config.isTestnet()
-        val offNetwork = config.cosigners
-            .filter { (it.isLocal || it.isExternal) && hasCoinType(it.derivationPath) }
-            .filter { DerivationPaths.isTestnet(it.derivationPath.trim()) != shownTestnet }
-            .mapNotNull { cosigner -> cosigner.fingerprint.toLongOrNull(16)?.let { it to cosigner.derivationPath } }
-            .toMap()
+        val offNetwork = config.cosigners.zip(account.cosigners)
+            .filter { (cosigner, key) -> (cosigner.isLocal || cosigner.isExternal) && key.accountPath.isOnNetwork(!shownTestnet) }
+            .associate { (cosigner, key) -> key.masterFingerprint to cosigner.derivationPath }
         if (offNetwork.isEmpty()) return null
         psbt.inputs.forEachIndexed { index, input ->
             input.derivationPaths.values.firstOrNull { it.masterKeyFingerprint in offNetwork }?.let { claim ->
@@ -178,9 +178,43 @@ class MultisigChangeValidator(
         return null
     }
 
-    /** Whether [path]'s second element is a coin type, 0' or 1', which the signer takes its network from. */
-    private fun hasCoinType(path: String): Boolean =
-        path.trim().removePrefix("m/").split("/").getOrNull(1) in COIN_TYPES
+    /**
+     * The keys of the registered cosigners that [psbt] names at paths with the other network's coin
+     * type, when no input spends from the wallet; empty otherwise. The wallet signs no such PSBT
+     * anyway, so this only decides which reason is given. The phone may hold none of the keys, so
+     * unlike `PsbtNetworkCheck` it can't prove them from a seed. Instead it skips a path with only
+     * its coin type wrong: the wallet's own coin, which [Result.ForeignInput] refuses.
+     */
+    internal fun otherNetworkKeys(psbt: Psbt, config: MultisigConfig): List<InputKey> {
+        val account = multisigAddressService.toMultisigAccount(config) ?: return emptyList()
+        val isTestnet = config.isTestnet()
+        val cosigners = account.cosigners.map { it.masterFingerprint }.toSet()
+        val keys = mutableListOf<InputKey>()
+        psbt.inputs.forEachIndexed { index, input ->
+            if (input.isFinalized) return@forEachIndexed
+            if (spendsFromWallet(input, config, account)) return emptyList()
+            val claims = cosigners.flatMap { fingerprint ->
+                DeclaredKeys.declared(input, fingerprint).map { InputKey(index, fingerprint, it.path) }
+            }
+            if (claims.any { !it.keyPath.isOnNetwork(!isTestnet) }) return@forEachIndexed
+            // Every cosigner of an input sits at the same branch/index
+            val child = claims.map { it.keyPath.path.takeLast(2) }.distinct().singleOrNull() ?: return@forEachIndexed
+            if (KeyPath(child).addressUnder(KeyPath.empty)?.let { paysWalletAt(it, input, config) } != true) keys += claims
+        }
+        return keys
+    }
+
+    /** Whether the wallet's own script at [address], a `branch/index`, is the one [input] spends. */
+    private fun paysWalletAt(address: Pair<Long, Long>, input: Input, config: MultisigConfig): Boolean {
+        val (branch, index) = address
+        val script = PsbtUtils.getInputScriptPubKey(input) ?: return false
+        return multisigAddressService.generateMultisigScriptPubKey(config, index.toInt(), isChange = branch == 1L)
+            .contentEquals(script.toByteArray())
+    }
+
+    /** Whether [input] spends from the wallet set up as [config]. */
+    internal fun spendsFrom(input: Input, config: MultisigConfig): Boolean =
+        spendsFromWallet(input, config, multisigAddressService.toMultisigAccount(config))
 
     /**
      * The first input that [signed] holds a signature on that [unsigned] did not, and that does not
@@ -216,33 +250,18 @@ class MultisigChangeValidator(
      */
     private fun spendsFromWallet(input: Input, config: MultisigConfig, account: MultisigAccount?): Boolean {
         if (account == null) return false
-        val script = PsbtUtils.getInputScriptPubKey(input) ?: return false
         val children = HashSet<Pair<Long, Long>>()
         for (cosigner in account.cosigners) {
             val claims = input.derivationPaths.values.filter { it.masterKeyFingerprint == cosigner.masterFingerprint }
             if (claims.isEmpty()) continue
-            val valid = claims.mapNotNull { childUnder(it.keyPath, cosigner.accountPath, account.branches) }
+            val valid = claims.mapNotNull { it.keyPath.addressUnder(cosigner.accountPath) }
             if (valid.isEmpty()) return false
             children += valid
         }
-        val (branch, index) = children.singleOrNull() ?: return false
-        val expected = multisigAddressService.generateMultisigScriptPubKey(config, index.toInt(), isChange = branch == 1L)
-            ?: return false
-        return expected.contentEquals(script.toByteArray())
-    }
-
-    /** The `branch/index` of [path] under [accountPath], or null when it isn't one of [branches]' addresses. */
-    private fun childUnder(path: KeyPath, accountPath: KeyPath, branches: Set<Long>): Pair<Long, Long>? {
-        val prefix = accountPath.path
-        if (path.path.size != prefix.size + 2 || path.path.take(prefix.size) != prefix) return null
-        val branch = path.path[prefix.size]
-        val index = path.path[prefix.size + 1]
-        if (branch !in branches || DeterministicWallet.isHardened(index)) return null
-        return branch to index
+        return children.singleOrNull()?.let { paysWalletAt(it, input, config) } == true
     }
 
     companion object {
         private const val TAG = "MultisigChangeValidator"
-        private val COIN_TYPES = setOf("0'", "0h", "0H", "1'", "1h", "1H")
     }
 }
