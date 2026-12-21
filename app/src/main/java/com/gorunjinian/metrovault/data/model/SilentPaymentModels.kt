@@ -133,4 +133,14 @@ sealed class SilentPaymentError {
             "A signing key does not match the input it spends."
         }
     }
+
+    /**
+     * A silent-payment output already has a script, and it is not the one derived for it here.
+     * BIP-375: a `PSBT_OUT_SCRIPT` next to `PSBT_OUT_SP_V0_INFO` is the computed output script, so it
+     * is checked, never replaced. The review may have shown it as the wallet's own change (#71).
+     */
+    data class OutputScriptMismatch(val outputIndex: Int) : SilentPaymentError() {
+        override val message = "Output #$outputIndex pays a silent-payment address, but the script it " +
+            "already has is not the one this wallet derives for that address. Signing refused."
+    }
 }

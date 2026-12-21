@@ -73,7 +73,7 @@ class AddressOwnershipByScriptTest {
     fun theReviewDoesNotCallACaseVariantOfTheChangeAddressChange() {
         val path = "m/49'/0'/0'"
         val variant = base58CaseVariant(address(path, ScriptType.P2SH_P2WPKH, isChange = true))
-        val ownership = PsbtOutputClassifier.classify(listOf(variant), null) {
+        val ownership = PsbtOutputClassifier.classify(listOf(variant), emptySet(), null) {
             addressService.findAddresses(it, accountKey(path), ScriptType.P2SH_P2WPKH, scanRange = range)
         }
         assertEquals(listOf(PsbtOutputOwnership.External), ownership)

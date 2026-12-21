@@ -75,11 +75,11 @@ class SilentPaymentAnalyzerDisplayTest {
         val tx = Transaction(
             2,
             inputs.map { TxIn(outPointOf(it), ByteVector.empty, 0xffffffffL) },
-            listOf(TxOut(Satoshi(90_000), Script.pay2tr(recipient.spendPubKey.xOnly()))),
+            listOf(TxOut(Satoshi(90_000), ByteVector.empty)), // SP output: no script yet (BIP-375)
             0
         )
         val output = Output.UnspecifiedOutput(emptyMap(), null, emptyMap(), listOf(DataEntry(ByteVector("09"), spInfo)))
-        return Psbt(Global(0, tx, emptyList(), emptyList()), inputs, listOf(output))
+        return Psbt(Global(2, tx, emptyList(), emptyList(), fallbackLocktime = 0L), inputs, listOf(output))
     }
 
     private fun expectedDerivedAddress(): String {

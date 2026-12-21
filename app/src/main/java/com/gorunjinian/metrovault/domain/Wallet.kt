@@ -793,7 +793,12 @@ class   Wallet(context: Context) : WalletPassphrases, MultisigImportWallet {
      * [outputAddresses] are the addresses shown for each output, in output order.
      */
     fun classifyPsbtOutputs(psbt: Psbt, outputAddresses: List<String>): List<PsbtOutputOwnership> =
-        PsbtOutputClassifier.classify(outputAddresses, outputOwnershipCheck(psbt), ::findWalletAddresses)
+        PsbtOutputClassifier.classify(
+            outputAddresses,
+            PsbtOutputClassifier.silentPaymentOutputs(psbt),
+            outputOwnershipCheck(psbt),
+            ::findWalletAddresses,
+        )
 
     /**
      * vaultovich's `Psbt.verifyOutput` bound to the active wallet's account. Null when there is no

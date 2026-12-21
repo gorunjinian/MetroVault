@@ -33,9 +33,9 @@ import java.security.SecureRandom
 /**
  * Story A orchestrator: resolves a PSBT that pays to one or more `sp1q…` recipients.
  *
- * The watching wallet declares each recipient inside the PSBT (`PSBT_OUT_SP_V0_INFO`) and puts a
- * dummy P2TR placeholder in `global.tx.txOut`. This service derives the real taproot output from
- * the spent input private keys (BIP-352), rewrites the placeholder scripts in place, attaches the
+ * The watching wallet declares each recipient inside the PSBT (`PSBT_OUT_SP_V0_INFO`) and leaves the
+ * output's script out (BIP-375: no `PSBT_OUT_SCRIPT` until it is computed). This service derives the
+ * real taproot output from the spent input private keys (BIP-352), writes the scripts in, attaches the
  * BIP-375 global ECDH share + DLEQ proof per scan key (so the watching wallet can verify the
  * derived scripts before broadcasting), and returns the resolved PSBT — ready for the existing
  * [com.gorunjinian.metrovault.domain.service.psbt.PsbtSigner]
@@ -55,10 +55,15 @@ internal object SilentPaymentSender {
     private const val INPUTS_AND_OUTPUTS_MODIFIABLE = 0b11
 
     /**
-     * Resolve all silent-payment outputs in [psbt], returning the PSBT with their placeholder
-     * scripts replaced by the derived P2TR scripts. If the PSBT has no SP recipients, returns it
-     * unchanged. The per-output SP fields are left intact (preserved as unknown entries) so a
-     * downstream wallet can keep the nominal→derived mapping.
+     * Resolve all silent-payment outputs in [psbt], returning the PSBT with the derived P2TR
+     * scripts in those outputs. If the PSBT has no SP recipients, returns it unchanged. The
+     * per-output SP fields are left intact (preserved as unknown entries) so a downstream wallet can
+     * keep the nominal→derived mapping.
+     *
+     * An SP output that already has a script must have the derived one (BIP-375), or the payment is
+     * refused: the PSBT would describe the output as something other than what is signed. Key
+     * derivations on it are allowed: BIP-375 lets an Updater add the scan and spend keys' paths, so
+     * that a signer can recognize change.
      *
      * @param account The wallet's. Its spend key ([SeedAccount.spendKey]) resolves inputs that spend
      * a *received* SP output (carrying `PSBT_IN_SP_TWEAK`): their one-shot key `d = b_spend + tweak`
@@ -212,11 +217,18 @@ internal object SilentPaymentSender {
             return Either.Left(mapMathError(e))
         }
 
-        // 11. Rewrite the placeholder scripts for each SP output index in place.
+        // 11. Write the derived script into each SP output. BIP-375: a PSBT_OUT_SCRIPT next to
+        // PSBT_OUT_SP_V0_INFO is the computed script, so one already there must be this one (as when
+        // a PSBT resolved here comes back). Any other is refused, never replaced (#71).
         val newTxOut = psbt.global.tx.txOut.toMutableList()
         for (output in derived) {
             val txOutIndex = spOutputs[output.recipientIndex].first
             val p2trScript = Script.write(Script.pay2tr(output.outputKey)).byteVector()
+            val current = newTxOut[txOutIndex].publicKeyScript
+            if (!current.isEmpty() && current != p2trScript) {
+                AppLog.w(TAG) { "Output $txOutIndex already has a script other than the derived one" }
+                return Either.Left(SilentPaymentError.OutputScriptMismatch(txOutIndex))
+            }
             newTxOut[txOutIndex] = newTxOut[txOutIndex].copy(publicKeyScript = p2trScript)
         }
 

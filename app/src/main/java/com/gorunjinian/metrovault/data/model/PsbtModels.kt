@@ -44,7 +44,9 @@ data class PsbtInput(
  * PSBT output details.
  *
  * @property address the on-chain address shown to the user. For a silent-payment recipient this is
- *   the derived `bc1p…` taproot address (once resolved); the user is committing to this on-chain.
+ *   the derived `bc1p…` taproot address (once resolved); the user is committing to this on-chain. If it
+ *   can't be resolved this is the PSBT's own script, which proves nothing: the review shows only
+ *   the address in [PsbtDetails.silentPaymentResolutions].
  * @property silentPaymentNominal the nominal `sp1q…` address the user intends to pay, when this
  *   output is a silent-payment recipient; `null` for ordinary outputs.
  */

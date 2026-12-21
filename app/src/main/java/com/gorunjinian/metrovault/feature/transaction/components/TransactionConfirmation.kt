@@ -397,6 +397,7 @@ fun TransactionConfirmation(
                             // "Paying" (sp1q…) and "On-chain" (bc1p…) rows. Both stay visible because
                             // once signed the on-chain output can't be audited back to the sp1q…, so the
                             // user must be able to consent to the derived address before signing.
+                            // It needs no ownership badge: it always counts as a payment.
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -432,28 +433,15 @@ fun TransactionConfirmation(
                                     dimmed = false
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
+                                // Only an address derived here. When none could be, signing will be
+                                // refused, and the PSBT's own script may even be this wallet's (#71)
+                                val derived = psbtDetails.silentPaymentResolutions
+                                    .firstOrNull { it.outputIndex == index }?.derivedOutputAddress
                                 SilentPaymentAddressRow(
                                     label = "On-chain",
-                                    address = outputWithType.output.address,
-                                    dimmed = outputWithType.isOurAddress
-                                ) {
-                                    when {
-                                        outputWithType.claimMismatch -> ClaimMismatchBadge()
-                                        outputWithType.untrackedIndex -> UntrackedIndexBadge()
-                                        outputWithType.isChangeAddress == true -> OutputBadge(
-                                            text = "CHANGE",
-                                            textColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                            background = MaterialTheme.colorScheme.secondaryContainer
-                                        )
-                                        outputWithType.isOurAddress -> OutputBadge(
-                                            text = "RECEIVE",
-                                            textColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                                            background = MaterialTheme.colorScheme.tertiaryContainer
-                                        )
-                                    }
-                                }
-                                if (outputWithType.claimMismatch) ClaimMismatchNote()
-                                if (outputWithType.untrackedIndex) UntrackedIndexNote()
+                                    address = derived ?: "Could not be derived",
+                                    dimmed = derived == null
+                                )
                             }
                         } else {
                             Row(
@@ -810,15 +798,12 @@ private fun SignAnywayButton(enabled: Boolean, onClick: () -> Unit) {
 /**
  * One labeled, wrapping address line in a silent-payment output block — e.g.
  * "Paying  sp1q…" or "On-chain  bc1p…". The fixed-width label keeps the two addresses aligned.
- * An optional [trailingBadge] (CHANGE / RECEIVE) is shown after the address when the derived
- * output belongs to this wallet.
  */
 @Composable
 private fun SilentPaymentAddressRow(
     label: String,
     address: String,
-    dimmed: Boolean,
-    trailingBadge: @Composable () -> Unit = {}
+    dimmed: Boolean
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -836,7 +821,6 @@ private fun SilentPaymentAddressRow(
             color = if (dimmed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f, fill = false)
         )
-        trailingBadge()
     }
 }
 

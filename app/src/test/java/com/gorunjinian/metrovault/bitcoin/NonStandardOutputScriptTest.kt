@@ -177,6 +177,7 @@ class NonStandardOutputScriptTest {
         val details = PsbtAnalyzer.getPsbtDetails(psbt, isTestnet = false)!!
         val ownership = PsbtOutputClassifier.classify(
             details.outputs.map { it.address },
+            emptySet(),
             { index -> psbt.verifyOutput(index, account) },
             { addresses -> addressService.findAddresses(addresses, account.accountKey, ScriptType.P2WPKH, scanRange = 20) }
         )

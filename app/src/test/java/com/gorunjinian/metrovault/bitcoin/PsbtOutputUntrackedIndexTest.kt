@@ -40,7 +40,7 @@ import org.junit.Test
 class PsbtOutputUntrackedIndexTest {
 
     private fun classifyOne(verdict: OutputOwnership): PsbtOutputOwnership =
-        PsbtOutputClassifier.classify(listOf("addr"), { verdict }, { emptyMap() }).single()
+        PsbtOutputClassifier.classify(listOf("addr"), emptySet(), { verdict }, { emptyMap() }).single()
 
     @Test
     fun oursAtOrPastTheIndexLimitIsUntrackedNotChange() {
@@ -89,6 +89,7 @@ class PsbtOutputUntrackedIndexTest {
 
         val result = PsbtOutputClassifier.classify(
             listOf("payment", "far change"),
+            emptySet(),
             { index -> psbt.verifyOutput(index, account) },
             { emptyMap() }
         )

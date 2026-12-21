@@ -94,10 +94,11 @@ class SilentPaymentSenderServiceTest {
     private fun psbtOf(inputs: List<Input>, outpoints: List<OutPoint>): Psbt {
         val spInfo = ByteVector(recipient.scanPubKey.value.toByteArray() + recipient.spendPubKey.value.toByteArray())
         val txIns = outpoints.map { TxIn(it, ByteVector.empty, 0xffffffffL) }
-        val placeholder = TxOut(Satoshi(90_000), Script.pay2tr(recipient.spendPubKey.xOnly()))
-        val tx = Transaction(2, txIns, listOf(placeholder), 0)
+        // A v2 PSBT whose SP output has no script yet, as BIP-375 and Sparrow write it
+        val scriptless = TxOut(Satoshi(90_000), ByteVector.empty)
+        val tx = Transaction(2, txIns, listOf(scriptless), 0)
         val output = Output.UnspecifiedOutput(emptyMap(), null, emptyMap(), listOf(DataEntry(ByteVector("09"), spInfo)))
-        return Psbt(Global(0, tx, emptyList(), emptyList()), inputs, listOf(output))
+        return Psbt(Global(2, tx, emptyList(), emptyList(), fallbackLocktime = 0L), inputs, listOf(output))
     }
 
     private fun resolve(psbt: Psbt) =
@@ -267,7 +268,8 @@ class SilentPaymentSenderServiceTest {
         val psbt = psbtOf(inputs, outpoints)
         val scoped = resolveInScope(psbt)
         assertTrue("expected Right, got $scoped", scoped is Either.Right)
-        assertEquals(resolve(psbt), scoped)
+        fun strip(r: Either<SilentPaymentError, Psbt>) = (r as Either.Right).value.let { it.copy(global = it.global.copy(unknown = it.global.unknown.filterNot { e -> e.key[0] == 0x08.toByte() })) }
+        assertEquals(strip(resolve(psbt)), strip(scoped))
     }
 
     @Test
