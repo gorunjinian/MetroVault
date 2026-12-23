@@ -212,14 +212,12 @@ The companion libraries are separate works under their own licenses: the Bitcoin
 
 ## ⚠️ Disclaimer
 
-**MetroVault is currently in active development.**
+**MetroVault has been through code reviews and security audits by different individuals and groups, but:**
 
-While every effort is made to ensure security and correctness, using early-development software for managing real funds carries risks:
-
+- **You are responsible for your own keys** - ensure proper mnemonic backups
 - Always verify addresses on the device screen
 - Test with small amounts first
-- **You are responsible for your own keys** - ensure proper mnemonic backups
-- Review the code yourself or have it audited before trusting with significant funds
+- Review the code yourself or have it audited before trusting with significant funds. MetroVault's entire dependency stack on open-source.
 
 ---
 
