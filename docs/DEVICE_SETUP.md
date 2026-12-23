@@ -259,3 +259,26 @@ Updates follow the same offline path as the original install:
 3. If you prefer `adb install -r`: temporarily re-enable Developer options and USB debugging, install, then **revoke authorizations and disable both again** (Step 8).
 
 Your wallets, keys, and settings survive updates — but never rely on that as a backup. Your paper mnemonic backup is the only backup that counts.
+
+---
+
+## Moving PSBTs by File (Optional)
+
+QR codes leave nothing behind, so keep using them where you can. Files help when a transaction is too large for QR codes, or when your coordinator works better with files. MetroVault opens and saves them through Android's own file picker and needs no extra permission. [SECURITY.md](./SECURITY.md#psbt-files) explains what that does and doesn't protect.
+
+**Before you start:**
+
+1. In MetroVault, turn on **Settings → Advanced → PSBT files**.
+2. Choose what carries the files. A **microSD card** is the best choice: unlike a USB device, it can't pose as a keyboard and type into the phone. If you use a USB drive, use one you trust, keep it for this alone, and plug it in only while moving a file.
+3. If a multisig wallet has a cosigner on a SeedQR card, scan any QR code once first and allow the camera (not "Only this time"), so MetroVault already has it when it signs. Android's camera permission dialog locks the app, and a PSBT opened from a file is dropped then (you would only have to open it again).
+4. Keep nothing but PSBT files on the card or drive. Android scans whatever is inserted for photos, music and videos.
+
+**Signing from a file:**
+
+1. On your online computer, export the unsigned PSBT as a file (Sparrow, Electrum and most coordinators can) and copy it to the card.
+2. Put the card in the phone. MetroVault's **Open file** button is on its unlock screen; if the app is open, lock it first.
+3. Tap **Open file** and pick the PSBT, then unlock within 5 minutes. MetroVault opens the wallet the PSBT is for, and the review shows the file's name. Check the transaction as you would for a scanned one, and sign.
+4. Tap **Save to File** under the signed QR and choose the card. Once the transaction has every signature it needs, you can switch to **Finalized** first and save a transaction ready to broadcast instead. Saving locks MetroVault; its unlock screen then says whether the file was saved.
+5. Load the file into your coordinator on the online computer, and broadcast once every signature is in.
+
+**Afterwards:** delete the files from the card, and from the phone if you saved there. Android's Files app may list recently saved files under **Recent**, and the names (`a1b2c3d4-signed.psbt`) show that the phone signs Bitcoin transactions to anyone who can unlock it. Deleting the files takes them off that list too.

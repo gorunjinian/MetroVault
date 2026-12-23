@@ -6,25 +6,45 @@
 set -euxo pipefail
 export ANDROID_HOME=/opt/android-sdk
 
+# Prints the one value a sed script extracts from a file, or fails the build.
+extract_one() {
+  local value
+  value=$(sed -n "$1" "$2")
+  if [ -z "$value" ] || [ "$(printf '%s\n' "$value" | wc -l)" -ne 1 ]; then
+    echo "Could not read exactly one value from $2" >&2
+    exit 1
+  fi
+  printf '%s' "$value"
+}
+
 # Host build tools the image lacks (build-android.sh calls bare cmake/make).
 apt-get update && apt-get install -y make g++ cmake
-
-# Pinned toolchain identical to the fdroiddata recipe. Disable pipefail for this
-# line so `yes` getting SIGPIPE (exit 141) when sdkmanager closes its stdin does
-# not fail the build; sdkmanager's own exit status still gates success.
-set +o pipefail
-yes | sdkmanager "ndk;28.2.13676358" "cmake;3.31.5" >/dev/null
-set -o pipefail
-export PATH="$ANDROID_HOME/cmake/3.31.5/bin:$PATH"
 git config --global --add safe.directory '*'
 
-# Build secp256k1-kmp v0.24.0 from source -> mavenLocal.
-git clone --recursive --branch v0.24.0 --depth 1 \
+# Build secp256k1-kmp from source -> mavenLocal. The version is the one the app
+# resolves (the version catalog), so a bump there is the only edit needed: a
+# mismatch would leave Gradle to take the prebuilt .so from Maven Central.
+SECP_VERSION=$(extract_one 's/^secp256k1 = "\([^"]*\)"\r\{0,1\}$/\1/p' gradle/libs.versions.toml)
+git clone --recursive --branch "v$SECP_VERSION" --depth 1 \
   https://github.com/ACINQ/secp256k1-kmp.git /tmp/secp256k1-kmp
+
+# The NDK and CMake that tag pins, which are also what .github/fdroid_mr.py
+# writes into the fdroiddata recipe. Disable pipefail for the sdkmanager line so
+# `yes` getting SIGPIPE (exit 141) when sdkmanager closes its stdin does not
+# fail the build; sdkmanager's own exit status still gates success.
+NDK_VERSION=$(extract_one 's/^ *ndkVersion = "\([^"]*\)"$/\1/p' \
+  /tmp/secp256k1-kmp/jni/android/build.gradle.kts)
+CMAKE_VERSION=$(extract_one '/cmake {/,/}/s/^ *version = "\([^"]*\)"$/\1/p' \
+  /tmp/secp256k1-kmp/jni/android/build.gradle.kts)
+set +o pipefail
+yes | sdkmanager "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION" >/dev/null
+set -o pipefail
+export PATH="$ANDROID_HOME/cmake/$CMAKE_VERSION/bin:$PATH"
 # Reproducibility: drop the GNU build-id from the JNI .so. The linker derives it
 # from the (path-bearing) debug info, so without this the stripped lib differs by
 # build path. With it, the stripped .so is byte-identical regardless of path,
 # matching F-Droid. The fdroiddata recipe MUST apply this same line.
+grep -q 'add_library( *secp256k1-jni ' /tmp/secp256k1-kmp/jni/android/src/main/CMakeLists.txt
 echo 'target_link_options( secp256k1-jni PRIVATE -Wl,--build-id=none )' \
   >> /tmp/secp256k1-kmp/jni/android/src/main/CMakeLists.txt
 # APK size: build libsecp256k1 with small precomputed ecmult tables (~1.1 MB ->

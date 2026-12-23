@@ -5,6 +5,7 @@ import com.gorunjinian.metrovault.data.model.DerivationPaths
 import com.gorunjinian.metrovault.data.model.WalletMetadata
 import com.gorunjinian.metrovault.data.model.WalletState
 import com.gorunjinian.metrovault.domain.service.bitcoin.BitcoinService
+import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseRule
 
 /**
  * Manager for stateless (memory-only) wallets.
@@ -30,6 +31,19 @@ class StatelessWalletManager(
      */
     @Volatile
     private var state: WalletState? = null
+
+    /** The passphrase rule [state] was derived under. */
+    @Volatile
+    private var rule: PassphraseRule = PassphraseRule.BIP39
+
+    // Increased by every wipe() (leaving the wallet, opening another one, the
+    // lock), so a create() that a wipe overtook does not keep its result.
+    // The lock guards it together with [state] and [rule].
+    private val lock = Any()
+    private var wipes = 0L
+
+    /** How many times the wallet has been wiped. [create] compares it. */
+    fun wipeCount(): Long = synchronized(lock) { wipes }
     
     /**
      * Computes the master fingerprint for a mnemonic without modifying any state.
@@ -38,18 +52,20 @@ class StatelessWalletManager(
      * @param mnemonic List of BIP39 words (12 or 24)
      * @param passphrase Optional BIP39 passphrase
      * @param derivationPath Derivation path to use
+     * @param rule How the passphrase is hashed; see [PassphraseRule]
      * @return Fingerprint string (lowercase) if successful, null on error
      */
     fun computeFingerprintOnly(
         mnemonic: List<String>,
         passphrase: String = "",
-        derivationPath: String
+        derivationPath: String,
+        rule: PassphraseRule = PassphraseRule.BIP39
     ): String? {
         return try {
             if (!bitcoinService.validateMnemonic(mnemonic)) {
                 return null
             }
-            val walletResult = bitcoinService.createWalletFromMnemonic(mnemonic, passphrase, derivationPath)
+            val walletResult = bitcoinService.createWalletFromMnemonic(mnemonic, passphrase, derivationPath, rule)
             walletResult?.fingerprint?.lowercase()
         } catch (e: Exception) {
             AppLog.e(TAG) { "Error computing fingerprint: ${e.message}" }
@@ -64,15 +80,25 @@ class StatelessWalletManager(
      * @param mnemonic List of BIP39 words (12 or 24)
      * @param passphrase Optional BIP39 passphrase
      * @param derivationPath Derivation path to use
+     * @param rule How the passphrase is hashed: [PassphraseRule.PRE_V4] only to reach a wallet
+     *   made before v4.0.0, whose funds the user then moves (#111)
+     * @param since [wipeCount] read before the derivation. If the wallet is
+     *   wiped after that (the app locked while the keys were derived), the new
+     *   wallet is wiped too and null is returned. The default covers only the
+     *   derivation; a caller on a background thread passes the count read on
+     *   the main thread, when the user acted.
      * @return WalletState if successful, null on error
      */
     fun create(
         mnemonic: List<String>,
         passphrase: String = "",
-        derivationPath: String
+        derivationPath: String,
+        rule: PassphraseRule = PassphraseRule.BIP39,
+        since: Long = wipeCount()
     ): WalletState? {
-        // Wipe any existing stateless wallet first
-        wipe()
+        // Drop any existing stateless wallet first; this is not a wipe that
+        // should stop the creation
+        clear(countAsWipe = false)
         
         return try {
             // Validate mnemonic
@@ -82,7 +108,7 @@ class StatelessWalletManager(
             }
             
             // Create wallet in memory (no persistence)
-            val walletResult = bitcoinService.createWalletFromMnemonic(mnemonic, passphrase, derivationPath)
+            val walletResult = bitcoinService.createWalletFromMnemonic(mnemonic, passphrase, derivationPath, rule)
             if (walletResult == null) {
                 AppLog.e(TAG) { "Failed to create stateless wallet from mnemonic" }
                 return null
@@ -99,7 +125,15 @@ class StatelessWalletManager(
                 accountPublicKey = walletResult.accountPublicKey
             )
             
-            state = walletState
+            synchronized(lock) {
+                if (wipes != since) {
+                    walletState.wipe()
+                    AppLog.d(TAG) { "Stateless wallet wiped while it was created - not kept" }
+                    return null
+                }
+                state = walletState
+                this.rule = rule
+            }
             AppLog.d(TAG) { "Stateless wallet created" }
             walletState
         } catch (e: Exception) {
@@ -118,8 +152,15 @@ class StatelessWalletManager(
      * Called whenever the user leaves the wallet (return to Home), a persisted wallet
      * becomes active, or the session locks.
      */
-    fun wipe() {
-        state?.let { walletState ->
+    fun wipe() = clear(countAsWipe = true)
+
+    private fun clear(countAsWipe: Boolean) {
+        val old = synchronized(lock) {
+            if (countAsWipe) wipes++
+            rule = PassphraseRule.BIP39
+            state.also { state = null }
+        }
+        old?.let { walletState ->
             try {
                 walletState.wipe()
                 AppLog.d(TAG) { "Stateless wallet wiped from memory" }
@@ -127,8 +168,10 @@ class StatelessWalletManager(
                 AppLog.e(TAG) { "Error wiping stateless wallet: ${e.message}" }
             }
         }
-        state = null
     }
+
+    /** Whether the stateless wallet, if any, came from the pre-4.0 passphrase rule. */
+    fun usesPreV4Rule(): Boolean = state != null && rule == PassphraseRule.PRE_V4
     
     /**
      * Checks if a stateless wallet is currently active.

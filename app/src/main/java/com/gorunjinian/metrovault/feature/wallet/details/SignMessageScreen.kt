@@ -15,6 +15,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.gorunjinian.metrovault.domain.service.file.PsbtFileExport
+import com.gorunjinian.metrovault.feature.file.rememberSaveToFile
 import com.gorunjinian.metrovault.R
 import com.gorunjinian.metrovault.core.ui.components.MetroTopBar
 import com.gorunjinian.metrovault.core.ui.components.SecureOutlinedTextField
@@ -23,8 +25,10 @@ import com.gorunjinian.metrovault.core.ui.dialogs.WarningDialog
 import com.gorunjinian.metrovault.core.util.SecurityUtils
 import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
 import com.gorunjinian.metrovault.feature.scan.components.ScannerView
+import com.gorunjinian.metrovault.feature.transaction.SigningSubject
 import com.gorunjinian.metrovault.feature.transaction.components.QrDensityButton
 import com.gorunjinian.metrovault.feature.transaction.components.SignedPSBTDisplay
+import com.gorunjinian.metrovault.feature.transaction.components.WrongNetwork
 import com.gorunjinian.vaultovich.MessageSigning
 
 /**
@@ -39,6 +43,7 @@ import com.gorunjinian.vaultovich.MessageSigning
  *
  * @param verifyOnly Opened with no wallet (a signature scanned on Home), so it only verifies
  * @param takeScan Returns, once, the scan another screen opened this one with; null when there is none
+ * @param pickSaveLocation Opens the file picker to save the signed message PSBT; null while PSBT files are off
  */
 
 @Composable
@@ -47,7 +52,8 @@ fun SignMessageScreen(
     onBack: () -> Unit,
     prefilledAddress: String? = null,
     verifyOnly: Boolean = false,
-    takeScan: (() -> CompletedScan?)? = null
+    takeScan: (() -> CompletedScan?)? = null,
+    pickSaveLocation: ((PsbtFileExport) -> Boolean)? = null
 ) {
     val uiState by viewModel.uiState.collectAsState()
 
@@ -59,10 +65,15 @@ fun SignMessageScreen(
         takeScan?.invoke()?.let { viewModel.onScanHandedOver(it) }
     }
 
-    // Back gesture: close the scanner or the signed-PSBT display before leaving the screen
-    BackHandler(enabled = uiState.isScanning || uiState.showSignedPsbtDisplay) {
-        if (uiState.isScanning) viewModel.stopScanning() else viewModel.setShowSignedPsbtDisplay(false)
+    // Back closes the scanner, the network notice or the signed-PSBT display before leaving the
+    // screen. The notice stays while the wallet is switching, which has to finish.
+    val closeInnerScreen: (() -> Unit)? = when {
+        uiState.isScanning -> viewModel::stopScanning
+        uiState.wrongNetwork != null -> viewModel::dismissWrongNetwork
+        uiState.showSignedPsbtDisplay -> ({ viewModel.setShowSignedPsbtDisplay(false) })
+        else -> null
     }
+    BackHandler(enabled = closeInnerScreen != null) { closeInnerScreen?.invoke() }
 
     Scaffold(
         topBar = {
@@ -78,33 +89,16 @@ fun SignMessageScreen(
                 } else {
                     "Sign/Verify Message"
                 },
-                onBack = {
-                        when {
-                            uiState.isScanning -> viewModel.stopScanning()
-                            uiState.showSignedPsbtDisplay -> viewModel.setShowSignedPsbtDisplay(false)
-                            else -> onBack()
-                        }
-                    },
+                onBack = closeInnerScreen ?: onBack,
                 actions = {
                     // QR density control, only while the signed message PSBT is displayed
-                    if (uiState.showSignedPsbtDisplay && uiState.signedQRResult != null) {
+                    if (uiState.showSignedPsbtDisplay && uiState.signedDrawing != null) {
                         QrDensityButton(selected = uiState.selectedDensity, onSelect = viewModel::setDensity)
                     }
                 }
             )
         }
     ) { padding ->
-        val pathWarning = uiState.pathWarning
-        if (uiState.confirmingOutsidePath && pathWarning != null) {
-            WarningDialog(
-                title = "Sign with a key outside this wallet?",
-                message = pathWarning,
-                confirmLabel = "Sign",
-                onConfirm = { viewModel.confirmOutsidePath() },
-                onDismiss = { viewModel.cancelOutsidePath() }
-            )
-        }
-
         val signatureQRBitmap = uiState.signatureQRBitmap
         if (uiState.showSignatureQR && signatureQRBitmap != null) {
             SignatureQrDialog(
@@ -113,6 +107,18 @@ fun SignMessageScreen(
             )
         }
 
+        val keyWarning = uiState.keyWarning
+        if (uiState.confirmingKey && keyWarning != null) {
+            WarningDialog(
+                title = "Sign with a key outside this wallet?",
+                message = keyWarning,
+                confirmLabel = "Sign",
+                onConfirm = viewModel::confirmKey,
+                onDismiss = viewModel::cancelKeyConfirmation
+            )
+        }
+
+        val wrongNetwork = uiState.wrongNetwork
         when {
             uiState.isScanning -> {
                 ScannerView(
@@ -127,18 +133,35 @@ fun SignMessageScreen(
                 )
             }
 
+            wrongNetwork != null -> {
+                WrongNetwork(
+                    mismatch = wrongNetwork.mismatch,
+                    subject = SigningSubject.MESSAGE,
+                    isSwitching = wrongNetwork.isSwitching,
+                    error = wrongNetwork.error,
+                    onSwitch = viewModel::switchNetwork,
+                    onCancel = viewModel::dismissWrongNetwork,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(padding)
+                )
+            }
+
             // The signed message PSBT, with the full format/playback controls of the PSBT flow.
-            uiState.showSignedPsbtDisplay && uiState.signedQRResult != null -> {
+            uiState.showSignedPsbtDisplay && uiState.signedDrawing != null -> {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(padding)
                 ) {
                     SignedPSBTDisplay(
-                        signedQRResult = uiState.signedQRResult!!,
+                        drawing = uiState.signedDrawing!!,
                         selectedFormat = uiState.selectedOutputFormat,
+                        selectedDensity = uiState.selectedDensity,
+                        errorMessage = uiState.signedQrError,
                         isLoading = uiState.isRegeneratingQR,
                         title = "Message Signed",
+                        saveToFile = rememberSaveToFile(pickSaveLocation, uiState::fileToSave),
                         scanAnotherLabel = "Scan Another Message PSBT",
                         onFormatChange = { viewModel.setOutputFormat(it) },
                         onScanAnother = { viewModel.scanAnother() },
@@ -200,13 +223,13 @@ fun SignMessageScreen(
                         )
                     }
 
-                    // A staged message-signing request awaiting the user's consent to sign. A key
-                    // outside this wallet's account is shown in the warning colours, saying why.
+                    // A staged message-signing request awaiting the user's consent to sign. One for a
+                    // key that isn't the wallet's own is shown in the warning colors, saying why.
                     val pendingSignRequest = uiState.pendingSignRequest
                     if (uiState.pendingMessagePsbt != null || pendingSignRequest != null) {
                         Card(
                             colors = CardDefaults.cardColors(
-                                containerColor = if (pathWarning != null) MaterialTheme.colorScheme.errorContainer
+                                containerColor = if (keyWarning != null) MaterialTheme.colorScheme.errorContainer
                                     else MaterialTheme.colorScheme.tertiaryContainer
                             )
                         ) {
@@ -214,10 +237,12 @@ fun SignMessageScreen(
                                 text = "Message-signing request from the watching wallet. Review the " +
                                        "address and message below, then press Sign." +
                                        (pendingSignRequest?.let { "\nSigning key: ${it.displayPath}" } ?: "") +
-                                       (pathWarning?.let { "\n\n$it" } ?: ""),
+                                       (uiState.pendingFileName?.takeIf { uiState.pendingMessagePsbt != null }
+                                           ?.let { "\nFrom file: $it" } ?: "") +
+                                       (keyWarning?.let { "\n\n$it" } ?: ""),
                                 modifier = Modifier.padding(16.dp),
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = if (pathWarning != null) MaterialTheme.colorScheme.onErrorContainer
+                                color = if (keyWarning != null) MaterialTheme.colorScheme.onErrorContainer
                                     else MaterialTheme.colorScheme.onTertiaryContainer
                             )
                         }
@@ -306,7 +331,7 @@ fun SignMessageScreen(
                     }
 
                     // After signing a scanned message PSBT, the watching wallet needs the PSBT back.
-                    if (uiState.signedQRResult != null) {
+                    if (uiState.signedDrawing != null) {
                         IconTextButton(
                             text = "Show Signed PSBT QR",
                             iconRes = R.drawable.ic_qr_code_2,

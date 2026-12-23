@@ -326,7 +326,7 @@ private fun SummaryCard(details: TransactionDetails, isTestnet: Boolean, showInS
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(text = "Summary", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-            SummaryRow("Total output", formatAmount(details.totalOutputSats, showInSats))
+            SummaryRow("Total output", details.totalOutputSats?.let { formatAmount(it, showInSats) } ?: "Out of range")
             SummaryRow("Network", if (isTestnet) "Testnet" else "Mainnet")
             SummaryRow("Size", "${details.virtualSize} vB (${details.size} bytes)")
             SummaryRow("SegWit", if (details.isSegwit) "Yes" else "No")

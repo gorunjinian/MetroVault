@@ -6,7 +6,6 @@ import com.gorunjinian.vaultovich.DescriptorExtensions
 import com.gorunjinian.vaultovich.DeterministicWallet
 import com.gorunjinian.metrovault.data.model.DerivationPaths
 import com.gorunjinian.vaultovich.ScriptType
-import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
 
 /**
  * Service responsible for encoding extended keys and generating descriptors.
@@ -105,25 +104,6 @@ class KeyEncodingService {
         } catch (_: Exception) {
             AppLog.e(TAG) { "Failed to derive xpriv for account $accountNumber" }
             ""
-        }
-    }
-
-    /**
-     * Gets the wallet descriptors using the Descriptor library.
-     *
-     * @param isTestnet Whether to use testnet chain hash
-     * @return Pair of (receive descriptor, change descriptor) with checksums, or null on failure
-     */
-    fun getWalletDescriptors(
-        masterPrivateKey: DeterministicWallet.ExtendedPrivateKey,
-        isTestnet: Boolean = false
-    ): Pair<String, String>? {
-        return try {
-            val chainHash = BitcoinUtils.getChainHash(isTestnet)
-            Descriptor.BIP84Descriptors(chainHash, masterPrivateKey)
-        } catch (_: Exception) {
-            AppLog.e(TAG) { "Failed to generate wallet descriptors" }
-            null
         }
     }
 

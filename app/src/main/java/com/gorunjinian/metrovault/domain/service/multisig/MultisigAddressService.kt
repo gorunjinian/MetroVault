@@ -5,11 +5,13 @@ import com.gorunjinian.metrovault.data.model.BitcoinAddress
 import com.gorunjinian.metrovault.data.model.MultisigConfig
 import com.gorunjinian.metrovault.data.model.MultisigScriptType
 import com.gorunjinian.metrovault.data.model.Result
+import com.gorunjinian.metrovault.domain.service.bitcoin.SerializedXpub
 import com.gorunjinian.vaultovich.ScriptType
 import com.gorunjinian.vaultovich.*
 import com.gorunjinian.vaultovich.MultisigScriptType as VaultovichMultisigScriptType
 import com.gorunjinian.vaultovich.utils.Either
 import com.gorunjinian.metrovault.domain.service.bitcoin.AddressCheckResult
+import com.gorunjinian.metrovault.domain.service.bitcoin.OutputScripts
 import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
 import com.gorunjinian.metrovault.domain.service.util.WalletConstants
 
@@ -156,6 +158,11 @@ class MultisigAddressService {
 
     /**
      * Checks if an address belongs to the multisig wallet.
+     *
+     * Compared as output scripts: [address] is decoded on the wallet's network and its script is
+     * matched byte for byte against [generateMultisigScriptPubKey] at each index. A string that is
+     * not a valid address there belongs to no wallet; a Base58 string that differs from one of ours
+     * only in case is another address.
      */
     fun checkAddressBelongsToMultisig(
         address: String,
@@ -163,24 +170,15 @@ class MultisigAddressService {
         isTestnet: Boolean,
         scanRange: Int = WalletConstants.MULTISIG_ADDRESS_GAP
     ): AddressCheckResult {
-        // Check receive addresses
-        for (i in 0 until scanRange) {
-            val result = generateMultisigAddress(config, i, isChange = false, isTestnet)
-            if (result is Result.Success<*, *> && (result.value as BitcoinAddress).address.equals(address, ignoreCase = true)) {
-                val bitcoinAddress = result.value
-                return AddressCheckResult(true, bitcoinAddress.derivationPath, i, false)
+        val script = OutputScripts.scriptOf(address, BitcoinUtils.getChainHash(isTestnet))?.toByteArray()
+            ?: return AddressCheckResult(false, null, null, null)
+        for (isChange in listOf(false, true)) {
+            for (i in 0 until scanRange) {
+                if (generateMultisigScriptPubKey(config, i, isChange)?.contentEquals(script) == true) {
+                    return AddressCheckResult(true, "multisig/${if (isChange) 1 else 0}/$i", i, isChange)
+                }
             }
         }
-
-        // Check change addresses
-        for (i in 0 until scanRange) {
-            val result = generateMultisigAddress(config, i, isChange = true, isTestnet)
-            if (result is Result.Success<*, *> && (result.value as BitcoinAddress).address.equals(address, ignoreCase = true)) {
-                val bitcoinAddress = result.value
-                return AddressCheckResult(true, bitcoinAddress.derivationPath, i, true)
-            }
-        }
-
         return AddressCheckResult(false, null, null, null)
     }
 
@@ -202,46 +200,18 @@ class MultisigAddressService {
     }
 
     /**
-     * A cosigner's account key, rebuilt from the public key and chain code in [xpubString], the
-     * only fields BIP-32 derivation reads. Depth and path come from [path], not from the serialized
-     * key: descriptor xpubs do not always carry consistent depth bytes, and
-     * `ExtendedPublicKey.decode` rejects those over metadata that cannot change a derived key.
+     * A cosigner's account key at [path], read with [SerializedXpub] so that inconsistent depth
+     * bytes don't refuse it.
      *
      * @return null if [xpubString] is not a 78-byte extended public key holding a valid point
      */
-    private fun accountKey(
-        xpubString: String,
-        path: KeyPath = KeyPath.empty
-    ): DeterministicWallet.ExtendedPublicKey? {
-        return try {
-            val (prefix, bin) = Base58Check.decodeWithIntPrefix(xpubString.trim())
-            // Public prefixes only, single-sig (lowercase) and BIP48 multisig (uppercase) alike
-            if (prefix !in DeterministicWallet.mainnetPublicPrefixes &&
-                prefix !in DeterministicWallet.testnetPublicPrefixes
-            ) {
-                AppLog.e(TAG) { "Invalid xpub prefix" }
-                return null
-            }
-
-            // depth (1) + parent (4) + childNumber (4) + chaincode (32) + publicKey (33) = 74 bytes.
-            // Exact, as vaultovich's decoder requires: extra bytes are not silently ignored.
-            if (bin.size != 74) {
-                AppLog.e(TAG) { "xpub data has wrong length" }
-                return null
-            }
-
-            // The constructor rejects a public key that is not a point on the curve
-            DeterministicWallet.ExtendedPublicKey(
-                publickeybytes = bin.copyOfRange(41, 74).byteVector(),
-                chaincode = bin.copyOfRange(9, 41).byteVector32(),
-                depth = path.path.size,
-                path = path,
-                parent = 0L
-            )
-        } catch (e: Exception) {
-            AppLog.e(TAG) { "Failed to decode xpub: ${e.message}" }
-            null
-        }
+    private fun accountKey(xpubString: String, path: KeyPath = KeyPath.empty): DeterministicWallet.ExtendedPublicKey? {
+        // Public prefixes only, single-sig (lowercase) and BIP48 multisig (uppercase) alike
+        val key = SerializedXpub.read(xpubString.trim())
+            ?.takeIf { it.prefix in DeterministicWallet.mainnetPublicPrefixes || it.prefix in DeterministicWallet.testnetPublicPrefixes }
+            ?.let { runCatching { it.toPublicKey(path) }.getOrNull() }
+        if (key == null) AppLog.e(TAG) { "Failed to decode xpub" }
+        return key
     }
 
     /**

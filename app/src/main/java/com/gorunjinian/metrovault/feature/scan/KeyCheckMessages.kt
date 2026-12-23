@@ -104,7 +104,7 @@ private fun issueLine(issue: KeyIssue, key: ScannedExtendedKey, foundAt: KeyPath
     when (issue) {
         KeyIssue.NETWORK -> {
             val other = if (key.network == ScanNetwork.MAINNET) "testnet" else "mainnet"
-            val network = networkName(key.network)
+            val network = key.network.label
             "It's encoded for $network, so a watch-only wallet built from it shows $network addresses, not $other ones."
         }
         KeyIssue.ADDRESS_TYPE -> {
@@ -124,6 +124,9 @@ private fun issueLine(issue: KeyIssue, key: ScannedExtendedKey, foundAt: KeyPath
         KeyIssue.BRANCH ->
             "It derives addresses at /${key.childPath}, outside the receive (0) and change (1) branches, " +
                 "so a watch-only wallet would show other addresses."
+        KeyIssue.FOREIGN_KEY ->
+            "This QR code also holds a key that isn't from this wallet. A watch-only wallet built from the " +
+                "whole code could show addresses this wallet can't spend from."
     }
 
 /**
@@ -137,7 +140,7 @@ data class KeyFact(val label: String, val value: String, val isCode: Boolean = f
 fun ScannedExtendedKey.facts(): List<KeyFact> = listOfNotNull(
     KeyFact("Key", shortKey(xpub), isCode = true),
     originText()?.let { KeyFact("Origin", it, isCode = true) } ?: KeyFact("Origin", "Not given"),
-    KeyFact("Network", networkName(network).replaceFirstChar { it.uppercase() }),
+    KeyFact("Network", network.label.replaceFirstChar { it.uppercase() }),
     KeyFact("Type", claimedAddressType() ?: "Not stated"),
     childPath?.let { KeyFact("Derives", "/$it") }
 )
@@ -146,7 +149,8 @@ fun ScannedExtendedKey.facts(): List<KeyFact> = listOfNotNull(
  * The key checks in the order the screen shows them: the verdict that matters most first (the
  * open account's key, else the worst problem), and the rest folded away.
  *
- * @property shown Always visible: the first verdict, and any other match or forged origin
+ * @property shown Always visible: the first verdict, any other match or forged origin, and next to
+ *   a match any key that isn't from this wallet, since the match is cautioned about it
  * @property more Folded under [moreKeysLabel]
  */
 class KeyCheckLayout(val shown: List<KeyCheck>, val more: List<KeyCheck>)
@@ -154,8 +158,13 @@ class KeyCheckLayout(val shown: List<KeyCheck>, val more: List<KeyCheck>)
 fun arrangeKeyChecks(checks: List<KeyCheck>): KeyCheckLayout {
     val sorted = checks.sortedBy { it.ownership.rank }
     if (sorted.isEmpty()) return KeyCheckLayout(emptyList(), emptyList())
+    val hasMatch = sorted.first().ownership is KeyOwnership.WalletAccount
     val (alsoShown, more) = sorted.drop(1).partition {
-        it.ownership is KeyOwnership.WalletAccount || it.ownership is KeyOwnership.ClaimMismatch
+        when (it.ownership) {
+            is KeyOwnership.WalletAccount, is KeyOwnership.ClaimMismatch -> true
+            KeyOwnership.NotOurs -> hasMatch
+            is KeyOwnership.SameSeed -> false
+        }
     }
     return KeyCheckLayout(listOf(sorted.first()) + alsoShown, more)
 }
@@ -267,9 +276,3 @@ fun originText(fingerprint: String, path: KeyPath): String =
 
 /** Enough of a key to tell it apart: its first 12 and last 8 characters. */
 fun shortKey(xpub: String): String = if (xpub.length <= 24) xpub else "${xpub.take(12)}…${xpub.takeLast(8)}"
-
-private fun networkName(network: ScanNetwork): String = when (network) {
-    ScanNetwork.MAINNET -> "mainnet"
-    ScanNetwork.TESTNET -> "testnet"
-    ScanNetwork.REGTEST -> "regtest"
-}

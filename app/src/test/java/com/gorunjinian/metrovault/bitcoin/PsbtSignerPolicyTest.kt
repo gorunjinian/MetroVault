@@ -1,7 +1,9 @@
 package com.gorunjinian.metrovault.bitcoin
 
 import com.gorunjinian.metrovault.data.model.InputSigningRefusal
+import com.gorunjinian.metrovault.domain.service.bitcoin.SeedAccount
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtSigner
+import com.gorunjinian.metrovault.domain.service.psbt.SigningResult
 import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
 import com.gorunjinian.vaultovich.ByteVector
 import com.gorunjinian.vaultovich.ByteVector32
@@ -17,7 +19,6 @@ import com.gorunjinian.vaultovich.Psbt
 import com.gorunjinian.vaultovich.Satoshi
 import com.gorunjinian.vaultovich.Script
 import com.gorunjinian.vaultovich.ScriptFlags
-import com.gorunjinian.vaultovich.ScriptType
 import com.gorunjinian.vaultovich.SigHash
 import com.gorunjinian.vaultovich.Transaction
 import com.gorunjinian.vaultovich.TxId
@@ -47,7 +48,7 @@ class PsbtSignerPolicyTest {
     )
     private val master = DeterministicWallet.generate(seed)
     private val accountPath = KeyPath("m/84'/1'/0'")
-    private val accountKey = master.derivePrivateKey(accountPath)
+    private val account = SeedAccount(master, "m/84'/1'/0'")
     private val fingerprint = BitcoinUtils.computeFingerprintLong(master.publicKey)
 
     private fun key(index: Int) = master.derivePrivateKey(KeyPath("m/84'/1'/0'/0/$index"))
@@ -83,10 +84,7 @@ class PsbtSignerPolicyTest {
         return Psbt(Global(0, tx, emptyList(), emptyList()), inputs, listOf(output))
     }
 
-    private fun sign(psbt: Psbt, trustWitnessUtxo: Boolean = false) = PsbtSigner.signParsedPsbt(
-        psbt, master, accountKey, ScriptType.P2WPKH,
-        isTestnet = true, accountPath = accountPath, trustWitnessUtxo = trustWitnessUtxo,
-    )
+    private fun sign(psbt: Psbt, trustWitnessUtxo: Boolean = false) = PsbtSigner.signPsbt(psbt, account, trustWitnessUtxo)
 
     @Test
     fun singleInputSignsWithoutThePreviousTransaction() {
@@ -179,7 +177,7 @@ class PsbtSignerPolicyTest {
         null, emptyMap(), emptySet(), emptySet(), emptySet(), emptySet(), null, emptyMap(), null, emptyList()
     )
 
-    private fun refusals(result: Either<List<InputSigningRefusal>, PsbtSigner.ParsedSigningResult>) = when (result) {
+    private fun refusals(result: Either<List<InputSigningRefusal>, SigningResult.Success>) = when (result) {
         is Either.Left -> result.value
         is Either.Right -> result.value.refusals
     }

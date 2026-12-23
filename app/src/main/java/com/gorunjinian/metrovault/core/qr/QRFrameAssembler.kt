@@ -96,6 +96,7 @@ class QRFrameAssembler {
 
     private val simpleParts = sortedMapOf<Int, String>()
     private var simpleTotal = 0
+    private var simpleChars = 0
 
     /** The transport fixed by the first accepted frame; null before any. */
     val detectedTransport: QRTransport? get() = transport
@@ -148,6 +149,7 @@ class QRFrameAssembler {
         bbqrPartsLeft = 0
         simpleParts.clear()
         simpleTotal = 0
+        simpleChars = 0
     }
 
     private fun receiveFirst(text: String, byteSegment: ByteArray?): FrameResult {
@@ -261,7 +263,11 @@ class QRFrameAssembler {
                 FrameResult.Failed("The frames of this QR code contradict each other.")
             }
         }
+        if (data.length > MAX_SIMPLE_CHARS - simpleChars) {
+            return FrameResult.Failed("This QR code is too large.")
+        }
         simpleParts[part] = data
+        simpleChars += data.length
 
         if (simpleParts.size < total) {
             return FrameResult.Progress((simpleParts.size * 100 / total).coerceIn(0, 99))
@@ -302,5 +308,12 @@ class QRFrameAssembler {
 
         /** A BBQr without compression can't exceed about 3.5 MB (1295 parts of a version-40 QR). */
         const val MAX_BBQR_BYTES = 4 * 1024 * 1024
+
+        /**
+         * The text a `p1/n` animation may join to. Its 9999 parts of a few thousand characters each
+         * could otherwise add up to tens of millions, all kept and then classified. This much holds
+         * a 3 MiB PSBT in base64, about as much as a BBQr carries.
+         */
+        const val MAX_SIMPLE_CHARS = 4 * 1024 * 1024
     }
 }

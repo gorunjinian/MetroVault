@@ -135,6 +135,45 @@ class ScanRouterTest {
     }
 
     @Test
+    fun aSharedSeedsPsbtGoesToTheOneWalletOnItsNetwork() {
+        val testnetCopy = metadata("copy", "m/84'/1'/0'", "73c5da0a")
+        val wallets = home(listOf(single, testnetCopy, singleTestnet).map { ScanWallet.of(it) })
+        val several = WalletTarget.Choose(listOf("single", "copy"), ChooseReason.SEVERAL_MATCH)
+        fun target(network: ScanNetwork?, context: ScanContext = wallets) =
+            router.route(psbt("73c5da0a").copy(claimedNetwork = network), context).expect<ScanAction.SignPsbt>().let {
+                assertEquals(KeyMatch.MATCHED, it.keyMatch)
+                it.target
+            }
+
+        assertEquals(WalletTarget.Resolved("copy"), target(ScanNetwork.TESTNET))
+        assertEquals(WalletTarget.Resolved("single"), target(ScanNetwork.MAINNET))
+        assertEquals("a PSBT that doesn't say", several, target(null))
+
+        val message = ScannedPayload.MessagePsbt("cHNidP8=", OutputFormat.UR_LEGACY, setOf("73c5da0a"), ScanNetwork.TESTNET)
+        assertEquals(WalletTarget.Resolved("copy"), router.route(message, wallets).expect<ScanAction.SignMessagePsbt>().target)
+
+        // Two wallets on the network, or none: the user still chooses among all that hold the key
+        assertEquals(WalletTarget.Choose(listOf("single", "sp", "multi"), ChooseReason.SEVERAL_MATCH), target(ScanNetwork.MAINNET, home()))
+        assertEquals(WalletTarget.Choose(listOf("single", "sp", "multi"), ChooseReason.SEVERAL_MATCH), target(ScanNetwork.TESTNET, home()))
+    }
+
+    @Test
+    fun theClaimedNetworkNeverRefusesAWallet() {
+        // Only a claim, so the wallet that holds the key opens, and checks it there
+        val testnetPsbt = psbt("73c5da0a").copy(claimedNetwork = ScanNetwork.TESTNET)
+        val onlyMainnet = home(listOf(ScanWallet.of(single), ScanWallet.of(singleTestnet)))
+        assertEquals(WalletTarget.Resolved("single"), router.route(testnetPsbt, onlyMainnet).expect<ScanAction.SignPsbt>().target)
+        assertEquals(WalletTarget.ActiveWallet, router.route(testnetPsbt, inWallet(single)).expect<ScanAction.SignPsbt>().target)
+
+        // Nor does it pick one that doesn't hold the key
+        val stranger = psbt("deadbeef").copy(claimedNetwork = ScanNetwork.TESTNET)
+        assertEquals(
+            WalletTarget.Choose(listOf("single", "single-testnet"), ChooseReason.NO_MATCH),
+            router.route(stranger, onlyMainnet).expect<ScanAction.SignPsbt>().target
+        )
+    }
+
+    @Test
     fun psbtNamingNoVaultKeyOffersEveryWallet() {
         val action = router.route(psbt("deadbeef"), home()).expect<ScanAction.SignPsbt>()
 

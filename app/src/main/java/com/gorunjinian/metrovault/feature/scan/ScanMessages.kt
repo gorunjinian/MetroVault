@@ -34,7 +34,14 @@ fun ScannedPayload.mismatchMessage(expected: String): String =
  * [payload]: why the router refused it, where to scan it instead, or what the QR code holds.
  *
  * @param inWallet The scan screen was opened inside a wallet
+ * @param fromFile The payload was read from a file, which the message then says instead
  */
+fun ScanAction.unopenedMessage(payload: ScannedPayload, inWallet: Boolean, fromFile: Boolean): String {
+    val message = unopenedMessage(payload, inWallet)
+    // The router and the line below word every reason as being about a QR code
+    return if (fromFile) message.replace("This QR code", "This file").replace("the scanner", "the app") else message
+}
+
 fun ScanAction.unopenedMessage(payload: ScannedPayload, inWallet: Boolean): String = when (this) {
     is ScanAction.Unsupported -> reason
     is ScanAction.Rejected -> invalid.reason

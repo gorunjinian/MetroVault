@@ -22,6 +22,7 @@ import com.gorunjinian.metrovault.core.ui.components.ActionCard
 import com.gorunjinian.metrovault.core.ui.components.CollapsibleFab
 import com.gorunjinian.metrovault.core.ui.components.rememberFabExpanded
 import com.gorunjinian.metrovault.core.ui.components.MetroTopBar
+import com.gorunjinian.metrovault.core.ui.components.PreV4PassphraseWarningCard
 import com.gorunjinian.metrovault.domain.Wallet
 import com.gorunjinian.metrovault.core.storage.SecureStorage
 import com.gorunjinian.metrovault.core.ui.dialogs.DeleteWalletDialogs
@@ -62,8 +63,8 @@ fun WalletDetailsScreen(
     var walletToDelete by remember { mutableStateOf<WalletMetadata?>(null) }
     
     // Calculate isTestnet early for app bar badge
-    val derivationPath = wallet.getActiveWalletDerivationPath()
-    val isTestnet = DerivationPaths.isTestnet(derivationPath)
+    val derivationPath = wallet.getActiveDerivationPath().orEmpty()
+    val isTestnet = activeWalletMetadata?.isTestnet() ?: DerivationPaths.isTestnet(derivationPath)
 
     // What this wallet is and which features it offers. A stored wallet's profile follows the
     // observed list, so an address-type switch re-renders this screen; a stateless one has no
@@ -229,6 +230,12 @@ fun WalletDetailsScreen(
                 .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 88.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // A passphrase read the way MetroVault did before v4.0.0 opened this wallet: its words
+            // and passphrase restore another wallet in apps that follow BIP-39
+            if (wallet.activeWalletUsesPreV4Passphrase()) {
+                PreV4PassphraseWarningCard(isMultisig = isMultisig)
+            }
+
             // Multisig "not yet verified" prompt sits above the info card (call to action).
             // The "registered" status card is shown below the info card instead (see further down).
             if (isMultisig && activeWalletId != null && !multisigRegistered) {

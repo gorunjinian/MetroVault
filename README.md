@@ -37,7 +37,7 @@
 
 ---
 
-**MetroVault** turns an Android phone into an offline Bitcoin signing device: a cold-storage hardware wallet for single-sig and multisig wallets. Your keys stay on a phone that never goes online, and it signs for watch-only wallets on your online devices (Sparrow, BlueWallet, Electrum and others) through QR codes alone. It's built on [vaultovich](https://github.com/gorunjinian/vaultovich), MetroVault's own auditable Kotlin Bitcoin library.
+**MetroVault** turns an Android phone into an offline Bitcoin signing device: a cold-storage hardware wallet for single-sig and multisig wallets. Your keys stay on a phone that never goes online, and it signs for watch-only wallets on your online devices (Sparrow, BlueWallet, Electrum and others) through QR codes, or through PSBT files if you turn the feature on. It's built on [vaultovich](https://github.com/gorunjinian/vaultovich), MetroVault's own auditable Kotlin Bitcoin library.
 
 - 💰 **Free**: any Android phone becomes a hardware wallet
 - 🔒 **Secure**: air-gapped, with AES-256 encryption and hardware-backed keys
@@ -48,7 +48,7 @@
 ### 🛡️ Security First
 | Feature | Description |
 |---------|-------------|
-| **Air-Gapped Operation** | No internet permission at all: everything moves by QR code. Made for a phone kept in airplane mode |
+| **Air-Gapped Operation** | No internet permission at all: everything moves by QR code, or by PSBT files if you turn the feature on. Made for a phone kept in airplane mode |
 | **Dual-Layer Encryption** | AES-256-GCM with PBKDF2 (600k iterations) + Android Keystore |
 | **Biometric Authentication** | Hardware-backed fingerprint (or strong face) unlock with crypto binding |
 | **Plausible Deniability** | Separate main and decoy wallets behind different passwords. Both storage files are padded to the same size and layout, and every password check takes the same time, so neither file sizes nor timing give the setup away ([limits](./docs/SECURITY.md#what-the-files-reveal)) |
@@ -76,7 +76,7 @@ It reads single codes and animated BC-UR (v1/v2), BBQr and `p1/n` codes, and wor
 
 ### 💼 Wallet Management
 - **Address Types**: Taproot (`bc1p…`), Native SegWit (`bc1q…`), Nested SegWit (`3…`), Legacy (`1…`) and Silent Payments (`sp1q…`). Switch a single-seed wallet's type, or between mainnet and testnet4, without re-importing the seed
-- **Silent Payments (BIP-352)**: dedicated SP wallets, sending to `sp1q…` from any wallet (the derived `bc1p…` output is shown for review), and spending received SP outputs (BIP-374). Only the scan key is exported to the watching wallet; the spend key never leaves the phone
+- **Silent Payments (BIP-352)**: dedicated SP wallets, sending to `sp1q…` from any single-sig wallet, which signs alone and spends only its own coins (the derived `bc1p…` output is shown for review), and spending received SP outputs (BIP-374). Only the scan key is exported to the watching wallet; the spend key never leaves the phone
 - **Passphrase Support**: optional BIP-39 passphrase, saved on the phone or kept for the session only; a Home shortcut applies a session passphrase to an existing wallet
 - **Seed Tools**: add your own entropy with dice rolls or coin flips; checksum calculator and validator
 - **BIP-85**: derive child seeds (12/24 words) and passwords from your master seed
@@ -84,10 +84,12 @@ It reads single codes and animated BC-UR (v1/v2), BBQr and `p1/n` codes, and wor
 
 ### 📝 Transaction Signing
 - **PSBT Workflow** (BIP-174 + BIP-370 v2): review and sign single-sig and multisig transactions, and finalize fully signed ones for broadcast
-- **Fee-Attack Protection**: multi-input SegWit v0 PSBTs must include their previous transactions (blocking the BIP-143 fee attack), with a "Sign Anyway" override for coordinators that leave them out
-- **Output Ownership Check**: change and self-transfer outputs are proven to be yours before you sign; an output whose derivation data claims your wallet but pays elsewhere is flagged **NOT YOURS** (multisig signing is refused)
+- **Fee-Attack Protection**: multi-input SegWit v0 PSBTs must include their previous transactions (blocking the BIP-143 fee attack), with a "Sign Anyway" override for coordinators that leave them out. A silent payment has no override: its outputs are worked out from every input's script, so each must be proven
+- **Network Check**: the review always says mainnet or testnet, and a PSBT made for the network your wallet isn't set to is never signed: MetroVault says so and offers to switch the wallet ([how it decides](./docs/SECURITY.md#mainnet-and-testnet-transactions))
+- **Output Ownership Check**: change and self-transfer outputs are proven to be yours before you sign; an output whose derivation data claims your wallet but pays elsewhere is flagged **NOT YOURS** (multisig signing is refused). A silent payment always counts as sent, and is refused if the PSBT gives it a script other than the one derived for its recipient
 - **Address Verification**: confirm receive and change addresses on the trusted screen
 - **Animated QR Output**: signed PSBTs, descriptors and account exports too large for one code are shown as animated BC-UR (v1/v2) or BBQr
+- **PSBT Files** (optional, off by default): open a PSBT from a microSD card, a USB drive or the phone's storage, and save the signed PSBT or finalized transaction back, through Android's own file picker with no extra permission. Handy when a transaction is too large for QR codes ([how it's kept safe](./docs/SECURITY.md#psbt-files))
 
 ### 🔗 Multisig & Descriptors
 - **Multisig Wallets**: import and sign for 2-of-3, 3-of-5 and other collaborative custody setups, with keys saved on the phone or with cosigners kept off it on SeedQR cards, scanned only when they sign
@@ -117,6 +119,8 @@ It reads single codes and animated BC-UR (v1/v2), BBQr and `p1/n` codes, and wor
 3. **Send**: Create unsigned transaction (PSBT) on online device → Display as QR
 4. **Sign**: Tap Scan on MetroVault and scan the QR (it opens the right wallet) → Verify → Sign → Display signed PSBT QR
 5. **Broadcast**: Scan signed QR on online device → Broadcast to network
+
+> **Prefer files?** Turn on **PSBT files** in Settings → Advanced. Tap **Open file** on the unlock screen to pick the PSBT, unlock, review and sign, then tap **Save to File**. The [Device Setup Guide](./docs/DEVICE_SETUP.md#moving-psbts-by-file-optional) walks through it.
 
 ## 🛠️ Tech Stack
 

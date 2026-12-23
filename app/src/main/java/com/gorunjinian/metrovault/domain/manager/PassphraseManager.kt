@@ -6,9 +6,13 @@ import com.gorunjinian.metrovault.core.storage.SecureStorage
 import com.gorunjinian.metrovault.data.model.WalletKeys
 import com.gorunjinian.metrovault.data.model.WalletMetadata
 import com.gorunjinian.metrovault.domain.service.bitcoin.BitcoinService
+import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseFingerprint
+import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseRule
+import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseSeeds
 import com.gorunjinian.vaultovich.MnemonicCode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Manages passphrase input and session seed caching.
@@ -30,6 +34,10 @@ import kotlinx.coroutines.withContext
  * one, so [storedSeedMatches] tells the two apart. A key gets the full seed when a wallet that
  * saves its passphrase is created on it, keeps it while [storedSeedInUse], and is put back on the
  * base seed by [dropUnneededPassphrase] after.
+ *
+ * An entered passphrase gives the key's seed under [PassphraseRule.BIP39], or under
+ * [PassphraseRule.PRE_V4] when only that rule gives the key's fingerprint: the key was made before
+ * v4.0.0 with a passphrase that NFKD changes (#111). [usesPreV4Rule] says which keys that was.
  */
 class PassphraseManager(
     private val secureStorage: SecureStorage,
@@ -51,6 +59,9 @@ class PassphraseManager(
 
     /** Session seeds, keyed by keyId (works for both single-sig and multi-sig) */
     private val sessionSeeds = SecureSeedCache()
+
+    /** The keys whose session seed came from [PassphraseRule.PRE_V4]; cleared with the seed. */
+    private val preV4Keys: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /**
      * Whether [key]'s stored seed is the one behind [fingerprint]. False when it holds only the
@@ -78,8 +89,9 @@ class PassphraseManager(
     }
 
     /**
-     * Loads a key for a passphrase check, or null when it is missing or the session ended
-     * meanwhile (SecureStorage then throws), so a check started from the UI never crashes it.
+     * Loads a key for a passphrase check or an entered passphrase, or null when it is missing or
+     * the session ended meanwhile (SecureStorage then throws), so work started from the UI never
+     * crashes it.
      */
     private fun loadKeyOrNull(keyId: String, isDecoyMode: Boolean): WalletKeys? = try {
         secureStorage.loadWalletKey(keyId, isDecoyMode)
@@ -92,27 +104,58 @@ class PassphraseManager(
      * Sets the session seed for a wallet's key by computing it from the entered passphrase.
      * Used when user re-enters passphrase after app restart, or adds one via the Passphrase
      * shortcut. Always starts from the stored mnemonic, so any locally saved passphrase (baked
-     * into the stored seed) is ignored while this session seed exists.
+     * into the stored seed) is ignored while this session seed exists. The seed is the one that
+     * gives the wallet's fingerprint, under either [PassphraseRule].
      *
      * @param walletId Wallet ID
      * @param passphrase User-entered passphrase
      */
-    suspend fun setWalletPassphrase(walletId: String, passphrase: String, isDecoyMode: Boolean) =
+    suspend fun setWalletPassphrase(walletId: String, passphrase: String, isDecoyMode: Boolean) {
+        // Read when the user acts: if the session ends while the seed is derived, it is not kept
+        val since = sessionSeeds.clearCount()
         withContext(Dispatchers.IO) {
             val metadata = secureStorage.loadWalletMetadata(walletId, isDecoyMode) ?: return@withContext
             val keyId = metadata.keyIds.firstOrNull() ?: return@withContext
-            val walletKey = secureStorage.loadWalletKey(keyId, isDecoyMode) ?: return@withContext
-            val mnemonic = walletKey.mnemonic.split(" ")
-
-            val seedBytes = MnemonicCode.toSeed(mnemonic, passphrase)
-            try {
-                val seedHex = seedBytes.toHexString()
-                sessionSeeds.store(keyId, seedHex)
-                AppLog.d(TAG) { "Session seed activated" }
-            } finally {
-                seedBytes.fill(0)
-            }
+            val walletKey = loadKeyOrNull(keyId, isDecoyMode) ?: return@withContext
+            storeSessionSeed(keyId, walletKey.mnemonic.split(" "), passphrase, metadata.masterFingerprint, since)
         }
+    }
+
+    /**
+     * Stores the seed of [mnemonic] + [passphrase] as [keyId]'s session seed, under the rule that
+     * gives [expectedFingerprint] ([PassphraseSeeds.seedFor]), and records which rule that was.
+     * Stores nothing if the seeds were cleared after [since] ([SecureSeedCache.clearCount]) was read.
+     */
+    internal fun storeSessionSeed(
+        keyId: String,
+        mnemonic: List<String>,
+        passphrase: String,
+        expectedFingerprint: String,
+        since: Long
+    ) {
+        val seed = PassphraseSeeds.seedFor(mnemonic, passphrase, expectedFingerprint)
+        try {
+            if (!sessionSeeds.store(keyId, seed.bytes.toHexString(), since)) {
+                AppLog.d(TAG) { "Session ended while the seed was derived - not kept" }
+                return
+            }
+            if (seed.rule == PassphraseRule.PRE_V4) {
+                preV4Keys += keyId
+                AppLog.w(TAG) { "Session seed activated under the pre-4.0 passphrase rule" }
+            } else {
+                preV4Keys -= keyId
+                AppLog.d(TAG) { "Session seed activated" }
+            }
+        } finally {
+            seed.bytes.fill(0)
+        }
+    }
+
+    /**
+     * Whether [keyId]'s session seed came from the passphrase rule of MetroVault before v4.0.0,
+     * so that its words and passphrase restore another wallet in apps that follow BIP-39.
+     */
+    fun usesPreV4Rule(keyId: String): Boolean = sessionSeeds.containsKey(keyId) && keyId in preV4Keys
 
     /**
      * Gets the session seed for a wallet's key (if passphrase was entered this session).
@@ -185,7 +228,10 @@ class PassphraseManager(
         val label: String,
         val fingerprint: String,
         val mnemonic: List<String>
-    )
+    ) {
+        /** Without the words, so no log or message that prints it prints a seed. */
+        override fun toString(): String = "KeyPassphraseInfo(keyId=$keyId, label=$label, fingerprint=$fingerprint)"
+    }
 
     /**
      * Checks if a WalletKey needs passphrase input before a multisig wallet signs with it: there
@@ -221,27 +267,27 @@ class PassphraseManager(
 
     /**
      * Sets the session seed for a WalletKey by computing it from the entered passphrase.
-     * Used when user enters passphrase for a multi-sig key.
+     * Used when user enters passphrase for a multi-sig key. The seed is the one that gives the
+     * key's fingerprint, under either [PassphraseRule].
      */
-    suspend fun setKeyPassphrase(keyId: String, passphrase: String, isDecoyMode: Boolean) =
+    suspend fun setKeyPassphrase(keyId: String, passphrase: String, isDecoyMode: Boolean) {
+        val since = sessionSeeds.clearCount()
         withContext(Dispatchers.IO) {
-            val walletKey = secureStorage.loadWalletKey(keyId, isDecoyMode) ?: return@withContext
-            val mnemonic = walletKey.mnemonic.split(" ")
-
-            val seedBytes = MnemonicCode.toSeed(mnemonic, passphrase)
-            try {
-                val seedHex = seedBytes.toHexString()
-                sessionSeeds.store(keyId, seedHex)
-                AppLog.d(TAG) { "Session seed activated" }
-            } finally {
-                seedBytes.fill(0)
-            }
+            val walletKey = loadKeyOrNull(keyId, isDecoyMode) ?: return@withContext
+            storeSessionSeed(keyId, walletKey.mnemonic.split(" "), passphrase, walletKey.fingerprint, since)
         }
+    }
 
     /**
      * Gets the session seed for a WalletKey (if passphrase was entered this session).
      */
     fun getSessionKeySeed(keyId: String): String? = sessionSeeds.get(keyId)
+
+    /** Drops the session seed of a WalletKey, as when the setup it was entered for is refused. */
+    fun clearKeyPassphrase(keyId: String) {
+        sessionSeeds.remove(keyId)
+        preV4Keys -= keyId
+    }
 
     /**
      * Data class representing a calculated fingerprint for a multi-sig local key.
@@ -268,7 +314,7 @@ class PassphraseManager(
         if (!metadata.isMultisig) return@withContext emptyList()
 
         metadata.keyIds.mapNotNull { keyId ->
-            val walletKey = secureStorage.loadWalletKey(keyId, isDecoyMode) ?: return@mapNotNull null
+            val walletKey = loadKeyOrNull(keyId, isDecoyMode) ?: return@mapNotNull null
             val originalFingerprint = walletKey.fingerprint.lowercase()
 
             val sessionSeed = sessionSeeds.get(keyId)
@@ -298,6 +344,22 @@ class PassphraseManager(
     }
 
     /**
+     * The fingerprint [mnemonic] + [passphrase] gives a key expected to have one of [expected]
+     * ([PassphraseSeeds.fingerprintFor]), for a passphrase dialog's preview. Null on error.
+     */
+    fun passphraseFingerprint(
+        mnemonic: List<String>,
+        passphrase: String,
+        expected: Collection<String>
+    ): PassphraseFingerprint? = try {
+        PassphraseSeeds.fingerprintFor(mnemonic, passphrase, expected)
+    } catch (_: Exception) {
+        // Don't log the exception: it may quote the input
+        AppLog.w(TAG) { "Failed to calculate fingerprint" }
+        null
+    }
+
+    /**
      * Gets the mnemonic for a wallet by ID (for passphrase re-entry dialog).
      */
     suspend fun getMnemonicForWallet(walletId: String, isDecoyMode: Boolean): List<String>? = 
@@ -321,6 +383,7 @@ class PassphraseManager(
     fun clearAll() {
         val count = sessionSeeds.size
         sessionSeeds.clear()
+        preV4Keys.clear()
         AppLog.d(TAG) { "Cleared $count session seed(s)" }
     }
 }

@@ -1,5 +1,7 @@
 package com.gorunjinian.metrovault.domain.service.bitcoin
 
+import com.gorunjinian.metrovault.domain.service.psbt.TransactionValidity
+
 /**
  * A complete transaction decoded for display. The amounts it spends aren't part of it, so neither
  * its fee nor its input addresses can be shown.
@@ -20,7 +22,12 @@ data class TransactionDetails(
     val inputs: List<TransactionInputDetails>,
     val outputs: List<TransactionOutputDetails>
 ) {
-    val totalOutputSats: Long get() = outputs.sumOf { it.amountSats }
+    /**
+     * What the outputs add up to, or null past 21 million BTC, which no valid transaction pays.
+     * Summed as the signer sums amounts ([TransactionValidity.moneyTotal]): `sumOf` would wrap, and
+     * enough outputs of up to 21 million BTC each could add up to an ordinary-looking total.
+     */
+    val totalOutputSats: Long? get() = TransactionValidity.moneyTotal(outputs.map { it.amountSats })
 }
 
 /**

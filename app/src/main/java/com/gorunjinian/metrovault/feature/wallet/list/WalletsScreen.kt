@@ -37,7 +37,6 @@ import com.gorunjinian.metrovault.core.ui.dialogs.PassphrasePrompt
 import com.gorunjinian.metrovault.core.ui.dialogs.RenameDialog
 import com.gorunjinian.metrovault.core.ui.dialogs.rememberPassphrasePromptState
 import com.gorunjinian.metrovault.domain.Wallet
-import com.gorunjinian.metrovault.data.model.DerivationPaths
 import com.gorunjinian.metrovault.data.model.QuickShortcut
 import com.gorunjinian.metrovault.data.model.WalletMetadata
 import com.gorunjinian.metrovault.data.model.WalletProfile
@@ -158,10 +157,7 @@ fun WalletsListContent(
                     )
 
                     Box(modifier = Modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
-                        // Compute wallet type and testnet status
-                        val isWalletTestnet = remember(walletItem.derivationPath) {
-                            DerivationPaths.isTestnet(walletItem.derivationPath)
-                        }
+                        val isWalletTestnet = remember(walletItem) { walletItem.isTestnet() }
 
                         WalletCard(
                             name = walletItem.name,
@@ -446,7 +442,7 @@ fun WalletBadges(isTestnet: Boolean, isMultisig: Boolean, isSilentPayment: Boole
 }
 
 @Composable
-private fun WalletBadge(text: String, color: Color, contentColor: Color) {
+internal fun WalletBadge(text: String, color: Color, contentColor: Color) {
     Surface(color = color, contentColor = contentColor, shape = RoundedCornerShape(4.dp)) {
         Text(
             text = text,

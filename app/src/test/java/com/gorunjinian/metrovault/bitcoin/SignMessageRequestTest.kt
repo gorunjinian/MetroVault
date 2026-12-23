@@ -5,7 +5,6 @@ import com.gorunjinian.metrovault.domain.service.bitcoin.WalletMessageSigner
 import com.gorunjinian.vaultovich.Bip322
 import com.gorunjinian.vaultovich.Block
 import com.gorunjinian.vaultovich.DeterministicWallet
-import com.gorunjinian.vaultovich.KeyPath
 import com.gorunjinian.vaultovich.MessageSigning
 import com.gorunjinian.vaultovich.MnemonicCode
 import org.junit.Assert.assertEquals
@@ -92,45 +91,10 @@ class SignMessageRequestTest {
 
     @Test
     fun coinkiteWithoutSubpathIsRefusedRatherThanSignedWithTheMasterKey() {
-        // Coldcard would sign with the master key, tying the wallet's fingerprint to the message
+        // The master key was assumed, tying the wallet's fingerprint to the message
         assertNull(SignMessageRequest.parse("""{"msg":"x"}"""))
         assertNull(SignMessageRequest.parse("""{"msg":"x","addr_fmt":"p2wpkh"}"""))
-    }
-
-    // ---- the open wallet's account ----
-
-    @Test
-    fun keysOfTheWalletsAccountNeedNoWarning() {
-        val account = KeyPath("m/84'/0'/0'")
-        for (text in listOf("signmessage m/84h/0h/0h/0/5 ascii:x", """{"msg":"x","subpath":"m/84'/0'/0'/1/0"}""")) {
-            val request = parsed(text)
-            assertTrue(text, request.isUnder(account))
-            assertNull(text, request.outsideAccountWarning(account))
-        }
-    }
-
-    @Test
-    fun keysOutsideTheWalletsAccountAreWarnedAbout() {
-        val account = KeyPath("m/84'/0'/0'")
-        val outside = listOf(
-            "signmessage m/84h/0h/1h/0/5 ascii:x",  // another account
-            "signmessage m/49h/0h/0h/0/5 ascii:x",  // another script type
-            "signmessage m/84h/0h/0h ascii:x",      // the account key itself
-            "signmessage m/0h/7 ascii:x",           // any hardened path
-        )
-        for (text in outside) {
-            val request = parsed(text)
-            assertFalse(text, request.isUnder(account))
-            val warning = request.outsideAccountWarning(account)
-            assertNotNull(text, warning)
-            assertTrue(text, warning!!.contains(request.displayPath) && warning.contains("m/84h/0h/0h"))
-        }
-
-        val master = parsed("""{"msg":"x","subpath":"m"}""").outsideAccountWarning(account)
-        assertTrue(master!!.contains("master key") && master.contains("fingerprint"))
-
-        // Without a known account, every key is warned about
-        assertNotNull(parsed("signmessage m/84h/0h/0h/0/5 ascii:x").outsideAccountWarning(null))
+        assertNull(SignMessageRequest.parse("""{"msg":"x","subpath":""}"""))
     }
 
     // ---- rejection ----

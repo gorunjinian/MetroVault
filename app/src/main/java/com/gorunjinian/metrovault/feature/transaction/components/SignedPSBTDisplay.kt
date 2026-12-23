@@ -22,15 +22,19 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.gorunjinian.metrovault.R
-import com.gorunjinian.metrovault.core.qr.AnimatedQRResult
+import com.gorunjinian.metrovault.core.qr.FileSaving
 import com.gorunjinian.metrovault.core.qr.OutputFormat
 import com.gorunjinian.metrovault.core.qr.QRDensity
+import com.gorunjinian.metrovault.core.qr.QrDrawing
+import com.gorunjinian.metrovault.core.qr.missingQrMessage
 import com.gorunjinian.metrovault.core.ui.components.QrFrameCounter
 import com.gorunjinian.metrovault.core.ui.components.QrPlaybackControls
 import com.gorunjinian.metrovault.core.ui.components.rememberQrPlayback
 import com.gorunjinian.metrovault.data.model.InputSigningRefusal
+import com.gorunjinian.metrovault.feature.file.SaveToFile
 
 /**
  * Display component for signed PSBT QR codes, also used to show a scanned raw transaction again.
@@ -44,13 +48,18 @@ import com.gorunjinian.metrovault.data.model.InputSigningRefusal
  * Playback runs here; the screen owns which QR is drawn. QR density is picked with
  * [QrDensityButton] in the screen's top bar.
  *
+ * @param drawing The QR, or why there is none: a message then stands in its place, with the format
+ *   still to be picked
  * @param errorMessage Shown under the title when not empty, such as a finalization that failed
  * @param qrDescription What the QR holds, for screen readers
+ * @param saveToFile Saving what is shown, the signed PSBT or the finalized transaction, to a file,
+ *   with or without a QR; null on a screen that signed nothing
  */
 @Composable
 fun SignedPSBTDisplay(
-    signedQRResult: AnimatedQRResult,
+    drawing: QrDrawing,
     selectedFormat: OutputFormat,
+    selectedDensity: QRDensity,
     isLoading: Boolean = false,
     errorMessage: String = "",
     title: String = "Transaction Signed",
@@ -64,11 +73,14 @@ fun SignedPSBTDisplay(
     isFinalized: Boolean = false,
     onFinalize: () -> Unit = {},
     onToggleView: () -> Unit = {},
+    saveToFile: SaveToFile? = null,
     onFormatChange: (OutputFormat) -> Unit,
     onScanAnother: () -> Unit,
     onDone: () -> Unit
 ) {
-    val playback = rememberQrPlayback(signedQRResult)
+    val qr = (drawing as? QrDrawing.Drawn)?.qr
+    val missingQr = drawing.missingQrMessage(selectedFormat, selectedDensity, saveToFile?.fileSaving ?: FileSaving.NONE)
+    val playback = rememberQrPlayback(qr)
 
     Column(
         modifier = Modifier
@@ -162,7 +174,7 @@ fun SignedPSBTDisplay(
             }
         }
 
-        // Alternative path warning card (Stage 2 fallback)
+        // Alternative path warning card
         if (alternativePathsUsed.isNotEmpty()) {
             Spacer(modifier = Modifier.height(12.dp))
             Card(
@@ -199,14 +211,14 @@ fun SignedPSBTDisplay(
             }
         }
 
-        // Address-lookup fallback warning card (Stage 3 fallback)
+        // Address-lookup fallback warning card
         //
-        // Fires when Stage 1 (BIP-174 fingerprint match) missed for at least one
-        // input and Stage 3 (script-derivation from the wallet's own seed) had to
-        // rescue the signing. The PSBT is malformed in the sense that it doesn't
+        // Fires when the key declared for at least one input (BIP-174) could not sign
+        // it, and looking through the wallet's own addresses had to rescue the
+        // signing. The PSBT is malformed in the sense that it doesn't
         // declare which of its inputs belong to this wallet via
-        // PSBT_IN_BIP32_DERIVATION. Signing still succeeded (and the plan's Part 2
-        // fix wrote the missing derivation fields back onto the signed output), but
+        // PSBT_IN_BIP32_DERIVATION. Signing still succeeded (and the signer
+        // wrote the missing derivation fields into the signed PSBT), but
         // the user's source wallet should be fixed — otherwise every future PSBT
         // from it will also hit this fallback, and hardware wallets using strict
         // fingerprint matching (Jade, Coldcard, etc.) will reject them entirely.
@@ -356,8 +368,16 @@ fun SignedPSBTDisplay(
                         modifier = Modifier.size(48.dp),
                         color = MaterialTheme.colorScheme.surfaceContainer
                     )
+                } else if (missingQr != null) {
+                    Text(
+                        text = missingQr,
+                        modifier = Modifier.padding(24.dp),
+                        style = MaterialTheme.typography.bodyLarge,
+                        textAlign = TextAlign.Center,
+                        color = Color.Black // On the white the QR would have
+                    )
                 } else {
-                    val displayBitmap = signedQRResult.frames.getOrNull(playback.frame)
+                    val displayBitmap = qr?.frames?.getOrNull(playback.frame)
                     if (displayBitmap != null) {
                         Image(
                             bitmap = displayBitmap.asImageBitmap(),
@@ -377,11 +397,27 @@ fun SignedPSBTDisplay(
         }
         
         // Frame counter and playback controls for animated QR
-        if (signedQRResult.isAnimated) {
+        if (qr?.isAnimated == true) {
             Spacer(modifier = Modifier.height(8.dp))
             QrPlaybackControls(playback)
             Spacer(modifier = Modifier.height(8.dp))
-            QrFrameCounter(playback, signedQRResult.totalParts)
+            QrFrameCounter(playback, qr.totalParts)
+        }
+
+        if (saveToFile is SaveToFile.Button) {
+            Spacer(modifier = Modifier.height(12.dp))
+            FilledTonalButton(
+                onClick = saveToFile.save,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_download),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Save to File")
+            }
         }
 
         Spacer(modifier = Modifier.height(12.dp))

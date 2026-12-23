@@ -113,6 +113,17 @@ class UserPreferencesRepository(context: Context) {
     val silentPaymentsEnabled: StateFlow<Boolean> = _silentPaymentsEnabled.asStateFlow()
 
     /**
+     * Whether PSBTs may also be opened from and saved to files. Off by default, so QR codes stay
+     * the only way in or out until the user decides otherwise.
+     *
+     * Ask this only before opening the file picker, never to decide whether a PSBT already waiting
+     * for an unlock is shown. A duress unlock resets every setting, so the PSBT would go missing in
+     * that session alone and give it away.
+     */
+    private val _psbtFilesEnabled = preference { getBoolean(KEY_PSBT_FILES_ENABLED, false) }
+    val psbtFilesEnabled: StateFlow<Boolean> = _psbtFilesEnabled.asStateFlow()
+
+    /**
      * Whether the one-time "multisig now requires verification" explainer has been shown. Used to
      * surface a single dialog to users whose previously-imported multisig wallets became unverified
      * after the registration feature shipped.
@@ -149,6 +160,21 @@ class UserPreferencesRepository(context: Context) {
             prefs.edit { BiometricTargetPreference.write(this, target) }
             _biometricTarget.value = target
         }
+    }
+
+    /**
+     * Turns biometrics on for [target] once its slot is stored, both settings in one synchronous
+     * write (see [BiometricTargetPreference.commitEnabled]). Blocks on storage: call it off the
+     * main thread, right after the slot.
+     *
+     * @return whether the settings were written
+     */
+    fun enableBiometrics(target: String): Boolean {
+        if (target !in listOf(BIOMETRIC_TARGET_MAIN, BIOMETRIC_TARGET_DECOY, BIOMETRIC_TARGET_DURESS)) return false
+        if (!BiometricTargetPreference.commitEnabled(prefs, KEY_BIOMETRICS_ENABLED, target)) return false
+        _biometricsEnabled.value = true
+        _biometricTarget.value = target
+        return true
     }
 
     fun setAutoOpenSingleWalletMain(enabled: Boolean) =
@@ -240,6 +266,11 @@ class UserPreferencesRepository(context: Context) {
         _silentPaymentsEnabled.value = enabled
     }
 
+    fun setPsbtFilesEnabled(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_PSBT_FILES_ENABLED, enabled) }
+        _psbtFilesEnabled.value = enabled
+    }
+
     fun setMultisigVerificationExplainerShown(shown: Boolean) {
         prefs.edit { putBoolean(KEY_MULTISIG_VERIFICATION_EXPLAINER_SHOWN, shown) }
         _multisigVerificationExplainerShown.value = shown
@@ -260,6 +291,7 @@ class UserPreferencesRepository(context: Context) {
         private const val KEY_TAP_TO_COPY_ENABLED = "tap_to_copy_enabled"
         private const val KEY_BIOMETRIC_AUTO_PROMPT = "biometric_auto_prompt"
         private const val KEY_SILENT_PAYMENTS_ENABLED = "silent_payments_enabled"
+        private const val KEY_PSBT_FILES_ENABLED = "psbt_files_enabled"
         private const val KEY_MULTISIG_VERIFICATION_EXPLAINER_SHOWN = "multisig_verification_explainer_shown"
         const val THEME_LIGHT = "light"
         const val THEME_DARK = "dark"

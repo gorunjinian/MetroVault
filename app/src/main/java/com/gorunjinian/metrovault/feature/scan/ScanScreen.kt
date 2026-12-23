@@ -27,6 +27,7 @@ import com.gorunjinian.metrovault.domain.service.scan.ScanAction
 import com.gorunjinian.metrovault.domain.service.scan.ScanContext
 import com.gorunjinian.metrovault.domain.service.scan.ScanRouter
 import com.gorunjinian.metrovault.domain.service.scan.ScanWallet
+import com.gorunjinian.metrovault.feature.file.FileProblem
 import com.gorunjinian.metrovault.feature.home.LoadingDialog
 import com.gorunjinian.metrovault.feature.scan.components.ScannerView
 import com.gorunjinian.metrovault.feature.scan.components.SeedImportSheet
@@ -57,6 +58,9 @@ private class SeedChoice(val scan: CompletedScan, val existingWalletIds: List<St
  * Whatever no screen takes is explained under the camera, which keeps scanning.
  *
  * @param inWallet Opened inside a wallet, which every action then targets
+ * @param takeScan Returns, once, the PSBT opened from a file that this screen was opened with; null
+ *   to scan. It is routed as one scanned here, but the camera never starts: what can't be opened is
+ *   explained in its place. Asking for the camera's permission would lock the app again.
  * @param onOpen Opens the screen that takes the action, handing it the scan: in the wallet open
  *   now, or with no wallet for an action that needs none. False when no screen takes it.
  * @param onImportSeed Opens the import wizard, or the stateless one, with the scanned seed
@@ -67,6 +71,7 @@ private class SeedChoice(val scan: CompletedScan, val existingWalletIds: List<St
 fun ScanScreen(
     wallet: Wallet,
     inWallet: Boolean,
+    takeScan: (() -> CompletedScan?)? = null,
     onBack: () -> Unit,
     onOpen: (ScanAction, CompletedScan) -> Boolean,
     onImportSeed: (stateless: Boolean, scan: CompletedScan) -> Unit,
@@ -126,7 +131,7 @@ fun ScanScreen(
     fun handleScan(scan: CompletedScan): Boolean {
         val context = ScanContext(wallets.map { ScanWallet.of(it) }, activeWallet)
         val action = router.route(scan.payload, context)
-        val unopened = action.unopenedMessage(scan.payload, inWallet)
+        val unopened = action.unopenedMessage(scan.payload, inWallet, scan.fromFile)
         // In a wallet, nothing is left to choose: the action's screen opens in it straight away
         val step = if (inWallet) HomeScanStep.OpenNow else action.homeStep()
         if (step == null) {
@@ -153,8 +158,14 @@ fun ScanScreen(
         return true
     }
 
+    LaunchedEffect(Unit) {
+        if (takeScan == null) return@LaunchedEffect
+        val scan = takeScan()
+        if (scan == null) onBack() else handleScan(scan)
+    }
+
     Scaffold(
-        topBar = { MetroTopBar(title = "Scan QR Code", onBack = onBack) }
+        topBar = { MetroTopBar(title = if (takeScan == null) "Scan QR Code" else "Open PSBT", onBack = onBack) }
     ) { padding ->
         Column(
             modifier = Modifier
@@ -163,7 +174,9 @@ fun ScanScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            if (isReady) {
+            if (takeScan != null) {
+                if (errorMessage.isNotEmpty()) FileProblem(errorMessage, onBack)
+            } else if (isReady) {
                 key(cameraKey) {
                     ScannerView(
                         onScan = { handleScan(it) },

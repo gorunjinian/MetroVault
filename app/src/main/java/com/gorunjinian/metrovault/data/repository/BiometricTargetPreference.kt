@@ -45,6 +45,19 @@ internal object BiometricTargetPreference {
     }
 
     /**
+     * Turns biometrics on for [target]: the flag under [enabledKey] and the target in one
+     * synchronous commit. A fingerprint setup calls this right after it stores the biometric slot,
+     * which is sealed to the target. With `apply()` the write could still be pending when the
+     * process dies, after the screen has said the setup worked: unlock then finds a slot for
+     * another target than the settings name, turns biometrics off as outdated, and a duress
+     * fingerprint fails in plain view.
+     *
+     * @return whether the write reached storage
+     */
+    fun commitEnabled(prefs: SharedPreferences, enabledKey: String, target: String): Boolean =
+        prefs.edit().putBoolean(enabledKey, true).also { write(it, target) }.commit()
+
+    /**
      * Replaces an older release's string with the code for the same target, in
      * one commit. Writes nothing when there is no string, so a fresh install
      * stays empty.

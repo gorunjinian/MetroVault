@@ -1,5 +1,6 @@
 package com.gorunjinian.metrovault.bitcoin.silentpayments
 
+import com.gorunjinian.metrovault.data.model.AddressFormat
 import com.gorunjinian.metrovault.data.model.DerivationPaths
 import com.gorunjinian.metrovault.data.model.WalletMetadata
 import com.gorunjinian.metrovault.domain.manager.SilentPaymentManager
@@ -32,29 +33,29 @@ class SilentPaymentWalletLifecycleTest {
 
     @Test
     fun silentPaymentAccount_path_mainnet() {
-        assertEquals("m/352'/0'/0'", DerivationPaths.silentPaymentAccount(0, testnet = false))
-        assertEquals("m/352'/0'/5'", DerivationPaths.silentPaymentAccount(5, testnet = false))
+        assertEquals("m/352'/0'/0'", DerivationPaths.account(AddressFormat.SILENT_PAYMENTS, 0, testnet = false))
+        assertEquals("m/352'/0'/5'", DerivationPaths.account(AddressFormat.SILENT_PAYMENTS, 5, testnet = false))
     }
 
     @Test
     fun silentPaymentAccount_path_testnet() {
-        assertEquals("m/352'/1'/0'", DerivationPaths.silentPaymentAccount(0, testnet = true))
-        assertEquals("m/352'/1'/3'", DerivationPaths.silentPaymentAccount(3, testnet = true))
+        assertEquals("m/352'/1'/0'", DerivationPaths.account(AddressFormat.SILENT_PAYMENTS, 0, testnet = true))
+        assertEquals("m/352'/1'/3'", DerivationPaths.account(AddressFormat.SILENT_PAYMENTS, 3, testnet = true))
     }
 
     @Test
     fun withAccountNumber_preserves_purpose_352() {
-        val base = DerivationPaths.SILENT_PAYMENT
+        val base = DerivationPaths.account(AddressFormat.SILENT_PAYMENTS)
         assertEquals("m/352'/0'/7'", DerivationPaths.withAccountNumber(base, 7))
 
-        val baseTestnet = DerivationPaths.SILENT_PAYMENT_TESTNET
+        val baseTestnet = DerivationPaths.account(AddressFormat.SILENT_PAYMENTS, testnet = true)
         assertEquals("m/352'/1'/2'", DerivationPaths.withAccountNumber(baseTestnet, 2))
     }
 
     @Test
     fun withAccountNumber_does_not_collapse_352_to_native_segwit() {
         // Regression: before Phase B, `withAccountNumber` defaulted purpose 352 to BIP84 paths.
-        val rebuilt = DerivationPaths.withAccountNumber(DerivationPaths.SILENT_PAYMENT, 0)
+        val rebuilt = DerivationPaths.withAccountNumber(DerivationPaths.account(AddressFormat.SILENT_PAYMENTS), 0)
         assertEquals(352, DerivationPaths.getPurpose(rebuilt))
     }
 
@@ -137,7 +138,7 @@ class SilentPaymentWalletLifecycleTest {
     private fun spMetadata(scanPubKeyHex: String, spendPubKeyHex: String) = WalletMetadata(
         id = "test-wallet",
         name = "SP",
-        derivationPath = DerivationPaths.SILENT_PAYMENT,
+        derivationPath = DerivationPaths.account(AddressFormat.SILENT_PAYMENTS),
         masterFingerprint = "deadbeef",
         hasPassphrase = false,
         createdAt = 0L,

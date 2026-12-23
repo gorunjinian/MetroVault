@@ -96,6 +96,22 @@ class TransactionDecoderTest {
         assertEquals(80_000L, details.totalOutputSats)
     }
 
+    /**
+     * Each output is a valid amount, but 8,784 of 21 million BTC plus one more add up to 2^64 +
+     * 99,000 sat, which `sumOf` wraps to an ordinary-looking 99,000.
+     */
+    @Test
+    fun aTotalPastTwentyOneMillionBtcIsOutOfRangeNotWrapped() {
+        val maxMoney = Satoshi.MAX_MONEY.sat
+        val rest = java.math.BigInteger.TWO.pow(64) + java.math.BigInteger.valueOf(99_000) -
+            java.math.BigInteger.valueOf(maxMoney) * java.math.BigInteger.valueOf(8_784)
+        val external = Script.pay2tr(XonlyPublicKey(externalKey))
+        val outputs = List(8_784) { TxOut(Satoshi(maxMoney), external) } + TxOut(Satoshi(rest.longValueExact()), external)
+        assertEquals("premise: sumOf wraps to 99,000", 99_000L, outputs.sumOf { it.amount.sat })
+
+        assertNull(decode(transaction(outputs = outputs)).totalOutputSats)
+    }
+
     @Test
     fun inputsShowWhatTheySpendAndWhetherTheyCarryASignature() {
         val inputs = decode(transaction()).inputs

@@ -1,6 +1,7 @@
-    package com.gorunjinian.metrovault.domain.service.bitcoin
+package com.gorunjinian.metrovault.domain.service.bitcoin
 
-import com.gorunjinian.vaultovich.Block
+import com.gorunjinian.metrovault.data.model.AddressFormat
+import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
 import com.gorunjinian.vaultovich.BlockHash
 import com.gorunjinian.vaultovich.DeterministicWallet
 import com.gorunjinian.vaultovich.KeyPath
@@ -36,35 +37,8 @@ data class SignMessageRequest(
      * testnet) because the requester derived the address from that same path; a path without a
      * recognisable coin type falls back to the active wallet's chain.
      */
-    fun chainHash(walletChainHash: BlockHash): BlockHash = when (keyPath.path.getOrNull(1)) {
-        DeterministicWallet.hardened(0) -> Block.LivenetGenesisBlock.hash
-        DeterministicWallet.hardened(1) -> Block.Testnet4GenesisBlock.hash
-        else -> walletChainHash
-    }
-
-    /**
-     * Whether the requested key is one of the open wallet's: below [accountPath], the account the
-     * wallet uses (`m/84h/0h/0h/0/5` below `m/84h/0h/0h`).
-     */
-    fun isUnder(accountPath: KeyPath): Boolean =
-        keyPath.path.size > accountPath.path.size && keyPath.path.subList(0, accountPath.path.size) == accountPath.path
-
-    /**
-     * What to tell the user before signing with a key outside [accountPath] (null when it is not
-     * known), or null for a key of the wallet's account. A coordinator can name any path, and the
-     * signature ties that key, and the address shown, to the message: for the master key, the
-     * master public key and with it the wallet's fingerprint.
-     */
-    fun outsideAccountWarning(accountPath: KeyPath?): String? {
-        if (accountPath != null && isUnder(accountPath)) return null
-        if (keyPath.path.isEmpty()) {
-            return "This request asks you to sign with your master key (m), not a key of this wallet. " +
-                "The signature would tie your master public key, and so your wallet's fingerprint, to the message."
-        }
-        val account = accountPath?.let { " (${it.asString('h')})" }.orEmpty()
-        return "This request asks you to sign with the key at $displayPath, which is outside this wallet's " +
-            "account$account. Sign only if you expected a request for that key: the signature ties it to the message."
-    }
+    fun chainHash(walletChainHash: BlockHash): BlockHash =
+        keyPath.isTestnetCoinType()?.let(BitcoinUtils::getChainHash) ?: walletChainHash
 
     /** Derive the key at [keyPath] from [masterPrivateKey] and encode its address. */
     fun resolve(
@@ -129,9 +103,8 @@ data class SignMessageRequest(
             val json = JSONObject(text)
             val message = json.optString("msg", "")
             if (message.isEmpty()) return null
-            // Coldcard signs with the master key when `subpath` is missing. Never assumed here: a
-            // signature by the master key ties the wallet's fingerprint to the message, so a request
-            // must name that key ("m") itself.
+            // Coldcard fills in a missing `subpath` itself. The user should sign with a key the
+            // request names, so nothing is assumed here, least of all the master key.
             if (!json.has("subpath")) return null
             val keyPath = parsePath(json.optString("subpath")) ?: return null
             val addressType = if (json.has("addr_fmt")) {
@@ -163,14 +136,9 @@ data class SignMessageRequest(
             }
         }
 
+        /** The address type of the path's purpose, which the library names as it does the script type. */
         private fun addressTypeForPurpose(keyPath: KeyPath): MessageSigning.AddressType? =
-            when (keyPath.path.firstOrNull()) {
-                DeterministicWallet.hardened(44) -> MessageSigning.AddressType.P2PKH
-                DeterministicWallet.hardened(49) -> MessageSigning.AddressType.P2SH_P2WPKH
-                DeterministicWallet.hardened(84) -> MessageSigning.AddressType.P2WPKH
-                DeterministicWallet.hardened(86) -> MessageSigning.AddressType.P2TR
-                else -> null
-            }
+            AddressFormat.of(keyPath)?.scriptType?.let { MessageSigning.AddressType.valueOf(it.name) }
 
         /** Hex payloads carry text; anything that is not valid UTF-8 cannot be shown or signed as a string. */
         private fun decodeHexText(hex: String): String? {

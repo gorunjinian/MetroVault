@@ -1,5 +1,6 @@
 package com.gorunjinian.metrovault.data.repository
 
+import android.content.SharedPreferences
 import com.gorunjinian.metrovault.core.crypto.BiometricPasswordManager.Companion.ALL_TARGETS
 import com.gorunjinian.metrovault.core.crypto.BiometricPasswordManager.Companion.TARGET_MAIN
 import com.gorunjinian.metrovault.core.crypto.BiometricPasswordManager.Companion.TARGET_NONE
@@ -85,5 +86,58 @@ class BiometricTargetPreferenceTest {
         prefs.edit().also { BiometricTargetPreference.write(it, TARGET_NONE) }.commit()
         assertEquals(setOf(BiometricTargetPreference.KEY_CODE), prefs.all.keys)
         assertEquals(TARGET_NONE, BiometricTargetPreference.read(prefs))
+    }
+
+    @Test
+    fun `enabling commits the flag and the target together`() {
+        // An interrupted fingerprint setup must not leave the stored slot and these settings
+        // naming different targets, so the write is one synchronous commit, never apply()
+        for (target in ALL_TARGETS) {
+            val prefs = WriteCountingPreferences(olderFile(TARGET_MAIN))
+            assertTrue(BiometricTargetPreference.commitEnabled(prefs, "biometrics_enabled", target))
+
+            assertEquals(1, prefs.commits)
+            assertEquals(0, prefs.applies)
+            assertTrue(prefs.getBoolean("biometrics_enabled", false))
+            assertEquals(target, BiometricTargetPreference.read(prefs))
+            assertFalse(prefs.contains(BiometricTargetPreference.KEY_LEGACY))
+        }
+    }
+
+    /** Counts how edits reach [inner]: by commit() or by apply(). */
+    private class WriteCountingPreferences(
+        private val inner: InMemorySharedPreferences
+    ) : SharedPreferences by inner {
+        var commits = 0
+        var applies = 0
+
+        override fun edit(): SharedPreferences.Editor = CountingEditor(inner.edit())
+
+        private inner class CountingEditor(private val staged: SharedPreferences.Editor) : SharedPreferences.Editor by staged {
+            override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor {
+                staged.putBoolean(key, value)
+                return this
+            }
+
+            override fun putInt(key: String?, value: Int): SharedPreferences.Editor {
+                staged.putInt(key, value)
+                return this
+            }
+
+            override fun remove(key: String?): SharedPreferences.Editor {
+                staged.remove(key)
+                return this
+            }
+
+            override fun commit(): Boolean {
+                commits++
+                return staged.commit()
+            }
+
+            override fun apply() {
+                applies++
+                staged.apply()
+            }
+        }
     }
 }
