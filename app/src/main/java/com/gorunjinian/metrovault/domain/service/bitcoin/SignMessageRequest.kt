@@ -103,8 +103,10 @@ data class SignMessageRequest(
             val json = JSONObject(text)
             val message = json.optString("msg", "")
             if (message.isEmpty()) return null
-            // Coldcard defaults: the master key and a classic (P2PKH) address.
-            val keyPath = parsePath(json.optString("subpath", "m")) ?: return null
+            // Coldcard fills in a missing `subpath` itself. The user should sign with a key the
+            // request names, so nothing is assumed here, least of all the master key.
+            if (!json.has("subpath")) return null
+            val keyPath = parsePath(json.optString("subpath")) ?: return null
             val addressType = if (json.has("addr_fmt")) {
                 when (json.optString("addr_fmt").trim().lowercase()) {
                     "p2pkh" -> MessageSigning.AddressType.P2PKH

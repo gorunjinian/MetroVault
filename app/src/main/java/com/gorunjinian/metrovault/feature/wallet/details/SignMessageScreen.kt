@@ -21,6 +21,7 @@ import com.gorunjinian.metrovault.R
 import com.gorunjinian.metrovault.core.ui.components.MetroTopBar
 import com.gorunjinian.metrovault.core.ui.components.SecureOutlinedTextField
 import com.gorunjinian.metrovault.core.ui.components.SegmentedToggle
+import com.gorunjinian.metrovault.core.ui.dialogs.WarningDialog
 import com.gorunjinian.metrovault.core.util.SecurityUtils
 import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
 import com.gorunjinian.metrovault.feature.scan.components.ScannerView
@@ -103,6 +104,17 @@ fun SignMessageScreen(
             SignatureQrDialog(
                 bitmap = signatureQRBitmap,
                 onDismiss = { viewModel.dismissSignatureQr() }
+            )
+        }
+
+        val keyWarning = uiState.keyWarning
+        if (uiState.confirmingKey && keyWarning != null) {
+            WarningDialog(
+                title = "Sign with a key outside this wallet?",
+                message = keyWarning,
+                confirmLabel = "Sign",
+                onConfirm = viewModel::confirmKey,
+                onDismiss = viewModel::cancelKeyConfirmation
             )
         }
 
@@ -211,12 +223,14 @@ fun SignMessageScreen(
                         )
                     }
 
-                    // A staged message-signing request awaiting the user's consent to sign
+                    // A staged message-signing request awaiting the user's consent to sign. One for a
+                    // key that isn't the wallet's own is shown in the warning colors, saying why.
                     val pendingSignRequest = uiState.pendingSignRequest
                     if (uiState.pendingMessagePsbt != null || pendingSignRequest != null) {
                         Card(
                             colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.tertiaryContainer
+                                containerColor = if (keyWarning != null) MaterialTheme.colorScheme.errorContainer
+                                    else MaterialTheme.colorScheme.tertiaryContainer
                             )
                         ) {
                             Text(
@@ -224,10 +238,12 @@ fun SignMessageScreen(
                                        "address and message below, then press Sign." +
                                        (pendingSignRequest?.let { "\nSigning key: ${it.displayPath}" } ?: "") +
                                        (uiState.pendingFileName?.takeIf { uiState.pendingMessagePsbt != null }
-                                           ?.let { "\nFrom file: $it" } ?: ""),
+                                           ?.let { "\nFrom file: $it" } ?: "") +
+                                       (keyWarning?.let { "\n\n$it" } ?: ""),
                                 modifier = Modifier.padding(16.dp),
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                                color = if (keyWarning != null) MaterialTheme.colorScheme.onErrorContainer
+                                    else MaterialTheme.colorScheme.onTertiaryContainer
                             )
                         }
                     }

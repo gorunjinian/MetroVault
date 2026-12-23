@@ -72,11 +72,23 @@ object WalletMessageSigner {
     }
 
     /**
-     * The address a scanned text [request] asks a signature for, derived from its path with the
-     * active wallet's master key. Null when the wallet has no single-sig key to derive from.
+     * What a scanned text request asks for.
+     *
+     * @property address The address to sign for, derived from the request's path
+     * @property keyWarning Why its key needs an extra confirmation ([OutsideAccountKey]), if it does
      */
-    fun resolveRequestAddress(wallet: Wallet, request: SignMessageRequest): String? =
-        resolveRequest(wallet, request)?.address
+    data class RequestedKey(val address: String, val keyWarning: String?)
+
+    /** What [request] asks of the active wallet. Null when that has no single-sig key to derive from. */
+    fun requestedKey(wallet: Wallet, request: SignMessageRequest): RequestedKey? {
+        val account = activeAccount(wallet) ?: return null
+        val address = resolveRequest(account, request)?.address ?: return null
+        return RequestedKey(address, OutsideAccountKey.warning(request.keyPath, account.path))
+    }
+
+    /** Why the key that signs [psbt], a checked message-signing request, needs an extra confirmation, if it does. */
+    fun messagePsbtKeyWarning(wallet: Wallet, psbt: Psbt): String? =
+        activeAccount(wallet)?.let { OutsideAccountKey.warning(psbt, it) }
 
     /**
      * Sign [message] for a scanned text [request] with the key at the request's own derivation
@@ -90,7 +102,7 @@ object WalletMessageSigner {
         format: MessageSigning.SignatureFormat,
     ): Result<String> {
         refuseSecret(message)?.let { return it }
-        val resolved = resolveRequest(wallet, request)
+        val resolved = activeAccount(wallet)?.let { resolveRequest(it, request) }
             ?: return Result.failure(Exception("This wallet has no key to sign with at ${request.displayPath}"))
         return sign(resolved.address, message, resolved.privateKey, format)
     }
@@ -99,9 +111,11 @@ object WalletMessageSigner {
     private fun refuseSecret(message: String): Result<Nothing>? =
         MessageSecretCheck.refusal(message)?.let { Result.failure(Exception(it)) }
 
-    private fun resolveRequest(wallet: Wallet, request: SignMessageRequest): SignMessageRequest.ResolvedKey? {
+    /** The open wallet's account; null without a single-sig one, or when a lock wipes the keys meanwhile. */
+    private fun activeAccount(wallet: Wallet): SeedAccount? = runCatching { wallet.getActiveAccount() }.getOrNull()
+
+    private fun resolveRequest(account: SeedAccount, request: SignMessageRequest): SignMessageRequest.ResolvedKey? {
         return try {
-            val account = wallet.getActiveAccount() ?: return null
             request.resolve(account.master, BitcoinUtils.getChainHash(account.isTestnet))
         } catch (_: Exception) {
             null

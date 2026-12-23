@@ -84,9 +84,17 @@ class SignMessageRequestTest {
     @Test
     fun coinkiteDefaultsFollowThePurposeThenClassic() {
         assertEquals(MessageSigning.AddressType.P2WPKH, parsed("""{"msg":"x","subpath":"m/84h/0h/0h/0/0"}""").addressType)
-        val bare = parsed("""{"msg":"x"}""")
-        assertEquals("m", bare.displayPath)
-        assertEquals(MessageSigning.AddressType.P2PKH, bare.addressType)
+        val master = parsed("""{"msg":"x","subpath":"m"}""")
+        assertEquals("m", master.displayPath)
+        assertEquals(MessageSigning.AddressType.P2PKH, master.addressType)
+    }
+
+    @Test
+    fun coinkiteWithoutSubpathIsRefusedRatherThanSignedWithTheMasterKey() {
+        // The master key was assumed, tying the wallet's fingerprint to the message
+        assertNull(SignMessageRequest.parse("""{"msg":"x"}"""))
+        assertNull(SignMessageRequest.parse("""{"msg":"x","addr_fmt":"p2wpkh"}"""))
+        assertNull(SignMessageRequest.parse("""{"msg":"x","subpath":""}"""))
     }
 
     // ---- rejection ----
@@ -144,7 +152,7 @@ class SignMessageRequestTest {
 
     @Test
     fun pathWithoutCoinTypeUsesTheWalletChain() {
-        val request = parsed("""{"msg":"x","addr_fmt":"p2wpkh"}""")
+        val request = parsed("""{"msg":"x","subpath":"m","addr_fmt":"p2wpkh"}""")
         assertTrue(request.resolve(master, mainnet).address.startsWith("bc1q"))
         assertTrue(request.resolve(master, testnet).address.startsWith("tb1q"))
     }

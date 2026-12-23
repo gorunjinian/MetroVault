@@ -87,6 +87,12 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
         // changes, since the address shown is the one derived from that path.
         val pendingSignRequest: SignMessageRequest? = null,
 
+        // Set with either pending request: why its key, which isn't the wallet's own, needs an extra
+        // confirmation; null for one of the wallet's. Read it through [keyWarning].
+        val stagedKeyWarning: String? = null,
+        // Asking for that confirmation
+        val confirmingKey: Boolean = false,
+
         // The signed message PSBT, displayed via SignedPSBTDisplay (which plays its frames) for
         // the watching wallet to scan.
         val signedMessagePsbt: String? = null,
@@ -103,6 +109,10 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
             get() = addressInput.isNotBlank() && messageInput.isNotBlank() && signatureInput.isBlank()
         val canVerify: Boolean
             get() = addressInput.isNotBlank() && messageInput.isNotBlank() && signatureInput.isNotBlank()
+
+        /** Why the request waiting to be signed needs an extra confirmation, if it does. */
+        val keyWarning: String?
+            get() = stagedKeyWarning.takeIf { pendingMessagePsbt != null || pendingSignRequest != null }
 
         /** What Save to File saves: the signed message PSBT. Parses, so call it off the main thread. */
         fun fileToSave(): PsbtFileExport? = signedMessagePsbt?.let(PsbtFileExport::signedPsbt)
@@ -294,7 +304,10 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
                     _uiState.update { it.copy(wrongNetwork = WrongNetworkRequest(psbt, fileName, mismatch)) }
                     return@launch
                 }
-                val result = withContext(Dispatchers.Default) { WalletMessageSigner.messagePsbtRequest(wallet, psbt) }
+                val (result, keyWarning) = withContext(Dispatchers.Default) {
+                    val request = WalletMessageSigner.messagePsbtRequest(wallet, psbt)
+                    request to if (request.isSuccess) WalletMessageSigner.messagePsbtKeyWarning(wallet, psbt) else null
+                }
                 // Refused, rather than shown, when its message holds a secret (MessageSecretCheck)
                 result.fold(
                     onSuccess = { request ->
@@ -306,7 +319,8 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
                                 signatureFormat = MessageSigning.SignatureFormat.BIP322,
                                 pendingMessagePsbt = psbt,
                                 pendingFileName = fileName,
-                                pendingSignRequest = null
+                                pendingSignRequest = null,
+                                stagedKeyWarning = keyWarning
                             )
                         }
                     },
@@ -372,10 +386,10 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             _uiState.update { it.copy(isProcessing = true, errorMessage = "", successMessage = "") }
             try {
-                val address = withContext(Dispatchers.Default) {
-                    WalletMessageSigner.resolveRequestAddress(wallet, request)
+                val requested = withContext(Dispatchers.Default) {
+                    WalletMessageSigner.requestedKey(wallet, request)
                 }
-                if (address == null) {
+                if (requested == null) {
                     _uiState.update {
                         it.copy(errorMessage = "This wallet has no key to sign with at ${request.displayPath}")
                     }
@@ -383,11 +397,12 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 _uiState.update {
                     it.copy(
-                        addressInput = address,
+                        addressInput = requested.address,
                         messageInput = request.message,
                         signatureInput = "",
                         pendingMessagePsbt = null,
                         pendingSignRequest = request,
+                        stagedKeyWarning = requested.keyWarning,
                         // These requests expect a classic recoverable signature.
                         signatureFormat = if (it.signatureFormat == MessageSigning.SignatureFormat.BIP322) {
                             MessageSigning.SignatureFormat.ELECTRUM
@@ -404,7 +419,16 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
 
     // ========== Sign / Verify ==========
 
-    fun signOrVerify() {
+    /**
+     * Signs or verifies what the form holds. A scanned request for a key that isn't the wallet's own
+     * asks the user first; [keyConfirmed] is their answer ([confirmKey]).
+     */
+    fun signOrVerify(keyConfirmed: Boolean = false) {
+        val current = _uiState.value
+        if (current.canSign && !verifyOnly && current.keyWarning != null && !keyConfirmed) {
+            _uiState.update { it.copy(confirmingKey = true, errorMessage = "", successMessage = "") }
+            return
+        }
         viewModelScope.launch {
             val state = _uiState.value
             _uiState.update { it.copy(isProcessing = true, errorMessage = "", successMessage = "") }
@@ -511,6 +535,16 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
                 _uiState.update { it.copy(isProcessing = false) }
             }
         }
+    }
+
+    /** The user agreed to sign with a key that isn't the wallet's own. */
+    fun confirmKey() {
+        _uiState.update { it.copy(confirmingKey = false) }
+        signOrVerify(keyConfirmed = true)
+    }
+
+    fun cancelKeyConfirmation() {
+        _uiState.update { it.copy(confirmingKey = false) }
     }
 
     // ========== Signed-PSBT QR presentation ==========
