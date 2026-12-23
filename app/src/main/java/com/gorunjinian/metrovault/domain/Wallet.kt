@@ -702,6 +702,11 @@ class   Wallet(context: Context) : WalletPassphrases, MultisigImportWallet {
                     "a ${NetworkUtils.name(!validation.walletIsTestnet)} path. Signing refused. " +
                     "Check the setup's keys and paths with your coordinator."
             )
+            is MultisigChangeValidator.Result.GlobalXpubMismatch -> SigningResult.Failure(
+                SigningError.GLOBAL_XPUB_MISMATCH,
+                "This PSBT lists a key for cosigner ${validation.fingerprint.uppercase()} that is not the " +
+                    "one this wallet registered for it. It was made for another setup or altered. Signing refused."
+            )
         }
     }
 

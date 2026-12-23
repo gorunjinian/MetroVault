@@ -10,6 +10,7 @@ import com.gorunjinian.metrovault.domain.service.psbt.InputKey
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtUtils
 import com.gorunjinian.metrovault.domain.service.psbt.isFinalized
 import com.gorunjinian.metrovault.domain.service.psbt.hasSilentPaymentTweak
+import com.gorunjinian.vaultovich.Descriptor
 import com.gorunjinian.vaultovich.Input
 import com.gorunjinian.vaultovich.KeyPath
 import com.gorunjinian.vaultovich.MultisigAccount
@@ -53,6 +54,12 @@ import com.gorunjinian.vaultovich.silentpayments.isSilentPaymentOutput
  * that names a key this phone signs with must therefore spend from the registered wallet, checked
  * as outputs are. [signedForeignInput] repeats the check on what signing produced, since the
  * signer also finds keys for inputs that name none.
+ *
+ * Last, the PSBT's global xpubs ([Result.GlobalXpubMismatch]). Nothing here is decided by them, so
+ * one that contradicts the setup can't mislead this phone, but no honest coordinator writes it, and
+ * another signer might rely on it. This is a sign of tampering and not a boundary: whoever altered
+ * the PSBT could have left the entry out, or malformed so that it is dropped on reading
+ * ([PsbtUtils.readPsbt]).
  */
 class MultisigChangeValidator(
     private val multisigAddressService: MultisigAddressService
@@ -98,6 +105,11 @@ class MultisigChangeValidator(
          * when [isTestnet]. Reported ahead of the others, which would blame its change or inputs.
          */
         data class OtherNetwork(val isTestnet: Boolean) : Result
+        /**
+         * A global xpub names the cosigner with master [fingerprint] (lowercase hex) at its
+         * registered account path, but is not the key the registered descriptor lists for it.
+         */
+        data class GlobalXpubMismatch(val fingerprint: String) : Result
     }
 
     /** Whether [psbt] may be signed with the wallet registered as [config], or the first reason it may not. */
@@ -150,8 +162,29 @@ class MultisigChangeValidator(
             return Result.ForeignInput(index)
         }
         networkMismatch(psbt, config, account)?.let { return it }
+        account?.let { contradictingGlobalXpub(psbt, it) }?.let { fingerprint ->
+            AppLog.e(TAG) { "A global xpub contradicts the registered key of cosigner $fingerprint" }
+            return Result.GlobalXpubMismatch(fingerprint)
+        }
         return Result.Valid
     }
+
+    /**
+     * The fingerprint of the first global xpub that names a registered cosigner's fingerprint and
+     * account path with another key, or null. Only the public key and chain code are compared:
+     * coordinators write their own version, depth and parent bytes. An entry at another path is
+     * left alone, since the same master key can appear with another of its accounts.
+     */
+    private fun contradictingGlobalXpub(psbt: Psbt, account: MultisigAccount): String? =
+        psbt.global.extendedPublicKeys.firstOrNull { entry ->
+            val key = entry.extendedPublicKey
+            val claimed = account.cosigners.filter {
+                it.masterFingerprint == entry.masterKeyFingerprint && it.accountPath == key.path
+            }
+            claimed.isNotEmpty() && claimed.none {
+                it.accountKey.publickeybytes == key.publickeybytes && it.accountKey.chaincode == key.chaincode
+            }
+        }?.let { Descriptor.formatFingerprint(it.masterKeyFingerprint) }
 
     /**
      * The first input that names a key this phone signs with whose cosigner path is on the other

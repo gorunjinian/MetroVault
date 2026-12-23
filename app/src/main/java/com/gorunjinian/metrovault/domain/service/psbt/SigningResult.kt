@@ -72,5 +72,7 @@ enum class SigningError {
      * A multisig PSBT input names, or would be signed by, a key this phone signs with but
      * doesn't spend from the registered wallet
      */
-    INPUT_NOT_IN_WALLET
+    INPUT_NOT_IN_WALLET,
+    /** A PSBT_GLOBAL_XPUB names a registered cosigner but holds another key than the setup lists */
+    GLOBAL_XPUB_MISMATCH
 }
