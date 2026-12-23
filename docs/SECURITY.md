@@ -1117,6 +1117,29 @@ Behavior:
 - After 20 seconds the clipboard is cleared, only if it still holds the same text
 - Prevents stale secrets in the clipboard
 
+### Reviewing a Message Before Signing
+
+A signed message can't spend coins, but it is a statement made with the wallet's
+key. The scanned request comes from another device, so Sign Message shows
+everything the signature covers:
+
+- The address and message of a scanned request (`signmessage`, Coinkite JSON or a
+  BIP-322 message PSBT) are read-only and shown in full, above the Sign button.
+- What wouldn't show on screen is written out as a mark: `[U+202E]` for a
+  right-to-left override, `[2 spaces]` at the end of a line, `[12 line breaks]`
+  in place of a run of empty lines. Hidden characters are marked, not refused,
+  because honest text has them too (emoji, Persian). The text signed is never
+  changed.
+- A typed, pasted or plainly scanned message gets the same view when it holds
+  hidden parts, or is longer than its field.
+- A message over 10,000 characters is not signed, since nobody could review it.
+  BIP-322 recommends a few kilobytes at most, and signing a hash of anything
+  very large.
+- A request for a key that isn't one of the open wallet's own needs an extra
+  confirmation, which names the key.
+
+Letters that merely look alike (a Cyrillic "а" for a Latin "a") are not marked.
+
 ---
 
 ## Air-Gap Security

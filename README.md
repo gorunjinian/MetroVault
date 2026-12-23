@@ -99,6 +99,7 @@ It reads single codes and animated BC-UR (v1/v2), BBQr and `p1/n` codes, and wor
 
 ### 📖 Signing & Verifying Messages
 - **Sign**: Electrum, BIP-137 or BIP-322 format, including Sparrow `signmessage` QR requests and BIP-322 message PSBTs; signatures can be shown as QR codes
+- **Read Before Signing**: a scanned request's address and message are shown in full, with hidden characters and blank space marked (`[U+202E]`, `[2 spaces]`), and a request for a key outside the open wallet needs an extra confirmation
 - **Verify**: any signature and message, with the format detected automatically
 
 ## 🔄 How It Works
