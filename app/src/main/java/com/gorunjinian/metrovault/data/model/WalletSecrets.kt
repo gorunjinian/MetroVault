@@ -1,6 +1,7 @@
 package com.gorunjinian.metrovault.data.model
 
-import com.gorunjinian.vaultovich.MnemonicCode
+import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseRule
+import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseSeeds
 
 /**
  * Wallet secrets - sensitive data (mnemonic, BIP39 seed).
@@ -23,6 +24,8 @@ import com.gorunjinian.vaultovich.MnemonicCode
  * - New format stores: mnemonic + bip39Seed (hex string)
  * - Migration computes: bip39Seed = PBKDF2(mnemonic, passphrase)
  * - Migration happens transparently on first load after app update
+ * - Those versions hashed the passphrase as typed, where BIP-39 (and MetroVault since v4.0.0)
+ *   hashes it in NFKD, so the seed is the one that gives the wallet's fingerprint (#111)
  */
 @Suppress("DEPRECATION")
 @Deprecated("Use WalletKeys instead - this class is kept only for migration from older versions")
@@ -47,11 +50,16 @@ data class WalletSecrets(
          * 
          * MIGRATION LOGIC (old → new):
          * 1. Read mnemonic and passphrase from old JSON
-         * 2. Compute BIP39 seed: PBKDF2(mnemonic, passphrase, 2048 iterations)
+         * 2. Compute BIP39 seed: PBKDF2(mnemonic, passphrase, 2048 iterations), under the
+         *    passphrase rule that gives [expectedFingerprint], the wallet's own: a passphrase
+         *    stored by those versions may need their rule (PassphraseSeeds.seedFor)
          * 3. Convert to hex string and store as bip39Seed
          * 4. Next save will write new format (passphrase field dropped)
+         *
+         * @param expectedFingerprint The wallet's master fingerprint; null reads the passphrase
+         *   as BIP-39 does
          */
-        fun fromJson(json: String): WalletSecrets {
+        fun fromJson(json: String, expectedFingerprint: String? = null): WalletSecrets {
             val obj = org.json.JSONObject(json)
             val mnemonic = obj.getString("mnemonic")
             
@@ -62,8 +70,17 @@ data class WalletSecrets(
             } else {
                 // Old format migration: compute seed from mnemonic + passphrase
                 val passphrase = obj.optString("passphrase", "")
-                val seedBytes = MnemonicCode.toSeed(mnemonic.split(" "), passphrase)
-                seedBytes.joinToString("") { "%02x".format(it) }
+                val words = mnemonic.split(" ")
+                val seedBytes = if (expectedFingerprint != null) {
+                    PassphraseSeeds.seedFor(words, passphrase, expectedFingerprint).bytes
+                } else {
+                    PassphraseSeeds.seed(words, passphrase, PassphraseRule.BIP39)
+                }
+                try {
+                    seedBytes.joinToString("") { "%02x".format(it) }
+                } finally {
+                    seedBytes.fill(0)
+                }
             }
             
             return WalletSecrets(

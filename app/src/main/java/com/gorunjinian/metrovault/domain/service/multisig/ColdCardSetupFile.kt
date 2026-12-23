@@ -55,14 +55,17 @@ object ColdCardSetupFile {
 
     private val POLICY_PATTERN = Regex("""^(\d+)\s*of\s*(\d+)$""", RegexOption.IGNORE_CASE)
     private val FINGERPRINT_PATTERN = Regex("""^[0-9a-fA-F]{8}$""")
-    private val DERIVATION_PATTERN = Regex("""^([mM]/)?\d+['hH]?(/\d+['hH]?)*$""")
+    /** Indexes with no leading zero, which the multisig network check reads as text. */
+    private val DERIVATION_PATTERN = Regex("""^([mM]/)?(0|[1-9]\d*)['hH]?(/(0|[1-9]\d*)['hH]?)*$""")
 
     /**
      * A single cosigner entry from the setup file.
      *
      * @property fingerprint Master fingerprint, normalized to lowercase hex
      * @property derivationPath Derivation path without the `m/` prefix (may be empty if the
-     *   file carried no `Derivation:` line)
+     *   file carried no `Derivation:` line). A hardened step the file marks `H` is written with
+     *   `h`, the mark a descriptor takes (BIP-380), so the descriptor [toDescriptor] writes from
+     *   it, which is the wallet's descriptor export, imports again.
      * @property xpub Extended public key, normalized to canonical xpub/tpub encoding
      */
     data class SetupFileKey(
@@ -135,7 +138,7 @@ object ColdCardSetupFile {
                     if (!DERIVATION_PATTERN.matches(value)) {
                         return Result.Error("Invalid derivation path: \"$value\"")
                     }
-                    currentDerivation = value.removePrefix("m/").removePrefix("M/")
+                    currentDerivation = value.removePrefix("m/").removePrefix("M/").replace('H', 'h')
                 }
 
                 key.equals("format", ignoreCase = true) -> {

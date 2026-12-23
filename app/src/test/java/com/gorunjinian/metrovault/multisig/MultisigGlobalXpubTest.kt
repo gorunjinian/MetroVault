@@ -155,6 +155,38 @@ class MultisigGlobalXpubTest {
         assertEquals(MultisigChangeValidator.Result.Valid, validator.validate(psbt(xpubs), config))
     }
 
+    @Test
+    fun aKeyThatDiffersOnlyInItsChainCodeIsRefused() {
+        val otherChainCode = b.account.copy(chaincode = attacker.account.chaincode)
+        assertEquals(
+            MultisigChangeValidator.Result.GlobalXpubMismatch(Descriptor.formatFingerprint(b.fingerprint)),
+            validator.validate(psbt(listOf(globalXpub(b.fingerprint, b, otherChainCode))), config)
+        )
+    }
+
+    @Test
+    fun theRegisteredKeyPassesWhateverItsVersionAndParentBytes() {
+        // Coordinators fill these in on their own; they don't change what the key derives
+        val sameKey = b.account.copy(parent = 0L)
+        val xpubs = listOf(ExtendedPublicKeyWithMaster(DeterministicWallet.Zpub.toLong(), b.fingerprint, sameKey))
+        assertEquals(MultisigChangeValidator.Result.Valid, validator.validate(psbt(xpubs), config))
+    }
+
+    @Test
+    fun aKeyOfUnknownOriginAsElectrumWritesItPasses() {
+        // Under the key's own fingerprint at path m, with depth, parent and child number zeroed. It
+        // decodes, so the registered cosigners' entries beside it are still compared
+        val atPathM = DeterministicWallet.ExtendedPublicKey(
+            b.account.publickeybytes, b.account.chaincode, 0, KeyPath(emptyList<Long>()), 0L
+        )
+        val unknownOrigin = globalXpub(BitcoinUtils.computeFingerprintLong(b.account.publicKey), b, atPathM)
+        assertEquals(MultisigChangeValidator.Result.Valid, validator.validate(psbt(listOf(globalXpub(a.fingerprint, a), unknownOrigin)), config))
+        assertEquals(
+            MultisigChangeValidator.Result.GlobalXpubMismatch(Descriptor.formatFingerprint(a.fingerprint)),
+            validator.validate(psbt(listOf(unknownOrigin, globalXpub(a.fingerprint, attacker))), config)
+        )
+    }
+
     /** [bytes] with the depth byte of the announced key whose chain code is [chaincode] off by one. */
     private fun withDepthOffByOne(bytes: ByteArray, chaincode: ByteVector32): ByteArray {
         val chaincodeAt = (0..bytes.size - 32).first { bytes.copyOfRange(it, it + 32).contentEquals(chaincode.toByteArray()) }
@@ -162,56 +194,17 @@ class MultisigGlobalXpubTest {
         return bytes.copyOf().also { it[chaincodeAt - 9] = (it[chaincodeAt - 9] + 1).toByte() }
     }
 
-    /** [bytes], which vaultovich rejects, read the way `PsbtUtils.parsePsbt` falls back to: without global xpubs. */
-    private fun readWithoutGlobalXpubs(bytes: ByteArray): Psbt {
-        assertTrue("premise: vaultovich rejects the PSBT", Psbt.read(bytes) is Either.Left)
-        val read = Psbt.read(PsbtUtils.stripGlobalXpubs(bytes)!!)
-        assertTrue("premise: it decodes without its global xpubs: $read", read is Either.Right)
-        return (read as Either.Right).value.also { assertTrue(it.global.extendedPublicKeys.isEmpty()) }
-    }
-
-    private fun validateAsWritten(bytes: ByteArray) =
-        validator.validate(readWithoutGlobalXpubs(bytes), config, MultisigChangeValidator.globalXpubsAsWritten(bytes))
-
     @Test
-    fun aMalformedEntryDoesNotHideAContradiction() {
-        // The attacker's key under cosigner B's fingerprint and path, its depth byte off by one: every
-        // global xpub is then dropped to read the PSBT, and none was left to compare
+    fun aPsbtWithAMalformedEntryIsReadWithoutItsGlobalXpubsAndPasses() {
+        // Honest coordinators write such entries, so they can't be refused, and nothing is left to
+        // compare. That gives an attacker nothing: the entry could simply have been left out
         val bytes = withDepthOffByOne(
             written(listOf(globalXpub(a.fingerprint, a), globalXpub(b.fingerprint, attacker))),
             attacker.account.chaincode
         )
-        assertEquals(MultisigChangeValidator.Result.Valid, validator.validate(readWithoutGlobalXpubs(bytes), config))
-        assertEquals(
-            MultisigChangeValidator.Result.GlobalXpubMismatch(Descriptor.formatFingerprint(b.fingerprint)),
-            validateAsWritten(bytes)
-        )
-    }
-
-    @Test
-    fun aMalformedEntryForTheRegisteredKeyOrOneOfUnknownOriginStillPasses() {
-        val malformedButRight = withDepthOffByOne(
-            written(listOf(globalXpub(a.fingerprint, a), globalXpub(b.fingerprint, b))),
-            b.account.chaincode
-        )
-        assertEquals(MultisigChangeValidator.Result.Valid, validateAsWritten(malformedButRight))
-
-        // Electrum announces a key whose origin it doesn't know under the key's own fingerprint, at path m
-        val atPathM = DeterministicWallet.ExtendedPublicKey(
-            b.account.publickeybytes, b.account.chaincode, b.account.depth, KeyPath(emptyList<Long>()), b.account.parent
-        )
-        val ownFingerprint = BitcoinUtils.computeFingerprintLong(b.account.publicKey)
-        val unknownOrigin = written(listOf(globalXpub(a.fingerprint, a), globalXpub(ownFingerprint, b, atPathM)))
-        assertEquals(MultisigChangeValidator.Result.Valid, validateAsWritten(unknownOrigin))
-    }
-
-    @Test
-    fun wellFormedEntriesReadTheSameAsWrittenAsDecoded() {
-        val xpubs = listOf(globalXpub(a.fingerprint, a), globalXpub(b.fingerprint, attacker))
-        val asWritten = MultisigChangeValidator.globalXpubsAsWritten(written(xpubs))
-        assertEquals(
-            xpubs.map { MultisigChangeValidator.GlobalXpub(it.masterKeyFingerprint, it.extendedPublicKey.path, it.extendedPublicKey.publickeybytes, it.extendedPublicKey.chaincode) },
-            asWritten
-        )
+        assertTrue("premise: vaultovich rejects the PSBT", Psbt.read(bytes) is Either.Left)
+        val read = PsbtUtils.readPsbt(bytes)!!
+        assertTrue(read.global.extendedPublicKeys.isEmpty())
+        assertEquals(MultisigChangeValidator.Result.Valid, validator.validate(read, config))
     }
 }

@@ -18,6 +18,7 @@ MetroVault employs a **defense-in-depth** strategy with multiple layers of prote
 - **Keys Never Leave Device**: Private keys and mnemonics never touch any network interface
 - **Memory Wiping**: Sensitive keys are wiped from RAM on logout
 - **Minimal Attack Surface**: Focused functionality reduces potential vulnerabilities
+- **Files Only When Asked**: PSBT files are off by default and go through Android's own file picker, with no extra permission ([PSBT Files](#psbt-files))
 
 ---
 
@@ -107,7 +108,7 @@ which re-derives everything at the current count.
 │  Session initialized from   │   │  Record Failed Attempt      │
 │  the already-derived master │   │  Apply exponential backoff  │
 │  key (no second PBKDF2 run) │   │  (skipped for biometric-    │
-│  Reset attempt counter      │   │   originated attempts)      │
+│  Reset counter (main only)  │   │   originated attempts)      │
 │  Upgrade legacy record      │   └─────────────────────────────┘
 └─────────────────────────────┘
 ```
@@ -406,6 +407,15 @@ The **Passphrase** quick shortcut on an expanded single-sig or Silent Payments w
 └─────────────────────────────────────────────────────────────────┘
 ```
 
+#### Passphrases From Before v4.0.0
+
+MetroVault up to v3.9.5 hashed the BIP-39 passphrase as typed; BIP-39, and the app since v4.0.0, hash it in Unicode NFKD, so a passphrase NFKD changes (an accented letter typed as one character, a ligature, a full-width letter) gives a different wallet under each rule (#111, details in [SEED_GENERATION.md](./SEED_GENERATION.md#passphrases-made-before-v400)). The older reading is kept only to reach keys made with it, and it is narrow by design:
+
+- It is tried only after the BIP-39 seed misses a key the app already holds (the stored fingerprint, or a listed cosigner's xpub), and only for a passphrase NFKD changes. Its seed is used only if it gives that key, with the same xpub proof a cosigner seed always gets. Otherwise the BIP-39 wallet of what was typed opens, exactly as before, so a different passphrase still opens a different (hidden) wallet.
+- Nothing records the rule on disk. Which session seeds came from it is held next to them in RAM and wiped with them; the passphrase dialog and the wallet screen warn while it applies.
+- Restoring from words and passphrase never picks it on its own: a stateless wallet opens the pre-4.0 wallet only when the user turns on "Use the pre-4.0 reading".
+- A saved passphrase opens its wallet from the stored seed, which is unchanged; such a wallet is found only when its passphrase is entered again, through the Passphrase shortcut.
+
 #### Session Seed Memory Security
 
 When session seeds are stored in RAM, they use a specialized `SecureSeedCache` instead of plain String objects:
@@ -475,6 +485,40 @@ When session seeds are stored in RAM, they use a specialized `SecureSeedCache` i
 └─────────────────────────────────────────────────────────────────┘
 ```
 
+#### Saved Keys in a Multisig Setup
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│  Saved Keys in a Multisig Setup                                 │
+├─────────────────────────────────────────────────────────────────┤
+│                                                                 │
+│  A cosigner is this phone's key ("Local") only when a saved     │
+│  key's seed derives exactly the xpub the setup lists, at the    │
+│  path it lists. The 4-byte fingerprint only picks which saved   │
+│  key to try, as for an external cosigner below. BIP-129 asks    │
+│  for an exact key match for the same reason: a fingerprint is   │
+│  trivial to spoof.                                              │
+│                                                                 │
+│  Checked:                                                       │
+│    • At import, before the setup is shown                       │
+│    • At wallet creation, which binds only the keys it proves    │
+│    • When a key saved later is bound to an existing multisig    │
+│    • In Verify & Register, on the stored setup                  │
+│                                                                 │
+│  A saved key's fingerprint listed beside another key, or at     │
+│  another path, refuses the whole setup, even when another key   │
+│  could sign: the wallet's addresses would not need this         │
+│  phone's key, though the key would be shown as Local.           │
+│                                                                 │
+│  A key whose wallets ask for the passphrase stores only its     │
+│  base seed, so the import asks for the passphrase. One that     │
+│  gives another fingerprint is not kept. The right one is kept   │
+│  as a session seed, dropped if the import is refused or         │
+│  cancelled, and when Home opens.                                │
+│                                                                 │
+└─────────────────────────────────────────────────────────────────┘
+```
+
 #### Multisig Cosigners Held Off the Device
 
 ```
@@ -519,6 +563,7 @@ When session seeds are stored in RAM, they use a specialized `SecureSeedCache` i
 │  Login ────────► PBKDF2 derives master key (intentionally slow) │
 │              └─► HKDF derives wallet key (<1ms)                 │
 │              └─► Keys stored in RAM only                        │
+│              └─► Locked while PBKDF2 ran: no session starts     │
 │                                                                 │
 │  Operations ───► Use cached keys (instant)                      │
 │                                                                 │
@@ -536,6 +581,32 @@ All session key state is guarded by a lock: a concurrent emergency wipe
 in-flight encryption — an operation either gets a complete copy of the key or
 fails cleanly. The same locking applies to the in-memory seed cache
 (`SecureByteArray`).
+
+An unlock spends a second or more deriving its key, and every pause ends the
+session (Home, power, an incoming call), so the app can be locked before the
+key is ready. That unlock must not then open a session behind the lock.
+`SessionKeyManager` counts how many times the session has been cleared. The
+unlock reads the count when the user taps Unlock, or when the fingerprint
+prompt returns, and the session starts only if the count hasn't changed once
+the key is ready. Otherwise the user comes back to the unlock screen with an
+empty field. No error is shown, no failed attempt is counted, and fingerprint
+unlock stays on. First-run setup works the same way: the password is saved,
+no session starts, and the user unlocks with it. A password change moves the
+session to the new key only if the session is still on the old password's
+key, compared and replaced in one locked step, so a lock in between can't
+reopen it. One case isn't covered: an unlock that only begins after the
+pause, such as a fingerprint success that the system delivers after it. A
+duress unlock is an exception too (see Duress Password below).
+
+Secrets derived during a session are guarded the same way. The seed of an
+entered passphrase, a stateless wallet and the keys of a wallet being opened
+are all derived on a background thread and kept only at the end, so a lock can
+come in between. `SecureSeedCache`, `StatelessWalletManager` and
+`WalletRepository` each count how many times they have been cleared, and keep a
+result only if the count hasn't changed since the work began. The count is
+compared under the same lock that clears them, so a result either arrives
+before the clear and is wiped by it, or is dropped. Returning Home clears them
+too, and stops work in progress in the same way.
 
 ### Password Change
 
@@ -557,6 +628,11 @@ Changing a vault's password re-encrypts that vault's key material atomically:
    duress password, with a deliberately neutral error message that reveals
    neither. Checking the old and the new password each derives against all
    three records, so how long the change takes doesn't show what is set up
+6. Passwords are changed from a main session only. In a decoy session that
+   rejection would answer, with no lockout, whether a guess is the main or the
+   duress password. Accepting any new password instead would not help: once
+   the decoy password is set to a guess, unlocking with it opens the main
+   vault if the guess is the main password
 
 ---
 
@@ -730,14 +806,41 @@ does not shorten a lockout; the only way to reset the monotonic deadline is a
 full reboot, after which the wall-clock deadline still applies. This raises
 the cost of clock-manipulation attacks without requiring secure time.
 
+### Only the Main Password Resets the Count
+
+The failed-attempt count is cleared by an unlock with the main password and by
+a wipe, never by a decoy unlock (typed or by fingerprint). The decoy password
+is the one given out under coercion. If a decoy unlock cleared the count, its
+holder could guess at the main password twice with no delay, unlock the decoy
+to start over, and repeat without ever reaching a lockout or the optional wipe.
+
+The same holder must not get around the count from inside a decoy session
+either, so a decoy session shows neither the password settings (see
+[Password Change](#password-change)) nor the wipe setting, which it could
+otherwise switch off.
+
+Two costs follow, and both are accepted:
+
+- **Typos add up**: wrong passwords typed on days the decoy is used count
+  until the next main unlock, so lockouts can start sooner than "in a row"
+  suggests, and with the wipe on, four of them erase everything
+- **A tell for someone who knows the app**: after a decoy unlock the count
+  goes on from where it was, so a person who mistypes on purpose before and
+  after it can see that it was not a main unlock. The Security screen of a
+  decoy session already shows the same thing (see
+  [Plausible Deniability](#technical-implementation))
+
 ### Optional Data Wipe on Failed Logins
 
-Users can enable **"Wipe Data on Failed Login"** in Security settings. When
-enabled, the 4th consecutive failed password attempt permanently destroys all
-app data (see [What a Wipe Destroys](#what-a-wipe-destroys)). Failed attempts
-originating from biometric unlock never count toward this threshold. This is
-an explicit opt-in, protected by a confirmation dialog, intended for
-high-threat models where seizure of the device is the primary concern.
+Users can enable **"Wipe Data on Failed Login"** in the Security settings of
+a main session. When enabled, the 4th failed password attempt since the last
+main unlock permanently destroys all app data (see
+[What a Wipe Destroys](#what-a-wipe-destroys)); a decoy unlock doesn't reset
+the count (see [above](#only-the-main-password-resets-the-count)). Failed
+attempts originating from biometric unlock never count toward this threshold.
+This is an explicit opt-in, protected by a confirmation dialog, intended for
+high-threat models where seizure of the device is the primary concern. A decoy
+session doesn't show the setting, so it can't switch the wipe off.
 
 ### Duress Password and Biometric Duress Wipe
 
@@ -759,13 +862,22 @@ Behavior:
   routes both vault files to an in-memory store for as long as the session
   lasts. The first lock or backgrounding ends the session, and with no main
   password left the app then shows first-time setup, like a fresh install.
+- **Known limitation: a lock during a duress unlock**: the wipe goes ahead
+  whatever happens, so the duress session opens even when the app is locked
+  while the duress password (or fingerprint) is being checked, or while the
+  wipe runs. The session then opens behind the lock, and the app comes back
+  showing the duress wallet. An interrupted main or decoy unlock comes back to
+  the unlock screen instead, so someone who interrupts the unlock and knows
+  this could tell the two apart. Hiding the difference would need duress
+  state that outlives a lock, which every lock is meant to end, and a second
+  lock would show it anyway, so this is accepted.
 - **In-session prompts**: seed export and other password prompts accept the
   duress password. Its verifier (salt plus one-way HKDF output, never the
   password itself) is the only thing carried across the wipe, copied into the
   RAM store and discarded with the session. After a biometric duress unlock
   with no duress password set, any non-empty password is accepted, since
-  there is nothing the user could know. An in-session password change
-  replaces the RAM verifier only.
+  there is nothing the user could know. Like any decoy-mode session, a
+  duress session offers no password change.
 - **Always available**: the duress password is honored even while the
   rate limiter has locked the screen, and independently of the
   "Wipe Data on Failed Login" toggle. A person under coercion must never be
@@ -778,8 +890,9 @@ Behavior:
   that token is the trigger.
 - **Never collides**: it must differ from both vault passwords at the time it
   is set, and changing a vault password to the duress value is rejected with
-  the same neutral message used for main/decoy collisions, so decoy mode never
-  learns that a duress password exists. A collision would otherwise wipe the
+  the same neutral message used for main/decoy collisions. Only a main session
+  sets or changes passwords, so a decoy session can't use that rejection to
+  learn whether a duress password exists. A collision would otherwise wipe the
   device on a legitimate unlock.
 - **Storage**: only a verifier is stored (same PBKDF2 → HKDF record format as
   the vault passwords, in the main vault file). Nothing is encrypted under it,
@@ -798,8 +911,7 @@ Behavior:
   acted on. Every later password prompt does the same work too (confirming a
   sensitive action, enabling the fingerprint, changing a password), so its
   timing doesn't show whether the session is a main, decoy or duress one. A
-  duress session checks its in-memory record the same way, and its password
-  change repeats a real change's derivations.
+  duress session checks its in-memory record the same way.
 - **Safety net**: whenever the app starts, or a session ends, with no main
   password but vault, settings, biometric or lockout data still on disk (a
   duress session's settings writes, or a wipe cut short by a process kill),
@@ -860,11 +972,17 @@ MetroVault supports a **decoy password** feature for plausible deniability under
 - **Separate Storage**: Main and decoy data stored in different EncryptedSharedPreferences files
 - **Independent Keys**: Each password derives its own session key
 - **No Cross-References**: Decoy mode has no access to main wallet data
-- **Identical UX**: App behavior is indistinguishable between modes
+- **Same wallet screens, different Security screen**: wallets look and work
+  the same in both modes. The Security screen does not: a decoy session shows
+  only what concerns it (fingerprint unlock of the decoy, tap to copy) and none
+  of the password, duress or wipe settings, so someone who knows the app can
+  tell a decoy session from a main one there. Those settings would let a decoy
+  session weaken the main vault's protection: switch the wipe off, or test
+  guesses at the main and duress passwords through a password change (see
+  [Only the Main Password Resets the Count](#only-the-main-password-resets-the-count))
 - **Collision Prevention**: No two of the main, decoy and duress passwords can
-  ever be set (or changed) to the same value; the rejection message is
-  deliberately neutral so a decoy-mode user never learns that another vault or
-  a duress password exists
+  ever be set (or changed) to the same value. Only a main session sets or
+  changes passwords, so the rejection never reaches a decoy session
 - **Isolated Password Changes**: Changing either vault's password derives keys
   from that vault's own stored record and only re-encrypts that vault — the
   operation is independent of which vault the current session belongs to
@@ -1047,6 +1165,184 @@ Behavior:
           │                                        │
 ```
 
+### Mainnet and Testnet Transactions
+
+Nothing in a PSBT says which network it is for. The wallet's own setting
+decides the network every address is shown on and every key is taken from, and
+a wallet never signs with a key of the other network.
+
+The key paths a coordinator writes into a PSBT carry a hint: the coin type of
+BIP-44, `0'` for mainnet and `1'` for the test networks. MetroVault treats it as
+a claim. It can refuse, explain, or pick between two wallets that hold the same
+key, but it never decides the network a transaction is shown or signed on.
+Otherwise a PSBT could turn a test into a payment with real bitcoin.
+
+When an open wallet meets a PSBT for the other network, it first proves the
+claim: the wallet's seed gives the declared key at the declared path, and the
+coin is locked to that key. A coin with no declared key is looked up among the
+wallet's addresses on the other network instead. A multisig wallet compares its
+setup's cosigner keys. Then a message takes the place of the review, which would
+otherwise write the addresses for the wrong network and call the wallet's own
+change someone else's.
+
+- **A saved single-key wallet** can be switched there, after a confirmation. It
+  stays on the new network until it is switched back. Nothing switches by itself,
+  and the PSBT is read again from the start afterwards.
+- **A multisig wallet** can't be switched, since its cosigner keys are for one
+  network.
+- **A stateless wallet** has no saved setting, so its seed is opened again.
+
+Signing checks the network again, whatever the review showed. When a PSBT mixes a
+single-key wallet's own inputs with inputs for the other network, the wallet signs
+its own and names the others. The test networks share one coin type, so MetroVault
+says "testnet" and can't tell which one a PSBT was made for.
+
+---
+
+## PSBT Files
+
+PSBTs can also travel as files, on a microSD card, a USB drive or the phone's
+own storage. This is off by default: **Settings → Advanced → PSBT files**.
+Turning it on says what it costs: the app locks each time a file is opened or
+saved, and anyone who gets a file can see its addresses and amounts. While it
+is off, neither button exists, and a signed PSBT too large for QR codes says
+where to turn it on.
+
+The setting is shared by the main and decoy passwords, like the settings
+around it. The "Open file" button on the unlock screen, shown before any
+password, therefore looks the same whichever password comes next. A duress
+unlock resets it along with every other setting.
+
+### No New Permission
+
+Files go through Android's own file picker (the Storage Access Framework):
+`ACTION_OPEN_DOCUMENT` to open one, `ACTION_CREATE_DOCUMENT` to save one. The
+picker is Android's own app, and picking a file is what gives MetroVault access
+to that file and to nothing else. The manifest is unchanged: it still asks for
+`CAMERA` and `USE_BIOMETRIC` only, with no storage permission, and declares no
+file types or links that other apps could open MetroVault with. `ManifestTest`
+pins both.
+
+- **Android's providers only.** The picker is asked to hide providers that
+  fetch from a network (`EXTRA_LOCAL_ONLY`). Before opening anything,
+  MetroVault also refuses a document that isn't a `content://` address from
+  Android's own storage, Downloads or media providers. Without that check, a
+  `file://` address would be opened with MetroVault's own rights, which reach
+  its private files, the encrypted wallet files included. Other apps'
+  providers, such as file managers and cloud drives, are refused too.
+- **How long access lasts.** Android lets an app use a picked document until
+  the activity that received it closes, and never past a restart. MetroVault
+  has a single activity, so access lasts as long as the app stays open, locks
+  included. MetroVault never asks to keep it (no
+  `takePersistableUriPermission`) and never stores the document's address: a
+  file is touched only by the one open or save it was picked for.
+
+### Opening a File
+
+"Open file" sits on the unlock screen, so the PSBT is picked first and one
+unlock is enough.
+
+- **Read once, within bounds.** At most 4 MB is read, in one pass, and
+  everything after works on that copy: changing the file later can't change
+  what is reviewed or signed. A storage device that stops answering is given
+  up on after 10 seconds.
+- **PSBTs only.** The content decides, never the name: a binary PSBT (BIP-174,
+  v0 or v2), or its base64 or hex text. A BIP-322 message-signing PSBT opens in
+  Sign Message, which shows the message before signing it. Anything else is
+  refused as "not a PSBT" without being looked into: a file is no way in for a
+  seed, a private key, a descriptor or plain text. The one exception is a
+  finished transaction, recognized only to tell the user they picked the wrong
+  file of a pair.
+- **Waiting for the unlock.** The PSBT waits in memory for at most five
+  minutes, and is handed out once. Leaving the app before unlocking drops it;
+  a rotation doesn't. It holds no secret, and it comes up the same way after a
+  main, decoy or duress unlock, so its absence can't tell an onlooker which
+  password was used. Nothing from before the lock is remembered: the PSBT names
+  its wallet by key fingerprint and is routed like a QR scanned on Home, and
+  every review and signing check applies as it does to a scanned PSBT.
+- **Its name.** The review says which file the PSBT came from, and only the
+  review: the name is never shown before the unlock. Any app or device can name
+  a file anything, so the name is cleaned first. Control and formatting
+  characters are removed: `tx`, then a right-to-left override (U+202E), then
+  `gpj.psbt` would read as `txtbsp.jpg`. Stacked marks are capped too, and a
+  long name loses its middle so that its extension still shows.
+
+### While the Picker Is Open
+
+Opening the picker pauses MetroVault, and every pause ends the session, as Home
+or the power button do. Keys, passphrases, a stateless wallet and loaded
+wallets are wiped, and the session gate takes every screen but Unlock out of
+the composition. What stays in memory meanwhile:
+
+| Picker opened to | Kept in memory |
+|------------------|----------------|
+| Open a file | Nothing beyond what any lock keeps |
+| Save a file | The signed PSBT or finalized transaction, and the file name to suggest. Neither is a secret |
+
+A stateless wallet is erased by that lock, so it can't take a PSBT from a file:
+open those by QR. It can still save what it signed.
+
+### Saving a File
+
+"Save to File" sits under the signed QR, on Sign PSBT and after signing a
+message PSBT in Sign Message, and saves what is on screen:
+
+| On screen | Saved as | Suggested name |
+|-----------|----------|----------------|
+| Signed PSBT | Binary BIP-174 | `a1b2c3d4-signed.psbt` |
+| Finalized transaction | Hex text | `a1b2c3d4-final.txn` |
+
+Both are parsed before they are saved, so nothing else can end up in a file.
+The name is the first 8 characters of the transaction ID, never the wallet's
+name. For a PSBT that spends legacy or nested SegWit coins, that ID changes
+once the transaction is finalized.
+
+The file is written, flushed to the storage device and read back before
+MetroVault calls it saved. A file left empty, incomplete or different is
+deleted, so a broken file never passes for a good one. A file being replaced is
+kept when the write failed before changing it. Saving needs no session, so it finishes behind the lock, and the unlock screen
+then says how it ended. That message is held in memory only, and forgotten when
+the app is left or unlocked. After the unlock the app opens Home with nothing
+kept: showing the signed QR again means signing again.
+
+When a signed PSBT would take more than 150 QR codes, the screen recommends
+saving it as a file.
+
+### What Files Leave Behind
+
+A file is plain data on storage MetroVault doesn't control. Nothing saved is
+encrypted, and what Android keeps about a file is out of the app's reach:
+
+- Anyone who gets the file sees the transaction: its addresses and amounts,
+  and in a PSBT the wallet's key fingerprints and derivation paths. A
+  transaction is public once broadcast; until then it is private.
+- Android may index saved files and list them under Recent in its Files app,
+  and its picker may remember the last folder MetroVault used. A name like
+  `a1b2c3d4-signed.psbt` tells anyone who can unlock the phone that it signs
+  Bitcoin transactions.
+- Delete files from the card and from the phone once they have done their job.
+  [DEVICE_SETUP.md](DEVICE_SETUP.md#moving-psbts-by-file-optional) says how.
+
+### Cards and USB Drives
+
+A card or drive moves between this phone and online devices, so it carries
+data both ways. Into the phone comes only a PSBT, read within bounds by
+vaultovich and reviewed on screen before anything is signed. Out of the phone
+goes only what the user saves. A USB device, though, can be more than a drive:
+Android accepts USB keyboards, and a device built to pose as one can type into
+the phone. A microSD card can't. Prefer one, use a USB drive only if you trust
+it, and plug it in only while moving a file. Android also scans whatever is
+inserted for photos, music and videos, outside MetroVault, so keep nothing else
+on it.
+
+### Known Limits
+
+- Asking for the camera pauses the app too. If a multisig with a cosigner held
+  on a SeedQR card asks for the camera for the first time while signing a PSBT
+  from a file, the permission dialog locks the app and the PSBT is dropped.
+  Open the file again. This happens only while MetroVault doesn't have the
+  camera yet.
+
 ---
 
 ## Cryptographic Standards
@@ -1114,5 +1410,6 @@ MetroVault implements multiple layers of security to protect your Bitcoin:
 | **Duress Unlock** | Optional password or fingerprint that wipes all data at unlock and opens a throwaway wallet in its place |
 | **Plausible Deniability** | Decoy password protects against coercion; padded vault files and same-cost password checks don't show whether a decoy or duress password is set |
 | **UI Hardening** | Screenshot/autofill/clipboard protection |
+| **PSBT Files** | Off by default; Android's own picker with no new permission; PSBTs only, read once within bounds |
 
 The combination of these measures means that even if an attacker has physical access to your device, they cannot access your Bitcoin without your password (and defeating rate limiting, PBKDF2 costs, and hardware-backed encryption).

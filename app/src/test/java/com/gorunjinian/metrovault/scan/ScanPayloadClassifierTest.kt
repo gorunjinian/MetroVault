@@ -17,10 +17,12 @@ import com.gorunjinian.bcur.registry.UROutputDescriptor
 import com.gorunjinian.bcur.registry.pathcomponent.IndexPathComponent
 import com.gorunjinian.bcur.registry.pathcomponent.PairPathComponent
 import com.gorunjinian.bcur.registry.pathcomponent.WildcardPathComponent
+import com.gorunjinian.metrovault.bitcoin.NetworkSpends
 import com.gorunjinian.metrovault.core.qr.AssembledQR
 import com.gorunjinian.metrovault.core.qr.OutputFormat
 import com.gorunjinian.metrovault.core.qr.QRFrameAssembler
 import com.gorunjinian.metrovault.core.qr.SeedQRUtils
+import com.gorunjinian.metrovault.domain.service.bitcoin.OutputScripts
 import com.gorunjinian.metrovault.domain.service.scan.InvalidKind
 import com.gorunjinian.metrovault.domain.service.multisig.MultisigSetupFormat
 import com.gorunjinian.metrovault.domain.service.scan.ScanNetwork
@@ -205,6 +207,24 @@ class ScanPayloadClassifierTest {
     }
 
     @Test
+    fun aPsbtClaimsTheNetworkItsCoinTypesAgreeOn() {
+        fun claimed(vararg paths: String) = text(
+            Base64.getEncoder().encodeToString(Psbt.write(NetworkSpends.spend(*paths.map { NetworkSpends.coin(it) }.toTypedArray())).toByteArray())
+        ).expect<ScannedPayload.Psbt>().claimedNetwork
+
+        assertEquals(ScanNetwork.TESTNET, claimed("m/84'/1'/0'/0/0", "m/49'/1'/2'/0/0"))
+        assertEquals(ScanNetwork.MAINNET, claimed("m/84'/0'/0'/0/0"))
+        assertEquals("a path without a coin type says nothing", ScanNetwork.TESTNET, claimed("m/84'/1'/0'/0/0", "m/45'/0/0"))
+        assertEquals(null, claimed("m/45'/0/0"))
+        assertEquals(null, claimed("m/84'/1'/0'/0/0", "m/84'/0'/0'/0/0"))
+        assertEquals(null, claimed("m/84'/2'/0'/0/0"))
+        assertEquals(null, text(Base64.getEncoder().encodeToString(spendPsbt(withDerivation = false))).expect<ScannedPayload.Psbt>().claimedNetwork)
+
+        val message = scan(ur("crypto-psbt", messagePsbt())).expect<ScannedPayload.MessagePsbt>()
+        assertTrue("a message request says too", message.claimedNetwork != null)
+    }
+
+    @Test
     fun hexPsbtIsReencodedAsBase64() {
         val bytes = spendPsbt()
         val psbt = text(bytes.hex()).expect<ScannedPayload.Psbt>()
@@ -305,6 +325,21 @@ class ScanPayloadClassifierTest {
         assertEquals(mainnetAddress, text(mainnetAddress.uppercase()).expect<ScannedPayload.Address>().address)
     }
 
+    /** Witness programs vaultovich doesn't decode: pay-to-anchor, and the longest BIP-141 allows. */
+    @Test
+    fun everyValidSegwitAddressIsAnAddress() {
+        val longest = ByteVector("5128" + "02".repeat(40))
+        val addresses = listOf("bc1pfeessrawgf" to ScanNetwork.MAINNET, "tb1pfees9rn5nz" to ScanNetwork.TESTNET) +
+            listOf(mainnet to ScanNetwork.MAINNET, testnet to ScanNetwork.TESTNET).map { (chain, network) ->
+                OutputScripts.addressOf(longest, chain)!! to network
+            }
+        for ((address, network) in addresses) {
+            assertEquals(ScannedPayload.Address(address, network), text(address))
+            assertEquals(ScannedPayload.Address(address, network), text(address.uppercase()))
+            assertEquals(address, text("bitcoin:$address").expect<ScannedPayload.Address>().address)
+        }
+    }
+
     @Test
     fun addressWithBadChecksumIsNotClaimed() {
         val mangled = mainnetAddress.dropLast(1) + if (mainnetAddress.last() == 'q') "p" else "q"
@@ -320,6 +355,37 @@ class ScanPayloadClassifierTest {
         assertEquals(150_000L, address.amountSats)
         assertEquals("Coffee shop", address.label)
         assertEquals("a+b", address.message)
+    }
+
+    /** BIP-21's grammar: digits, an optional point and more digits, with either side possibly empty. */
+    @Test
+    fun bip21AmountsInPlainDecimalAreRead() {
+        fun sats(amount: String) = text("bitcoin:$mainnetAddress?amount=$amount").expect<ScannedPayload.Address>().amountSats
+
+        assertEquals(100_000_000L, sats("1"))
+        assertEquals(100_000_000L, sats("1."))
+        assertEquals(50_000_000L, sats(".5"))
+        assertEquals(1L, sats("0.00000001"))
+        assertEquals(2_100_000_000_000_000L, sats("21000000.00000000"))
+    }
+
+    /**
+     * Whatever followed `amount=` went straight to `BigDecimal`, so an exponent such as
+     * `1e100000000` or a long run of digits was parsed inside the scan. Anything but plain decimal
+     * BTC is now dropped unparsed, and the address is still read.
+     */
+    @Test
+    fun bip21AmountsThatAreNotPlainDecimalAreDropped() {
+        val amounts = listOf(
+            "1e100000000", "1E-3", "+1", "-1", "0x10", "1,5", ".", "", "0",
+            "0.000000001", "123456789", "1".repeat(100_000), "١" // ARABIC-INDIC DIGIT ONE
+        )
+        for (amount in amounts) {
+            val address = text("bitcoin:$mainnetAddress?amount=$amount").expect<ScannedPayload.Address>()
+
+            assertEquals(mainnetAddress, address.address)
+            assertNull("amount=${amount.take(20)}", address.amountSats)
+        }
     }
 
     @Test
@@ -489,7 +555,7 @@ class ScanPayloadClassifierTest {
         val setup = scan(UREncoder.encode(output.toUR())).expect<ScannedPayload.MultisigSetup>()
 
         assertEquals(MultisigSetupFormat.DESCRIPTOR, setup.format)
-        assertTrue(setup.content.startsWith("wsh(sortedmulti(2,[$fingerprintHex/84'/0'/0']xpub"))
+        assertTrue(setup.content.startsWith("wsh(sortedmulti(2,[$fingerprintHex/84h/0h/0h]xpub"))
     }
 
     @Test
@@ -566,6 +632,43 @@ class ScanPayloadClassifierTest {
         text(withChecksum(descriptor).replace("/<0;1>/*", "/2/*")).expectInvalid(InvalidKind.EXTENDED_KEY)
     }
 
+    /**
+     * Issue #46: every key of a `tr(` line was checked on its own, so the open wallet's key read
+     * "Matches this wallet" even where another key or a script path can spend too. Only a line
+     * that is exactly one single-key descriptor is checked now.
+     */
+    @Test
+    fun aTaprootDescriptorWithMoreThanItsKeyIsRefused() {
+        val ours = "[$fingerprintHex/86h/0h/0h]${DeterministicWallet.publicKey(key("m/86'/0'/0'")).encode(DeterministicWallet.xpub)}"
+        val other = DeterministicWallet.publicKey(key("m/86'/0'/1'")).encode(DeterministicWallet.xpub)
+        val descriptors = listOf(
+            // Another internal key, with ours in a leaf
+            "tr($other/<0;1>/*,pk($ours/<0;1>/*))",
+            // Our internal key, with a script tree of other keys
+            "tr($ours/<0;1>/*,{pk($other/<0;1>/*),pk($other/<2;3>/*)})",
+            // A script tree with no extended key in it at all
+            "tr($ours/<0;1>/*,and_v(v:pk(79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798),older(144)))"
+        )
+        for (descriptor in descriptors) {
+            text(descriptor).expectInvalid(InvalidKind.EXTENDED_KEY)
+            text(withChecksum(descriptor)).expectInvalid(InvalidKind.EXTENDED_KEY)
+            // A good line in the same export doesn't save it
+            text("${withChecksum("tr($ours/<0;1>/*)")}\n${withChecksum(descriptor)}").expectInvalid(InvalidKind.EXTENDED_KEY)
+        }
+        // The key alone is still a key check
+        assertEquals(ScriptType.P2TR, text(withChecksum("tr($ours/<0;1>/*)")).expect<ScannedPayload.ExtendedKeys>().keys.single().descriptorScript)
+    }
+
+    @Test
+    fun aSingleKeyWrapperAroundMoreThanOneKeyIsRefused() {
+        val other = DeterministicWallet.publicKey(key("m/84'/0'/1'")).encode(DeterministicWallet.xpub)
+        listOf(
+            "wpkh($other/0/*,$accountXpub/0/*)",
+            "sh(wpkh($accountXpub/0/*),pk($other/0/*))",
+            "pkh($accountXpub/0/*)pkh($other/0/*)"
+        ).forEach { text(it).expectInvalid(InvalidKind.EXTENDED_KEY) }
+    }
+
     @Test
     fun testnetKeyIsTaggedTestnet() {
         val tpub = DeterministicWallet.publicKey(key("m/84'/1'/0'")).encode(DeterministicWallet.tpub)
@@ -609,7 +712,7 @@ class ScanPayloadClassifierTest {
         val key = scan(UREncoder.encode(account.toUR())).expect<ScannedPayload.ExtendedKeys>().keys.single()
 
         assertEquals(fingerprintHex, key.fingerprint)
-        assertEquals("84'/0'/0'", key.derivationPath)
+        assertEquals("84h/0h/0h", key.derivationPath)
     }
 
     // ==================== Transactions ====================

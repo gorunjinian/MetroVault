@@ -9,6 +9,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.gorunjinian.metrovault.core.ui.components.MetroTopBar
 import com.gorunjinian.metrovault.data.model.AddressFormat
@@ -17,16 +18,16 @@ import com.gorunjinian.metrovault.domain.Wallet
 import kotlinx.coroutines.launch
 
 /**
- * "Address Type & Network" screen — lets the user move a persisted single-seed wallet between the
- * five address formats (Taproot / Native SegWit / Nested SegWit / Legacy / Silent Payments) and,
- * via the switch in the top bar, between mainnet and testnet, without re-importing the seed. The
- * same seed backs every choice; only the derivation path (and, for Silent Payments, the wallet's
- * SP flag and cached scan/spend pubkeys) changes.
+ * "Address Type & Network" screen — lets the user move a persisted single-seed wallet between
+ * mainnet and testnet, and between the five address formats (Taproot / Native SegWit / Nested
+ * SegWit / Legacy / Silent Payments), without re-importing the seed. The same seed backs every
+ * choice; only the derivation path (and, for Silent Payments, the wallet's SP flag and cached
+ * scan/spend pubkeys) changes.
  *
- * Tapping a row or flipping the switch produces one [PendingChange] — a target format on a target
- * network — which is confirmed in a single dialog and applied by [Wallet.changeDerivation]. While
- * it runs, the row for the target format shows an inline spinner and every control is disabled.
- * Multisig and stateless wallets never reach this screen.
+ * Each choice is a card, in a Network and an Address Type section told apart by the fill of the
+ * active card. Tapping another card produces one [DerivationChange], which is confirmed in a single
+ * dialog and applied by [Wallet.changeDerivation]. While it runs, the tapped card shows an inline
+ * spinner and every card is disabled. Multisig and stateless wallets never reach this screen.
  */
 
 @Composable
@@ -42,37 +43,20 @@ fun AddressTypeScreen(
     val currentPath = metadata?.derivationPath ?: ""
     val activeAccount = metadata?.activeAccountNumber ?: 0
     val isTestnet = DerivationPaths.isTestnet(currentPath)
-    val currentFormat = if (currentPath.isEmpty()) null else AddressFormat.fromPath(currentPath)
+    val current = if (currentPath.isEmpty()) null else Derivation(AddressFormat.fromPath(currentPath), isTestnet)
 
-    // The change awaiting confirmation. The Switch stays bound to the persisted network, so
-    // cancelling the dialog simply leaves it where it was.
-    var pending by remember { mutableStateOf<PendingChange?>(null) }
+    // The change awaiting confirmation. The highlighted cards stay bound to the persisted path, so
+    // cancelling the dialog simply leaves them where they were.
+    var pending by remember { mutableStateOf<DerivationChange?>(null) }
     // The change being applied while the wallet unloads and reloads.
-    var inFlight by remember { mutableStateOf<PendingChange?>(null) }
+    var inFlight by remember { mutableStateOf<DerivationChange?>(null) }
     val isSwitching = inFlight != null
 
     Scaffold(
         topBar = {
             MetroTopBar(
                 title = "Address Type & Network",
-                onBack = onBack,
-                actions = {
-                    Text(
-                        text = "Testnet",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (isTestnet) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Switch(
-                        checked = isTestnet,
-                        enabled = !isSwitching && currentFormat != null,
-                        onCheckedChange = { testnet ->
-                            currentFormat?.let { pending = PendingChange(it, testnet) }
-                        }
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                }
+                onBack = onBack
             )
         }
     ) { padding ->
@@ -86,84 +70,83 @@ fun AddressTypeScreen(
         ) {
             item {
                 Text(
-                    text = "Change the address format and network this wallet derives from. The same seed is " +
+                    text = "Change the network and address format this wallet derives from. The same seed is " +
                         "used; only the derivation path and address format change. Accounts and " +
                         "their custom names are preserved.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(modifier = Modifier.height(8.dp))
             }
 
+            item { SectionTitle("Network") }
+
+            items(items = NetworkOption.entries, key = { it.name }) { network ->
+                val isActive = current?.testnet == network.testnet
+                OptionCard(
+                    title = network.title,
+                    description = network.description,
+                    isActive = isActive,
+                    spinning = inFlight?.let { it.changesNetwork && it.to.testnet == network.testnet } == true,
+                    enabled = !isSwitching && !isActive,
+                    onClick = {
+                        current?.let { pending = DerivationChange(it, it.copy(testnet = network.testnet)) }
+                    },
+                    activeFill = MaterialTheme.colorScheme.surfaceContainerHighest
+                )
+            }
+
+            item { SectionTitle("Address Type") }
+
             items(items = FORMAT_ORDER, key = { it.name }) { format ->
-                val isActive = currentFormat == format
+                val isActive = current?.format == format
                 OptionCard(
                     title = format.label(isTestnet),
-                    path = DerivationPaths.withAccountNumber(
-                        DerivationPaths.baseForFormat(format, isTestnet),
-                        activeAccount
-                    ),
+                    description = DerivationPaths.account(format, activeAccount, isTestnet),
                     isActive = isActive,
-                    spinning = inFlight?.format == format,
+                    spinning = inFlight?.let { !it.changesNetwork && it.to.format == format } == true,
                     enabled = !isSwitching && !isActive,
-                    onClick = { pending = PendingChange(format, isTestnet) }
+                    onClick = {
+                        current?.let { pending = DerivationChange(it, it.copy(format = format)) }
+                    },
+                    activeFill = MaterialTheme.colorScheme.primaryContainer
                 )
             }
         }
     }
 
     val change = pending
-    if (change != null && currentFormat != null && walletId != null) {
-        val networkChange = change.testnet != isTestnet
-        AlertDialog(
-            onDismissRequest = { pending = null },
-            title = {
-                Text(
-                    when {
-                        networkChange && change.testnet -> "Switch to Testnet?"
-                        networkChange -> "Switch to Mainnet?"
-                        else -> "Switch to ${change.format.displayName}?"
-                    }
-                )
+    if (change != null && walletId != null) {
+        DerivationSwitchDialog(
+            from = change.from,
+            to = change.to,
+            onConfirm = {
+                inFlight = change
+                pending = null
+                scope.launch {
+                    wallet.changeDerivation(walletId, change.to.format, change.to.testnet)
+                    inFlight = null
+                }
             },
-            text = {
-                Text(
-                    buildString {
-                        append("This wallet's addresses will change from ")
-                        append("${currentFormat.label(isTestnet)} to ")
-                        append("${change.format.label(change.testnet)}. The same seed is used — ")
-                        append("switching back restores the previous addresses.")
-                        // The scan key is re-derived for the new purpose/network either way.
-                        if (change.format.isSilentPayment) {
-                            append(" Export the scan key to your watching wallet afterwards so ")
-                            append("it can detect incoming payments.")
-                        }
-                    }
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        inFlight = change
-                        pending = null
-                        scope.launch {
-                            wallet.changeDerivation(walletId, change.format, change.testnet)
-                            inFlight = null
-                        }
-                    }
-                ) { Text("Switch") }
-            },
-            dismissButton = {
-                TextButton(onClick = { pending = null }) { Text("Cancel") }
-            }
+            onDismiss = { pending = null }
         )
     }
 }
 
-/** A requested move of the wallet to [format] on the network selected by [testnet]. */
-private data class PendingChange(val format: AddressFormat, val testnet: Boolean)
+/**
+ * One tapped card: the wallet moves [from] its derivation [to] one with another network or another
+ * format, never both. Keeps [from], since the wallet's own path changes while the switch still runs.
+ */
+private data class DerivationChange(val from: Derivation, val to: Derivation) {
+    val changesNetwork: Boolean get() = from.testnet != to.testnet
+}
 
-/** Display order of the rows. The four script types come first, Silent Payments last. */
+/** The network cards, in display order. */
+private enum class NetworkOption(val testnet: Boolean, val title: String, val description: String) {
+    MAINNET(testnet = false, title = "Mainnet", description = "Real bitcoin"),
+    TESTNET4(testnet = true, title = "Testnet4", description = "Test coins with no value"),
+}
+
+/** Display order of the address type cards. The four script types come first, Silent Payments last. */
 private val FORMAT_ORDER = listOf(
     AddressFormat.NATIVE_SEGWIT,
     AddressFormat.LEGACY,
@@ -172,19 +155,29 @@ private val FORMAT_ORDER = listOf(
     AddressFormat.SILENT_PAYMENTS,
 )
 
+@Composable
+private fun SectionTitle(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.titleLarge,
+        modifier = Modifier.padding(top = 8.dp)
+    )
+}
+
 /**
- * One selectable row: address-format title, the account-level derivation path beneath it, a
- * "Currently active" marker on the highlighted row, and an inline spinner while a switch that
- * affects this row is in flight.
+ * One selectable card: a title, a line beneath it (the account-level derivation path, for an address
+ * format), a "Currently active" marker on the highlighted card, and an inline spinner while the
+ * switch to this card is in flight. [activeFill] is a color of the theme's, which also gives the text on it.
  */
 @Composable
 private fun OptionCard(
     title: String,
-    path: String,
+    description: String,
     isActive: Boolean,
     spinning: Boolean,
     enabled: Boolean,
     onClick: () -> Unit,
+    activeFill: Color,
 ) {
     OutlinedCard(
         modifier = Modifier
@@ -192,7 +185,7 @@ private fun OptionCard(
             .clickable(enabled = enabled, onClick = onClick),
         colors = if (isActive) {
             CardDefaults.outlinedCardColors(
-                containerColor = MaterialTheme.colorScheme.primaryContainer
+                containerColor = activeFill
             )
         } else {
             CardDefaults.outlinedCardColors()
@@ -216,7 +209,7 @@ private fun OptionCard(
                     style = MaterialTheme.typography.titleMedium
                 )
                 Text(
-                    text = path,
+                    text = description,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

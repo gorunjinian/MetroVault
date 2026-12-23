@@ -1,5 +1,6 @@
 package com.gorunjinian.metrovault.data.model
 
+import com.gorunjinian.metrovault.core.util.NetworkUtils
 import com.gorunjinian.vaultovich.UpdateFailure
 
 /**
@@ -12,7 +13,11 @@ data class PsbtDetails(
     // False when a signature could be spent with a different fee (see FeeVerification): several
     // inputs, not all taproot, one without its previous transaction. [fee] is then only declared.
     val feeVerified: Boolean,
+    // False when the outputs, or the inputs' declared amounts, add up to more than 21 million BTC
+    // (see TransactionValidity.moneyTotal): the transaction can never be valid, and [fee] is null.
+    val amountsInRange: Boolean = true,
     val virtualSize: Int,  // Transaction size in virtual bytes (vBytes)
+    val isTestnet: Boolean,  // The open wallet's network, which the addresses are written for
     val isMultisig: Boolean = false,  // Whether this is a multisig transaction
     val requiredSignatures: Int = 1,  // m in m-of-n multisig (or 1 for single-sig)
     val totalSigners: Int = 1,        // n in m-of-n multisig (or 1 for single-sig)
@@ -39,7 +44,9 @@ data class PsbtInput(
  * PSBT output details.
  *
  * @property address the on-chain address shown to the user. For a silent-payment recipient this is
- *   the derived `bc1p…` taproot address (once resolved); the user is committing to this on-chain.
+ *   the derived `bc1p…` taproot address (once resolved); the user is committing to this on-chain. If it
+ *   can't be resolved this is the PSBT's own script, which proves nothing: the review shows only
+ *   the address in [PsbtDetails.silentPaymentResolutions].
  * @property silentPaymentNominal the nominal `sp1q…` address the user intends to pay, when this
  *   output is a silent-payment recipient; `null` for ordinary outputs.
  */
@@ -63,35 +70,17 @@ sealed interface PsbtOutputOwnership {
     /**
      * The PSBT claims this output pays the wallet, but its script does not derive from the wallet's
      * keys. This is how an attacker's address passed off as change looks, so the output is shown as
-     * a payment with a warning and never folded into change. An output that does derive from them,
-     * but at an address index too deep for any wallet to scan, is treated the same way.
+     * a payment with a warning and never folded into change.
      */
     data object ClaimMismatch : PsbtOutputOwnership
-}
 
-/**
- * Result of PSBT signing operation.
- * Contains the signed PSBT and information about any alternative paths used.
- *
- * @property usedAddressLookupFallback true if Stage 3 (script-derivation fallback
- *   via buildAddressLookup) fired for any input. When true, the incoming PSBT
- *   did not correctly declare the input as belonging to this wallet via
- *   PSBT_IN_BIP32_DERIVATION — MetroVault matched it by deriving addresses
- *   from the loaded seed. Surfaces a user warning in the confirmation UI.
- * @property addressLookupInputIndices The input indices that were signed via
- *   Stage 3 fallback. Empty when `usedAddressLookupFallback` is false.
- * @property refusals Inputs that matched this wallet but which MetroVault declined to
- *   sign. Non-empty here means the PSBT is only *partially* signed — the user must be
- *   warned, since a partially-signed PSBT looks like a success otherwise.
- */
-data class SigningResult(
-    val signedPsbt: String,
-    val usedAlternativePath: Boolean,
-    val alternativePathsUsed: List<String> = emptyList(),
-    val usedAddressLookupFallback: Boolean = false,
-    val addressLookupInputIndices: List<Int> = emptyList(),
-    val refusals: List<InputSigningRefusal> = emptyList(),
-)
+    /**
+     * Provably pays this wallet, but at an address index too deep for any wallet to scan (see
+     * `AddressIndexBound`), so the user's wallets would not find the coins. Shown as a payment with
+     * a warning that says so, never folded into change.
+     */
+    data object UntrackedIndex : PsbtOutputOwnership
+}
 
 /**
  * Why MetroVault declined to sign an input it had already matched to this wallet.
@@ -114,6 +103,15 @@ sealed class InputSigningRefusal {
 
     /** Plain-language explanation for this one input, shown to the user verbatim. */
     val message: String get() = "Input #$inputIndex: $detail"
+
+    /**
+     * What [describe] groups by: the [detail], unless that names this input's own key, so that
+     * inputs refused for the same reason share one paragraph whatever their keys.
+     */
+    internal open val groupKey: String get() = detail
+
+    /** The paragraph for [count] inputs that share this [groupKey], with this one as the example. */
+    internal open fun groupDetail(count: Int): String = detail
 
     /** The output commits to a taproot script tree, which a BIP-86 key-path signature cannot satisfy. */
     data class TaprootScriptTree(
@@ -199,6 +197,85 @@ sealed class InputSigningRefusal {
         override val detail: String get() = "Cannot be signed for a silent payment: $reason"
     }
 
+    /**
+     * The input needs a key of this wallet's seed that is not on the open wallet's own receive or
+     * change branches: another account, another address type, another wallet of the same seed, or
+     * the master key itself.
+     *
+     * @property keyPath the key's path below the master key, as the signer resolved it
+     * @property accountPath the open wallet's account path, whose `/0/…` and `/1/…` keys it signs with
+     */
+    data class OutsideWallet(
+        override val inputIndex: Int,
+        val keyPath: String,
+        val accountPath: String,
+    ) : InputSigningRefusal() {
+        private val key: String get() = if (keyPath == "m") "the master key (m)" else "the key at $keyPath"
+        private val ownKeys: String get() = "this wallet's own keys ($accountPath/0/… and $accountPath/1/…)"
+
+        override val detail: String
+            get() = "This input needs $key. That key comes from this wallet's seed but is not one of " +
+                "$ownKeys, so MetroVault refused to sign it. If the coin is yours, switch this wallet " +
+                "to the account or address type that holds this key, or open the multisig wallet the " +
+                "key is a cosigner of (import it first if needed), and sign there."
+
+        override val groupKey: String get() = "outside $accountPath"
+
+        override fun groupDetail(count: Int): String = if (count == 1) detail else
+            "These inputs need keys that come from this wallet's seed but are not $ownKeys, such as " +
+                "$key, so MetroVault refused to sign them. If the coins are yours, switch this wallet " +
+                "to the account or address type that holds those keys, or open the multisig wallet " +
+                "they are cosigners of (import it first if needed), and sign there."
+    }
+
+    /** The key is this wallet's, but the input spends a script this wallet does not make for it. */
+    data class NotWalletScript(
+        override val inputIndex: Int,
+        val keyPath: String,
+    ) : InputSigningRefusal() {
+        override val detail: String
+            get() = "The key at $keyPath is this wallet's, but this input spends a script this wallet " +
+                "does not make for that key. MetroVault signs only this wallet's own addresses, so it " +
+                "refused."
+
+        override val groupKey: String get() = "not a wallet script"
+
+        override fun groupDetail(count: Int): String = if (count == 1) detail else
+            "These inputs spend scripts this wallet does not make, with keys of this wallet such as " +
+                "the key at $keyPath. MetroVault signs only this wallet's own addresses, so it refused."
+    }
+
+    /**
+     * The input needs one of this seed's keys, but on the network the wallet isn't set to: the
+     * PSBT declares it at a path with that network's coin type, the seed gives the key there, and
+     * the coin is locked to it. Refused because the review shows every address for the wallet's
+     * network. The advice doesn't say to switch this wallet: a stateless one can't be, and another
+     * address type or account may be what holds the key.
+     *
+     * @property keyPath the key's path below the master key, as the PSBT declares it
+     * @property keyIsTestnet the key's network; the wallet is set to the other one
+     */
+    data class OtherNetwork(
+        override val inputIndex: Int,
+        val keyPath: String,
+        val keyIsTestnet: Boolean,
+    ) : InputSigningRefusal() {
+        private val keyNetwork: String get() = NetworkUtils.name(keyIsTestnet)
+        private val walletNetwork: String get() = NetworkUtils.name(!keyIsTestnet)
+
+        override val detail: String
+            get() = "This input is for $keyNetwork: it needs the key at $keyPath. This wallet is set to " +
+                "$walletNetwork, so MetroVault did not sign it. To sign it, use a wallet set to " +
+                "$keyNetwork that signs with this key."
+
+        override val groupKey: String get() = "on $keyNetwork"
+
+        override fun groupDetail(count: Int): String = if (count == 1) detail else
+            "These inputs are for $keyNetwork: they need keys such as the one at $keyPath. This wallet " +
+                "is set to $walletNetwork, so MetroVault did not sign them. To sign them, use a " +
+                "wallet set to $keyNetwork that signs with those keys."
+    }
+
     data class Other(
         override val inputIndex: Int,
         val reason: String,
@@ -209,11 +286,12 @@ sealed class InputSigningRefusal {
     companion object {
         /**
          * One paragraph per distinct reason, each naming every input it applies to, in first-seen
-         * order: "Inputs #0 to #3: Previous transaction missing, …".
+         * order: "Inputs #0 to #3: Previous transaction missing, …". A reason that names a key
+         * gives the first input's key as the example.
          */
         fun describe(refusals: List<InputSigningRefusal>): String =
-            refusals.groupBy { it.detail }.entries.joinToString("\n\n") { (detail, group) ->
-                "${inputsLabel(group.map { it.inputIndex })}: $detail"
+            refusals.groupBy { it.groupKey }.values.joinToString("\n\n") { group ->
+                "${inputsLabel(group.map { it.inputIndex })}: ${group.first().groupDetail(group.size)}"
             }
 
         /** "Input #2", "Inputs #0 and #3", or "Inputs #0 to #3" for a run of three or more. */

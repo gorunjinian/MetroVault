@@ -1,5 +1,7 @@
 package com.gorunjinian.metrovault.data.model
 
+import com.gorunjinian.vaultovich.DeterministicWallet
+import com.gorunjinian.vaultovich.KeyPath
 import com.gorunjinian.vaultovich.ScriptType
 
 /**
@@ -38,5 +40,9 @@ enum class AddressFormat(val purpose: Int, val displayName: String, val scriptTy
             val purpose = DerivationPaths.getPurpose(path)
             return entries.firstOrNull { it.purpose == purpose } ?: NATIVE_SEGWIT
         }
+
+        /** The format whose purpose [path] starts with, hardened; null when it names none. */
+        fun of(path: KeyPath): AddressFormat? =
+            entries.firstOrNull { DeterministicWallet.hardened(it.purpose.toLong()) == path.path.firstOrNull() }
     }
 }

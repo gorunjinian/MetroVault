@@ -1,14 +1,16 @@
 package com.gorunjinian.metrovault.domain.service.bitcoin
 
-import com.gorunjinian.metrovault.data.model.DerivationPaths
 import com.gorunjinian.metrovault.domain.Wallet
+import com.gorunjinian.metrovault.domain.service.psbt.MessageSigningShape
+import com.gorunjinian.metrovault.domain.service.psbt.PsbtUtils
+import com.gorunjinian.metrovault.domain.service.psbt.SigningResult
+import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
 import com.gorunjinian.vaultovich.Bip322
 import com.gorunjinian.vaultovich.Block
 import com.gorunjinian.vaultovich.BlockHash
 import com.gorunjinian.vaultovich.MessageSigning
 import com.gorunjinian.vaultovich.PrivateKey
 import com.gorunjinian.vaultovich.Psbt
-import com.gorunjinian.vaultovich.utils.Either
 
 /**
  * Wallet-level message signing and verification — the orchestration behind the Sign/Verify
@@ -52,6 +54,7 @@ object WalletMessageSigner {
         format: MessageSigning.SignatureFormat,
         isSilentPayment: Boolean,
     ): Result<String> {
+        refuseSecret(message)?.let { return it }
         if (isSilentPayment) {
             return Result.failure(
                 Exception(
@@ -62,7 +65,8 @@ object WalletMessageSigner {
             )
         }
 
-        val trimmedAddress = address.trim()
+        // The header byte and the library compare the address as text, in lower case
+        val trimmedAddress = OutputScripts.normalizeBech32Case(address.trim())
         val addressKey = resolveAddressKey(wallet, trimmedAddress).getOrElse { return Result.failure(it) }
         return sign(trimmedAddress, message, addressKey, format)
     }
@@ -85,15 +89,20 @@ object WalletMessageSigner {
         message: String,
         format: MessageSigning.SignatureFormat,
     ): Result<String> {
+        refuseSecret(message)?.let { return it }
         val resolved = resolveRequest(wallet, request)
             ?: return Result.failure(Exception("This wallet has no key to sign with at ${request.displayPath}"))
         return sign(resolved.address, message, resolved.privateKey, format)
     }
 
+    /** A failure saying why [message] is not signed, if it holds a secret ([MessageSecretCheck]). */
+    private fun refuseSecret(message: String): Result<Nothing>? =
+        MessageSecretCheck.refusal(message)?.let { Result.failure(Exception(it)) }
+
     private fun resolveRequest(wallet: Wallet, request: SignMessageRequest): SignMessageRequest.ResolvedKey? {
         return try {
-            val masterPrivateKey = wallet.getActiveWalletState()?.getMasterPrivateKey() ?: return null
-            request.resolve(masterPrivateKey, walletChainHash(wallet))
+            val account = wallet.getActiveAccount() ?: return null
+            request.resolve(account.master, BitcoinUtils.getChainHash(account.isTestnet))
         } catch (_: Exception) {
             null
         }
@@ -127,7 +136,7 @@ object WalletMessageSigner {
         signature: String,
         format: MessageSigning.SignatureFormat,
     ): VerifyOutcome {
-        val trimmedAddress = address.trim()
+        val trimmedAddress = OutputScripts.normalizeBech32Case(address.trim())
         val chainHash = chainHashForAddress(trimmedAddress)
         return if (format == MessageSigning.SignatureFormat.BIP322) {
             val valid = Bip322.verifySimple(trimmedAddress, message, signature.trim(), chainHash)
@@ -139,27 +148,47 @@ object WalletMessageSigner {
     }
 
     /**
-     * Decode and validate a scanned BIP-322 message-signing PSBT *without signing it*, so the UI
-     * can show the request (address + message) and wait for the user's explicit consent to sign.
-     * The validation proves the input spends only the virtual `to_spend` recomputed from the
-     * declared address and message — nothing real can be spent.
+     * The request [psbt], a scanned BIP-322 message-signing PSBT, makes of [wallet], so the UI can
+     * show it (address + message) and wait for the user's explicit consent to sign. The validation
+     * proves the input spends only the virtual `to_spend` recomputed from the declared address and
+     * message — nothing real can be spent.
      */
-    fun parseMessagePsbtRequest(wallet: Wallet, psbtBase64: String): Result<Bip322.MessagePsbtRequest> {
-        val psbtBytes = try {
-            android.util.Base64.decode(psbtBase64, android.util.Base64.DEFAULT)
-        } catch (_: Exception) {
-            return Result.failure(Exception("Could not decode the scanned PSBT"))
-        }
-        val parsed = (Psbt.read(psbtBytes) as? Either.Right)?.value
-            ?: return Result.failure(Exception("Could not parse the scanned PSBT"))
+    fun messagePsbtRequest(wallet: Wallet, psbt: Psbt): Result<Bip322.MessagePsbtRequest> =
+        messagePsbtRequest(psbt, BitcoinUtils.getChainHash(wallet.isActiveWalletTestnet()))
 
+    /**
+     * The request [psbt] makes on the chain [chainHash]. A PSBT without the message field is
+     * a transaction for Sign PSBT, unless it is shaped like a message-signing request
+     * ([MessageSigningShape]): Sign PSBT refuses that one, so the user is told what is missing
+     * rather than sent there. A request whose message holds a secret ([MessageSecretCheck]) is
+     * refused too: the scanner never looks inside a PSBT, so this is where its message is checked,
+     * both before it is shown and when [signMessagePsbt] reads it again.
+     *
+     * The address shown is vaultovich's name for the `to_spend` output's script, picked by the
+     * script's shape ([OutputScripts]). It is shown only when it pays exactly that script; a script
+     * that merely looks like an address, such as `OP_0 OP_PUSHDATA1 0x14 <20 bytes>`, is refused.
+     */
+    internal fun messagePsbtRequest(psbt: Psbt, chainHash: BlockHash): Result<Bip322.MessagePsbtRequest> {
         val request = try {
-            Bip322.parseMessagePsbt(parsed, walletChainHash(wallet))
+            Bip322.parseMessagePsbt(psbt, chainHash)
         } catch (e: IllegalArgumentException) {
             return Result.failure(Exception(e.message ?: "Invalid message-signing PSBT"))
         } ?: return Result.failure(
-            Exception("The scanned PSBT is a transaction, not a message-signing request — use Sign PSBT instead.")
+            Exception(
+                if (MessageSigningShape.matches(psbt)) MessageSigningShape.NO_MESSAGE
+                else "The scanned PSBT is a transaction, not a message-signing request — use Sign PSBT instead."
+            )
         )
+        val toSpendScript = psbt.inputs.firstOrNull()?.witnessUtxo?.publicKeyScript
+        if (toSpendScript == null || OutputScripts.addressOf(toSpendScript, chainHash) != request.address) {
+            return Result.failure(
+                Exception(
+                    "This message-signing request is for a non-standard script " +
+                        "(${toSpendScript?.toHex().orEmpty()}), not an address. It can't be signed."
+                )
+            )
+        }
+        refuseSecret(request.message)?.let { return it }
         return Result.success(request)
     }
 
@@ -169,25 +198,23 @@ object WalletMessageSigner {
      * receive signer). Returns the extracted BIP-322 signature plus the signed PSBT to show back
      * to the watching wallet.
      */
-    fun signMessagePsbt(wallet: Wallet, psbtBase64: String): Result<SignedMessagePsbt> {
-        val request = parseMessagePsbtRequest(wallet, psbtBase64).getOrElse { return Result.failure(it) }
-        val chainHash = walletChainHash(wallet)
+    fun signMessagePsbt(wallet: Wallet, psbt: Psbt): Result<SignedMessagePsbt> {
+        val request = messagePsbtRequest(wallet, psbt).getOrElse { return Result.failure(it) }
 
-        val signResult = wallet.signPsbt(psbtBase64)
-        if (signResult !is Wallet.PsbtSigningResult.Success) {
-            val message = (signResult as? Wallet.PsbtSigningResult.Failure)?.message
-            return Result.failure(Exception(message ?: "Failed to sign the message PSBT"))
+        // Exempt from Sign PSBT's refusal of message-signing requests: the request was just checked
+        // against the address and message shown
+        val signed = when (val result = wallet.signPsbt(psbt, messageSigning = true)) {
+            is SigningResult.Success -> result.signedPsbt
+            is SigningResult.Failure -> return Result.failure(Exception(result.message))
         }
-
-        val signedParsed = (Psbt.read(android.util.Base64.decode(signResult.signedPsbt, android.util.Base64.DEFAULT)) as? Either.Right)?.value
-            ?: return Result.failure(Exception("Could not parse the signed PSBT"))
-        val signature = Bip322.signatureFromSignedMessagePsbt(signedParsed)
+        // Read back as the watching wallet will read it
+        val signature = PsbtUtils.parsePsbt(signed)?.let(Bip322::signatureFromSignedMessagePsbt)
             ?: return Result.failure(Exception("Signing produced no message signature"))
-        if (!Bip322.verifySimple(request.address, request.message, signature, chainHash)) {
+        if (!Bip322.verifySimple(request.address, request.message, signature, BitcoinUtils.getChainHash(wallet.isActiveWalletTestnet()))) {
             return Result.failure(Exception("The produced signature failed verification"))
         }
 
-        return Result.success(SignedMessagePsbt(request.address, request.message, signature, signResult.signedPsbt))
+        return Result.success(SignedMessagePsbt(request.address, request.message, signature, signed))
     }
 
     /**
@@ -202,33 +229,15 @@ object WalletMessageSigner {
         }
         val index = addressCheck.index
             ?: return Result.failure(Exception("Could not determine address index"))
-        val isChange = addressCheck.isChange ?: false
-
-        val walletState = wallet.getActiveWalletState()
+        val account = wallet.getActiveAccount()
             ?: return Result.failure(Exception("No active wallet"))
-        val masterPrivateKey = walletState.getMasterPrivateKey()
-            ?: return Result.failure(Exception("Master private key not available"))
-
-        val addressPrivateKey = masterPrivateKey
-            .derivePrivateKey(walletState.derivationPath)
-            .derivePrivateKey(if (isChange) 1L else 0L)
-            .derivePrivateKey(index.toLong())
-        return Result.success(addressPrivateKey.privateKey)
+        val branch = if (addressCheck.isChange == true) 1L else 0L
+        return Result.success(account.key.derivePrivateKey(listOf(branch, index.toLong())).privateKey)
     }
 
-    /** The chain of the active wallet, from its derivation path coin type. */
-    private fun walletChainHash(wallet: Wallet): BlockHash =
-        if (DerivationPaths.isTestnet(wallet.getActiveWalletDerivationPath())) Block.Testnet4GenesisBlock.hash
-        else Block.LivenetGenesisBlock.hash
-
-    /** Infer the chain from the address prefix (testnet: tb1…, 2…, m…, n…). */
-    private fun chainHashForAddress(address: String): BlockHash = when {
-        address.startsWith("tb1") ||
-        address.startsWith("2") ||
-        address.startsWith("m") ||
-        address.startsWith("n") -> Block.Testnet4GenesisBlock.hash
-        else -> Block.LivenetGenesisBlock.hash
-    }
+    /** The chain [address] is valid on. An invalid one fails on any chain, so mainnet stands in. */
+    private fun chainHashForAddress(address: String): BlockHash =
+        OutputScripts.chainOf(address) ?: Block.LivenetGenesisBlock.hash
 
     /** Address type for the BIP-137 header byte. */
     private fun addressTypeOf(address: String): MessageSigning.AddressType = when {

@@ -1,9 +1,11 @@
 package com.gorunjinian.metrovault.domain.service.psbt
 
 import com.gorunjinian.metrovault.core.logging.AppLog
+import com.gorunjinian.metrovault.domain.service.bitcoin.OutputScripts
 import com.gorunjinian.vaultovich.*
 import com.gorunjinian.vaultovich.utils.Either
 import java.io.ByteArrayOutputStream
+import java.util.Base64
 
 /**
  * Shared utilities and data classes for PSBT operations.
@@ -12,77 +14,63 @@ internal object PsbtUtils {
     private const val TAG = "PsbtUtils"
 
     /**
-     * Parses a PSBT from Base64, with fallback to strip malformed global xpubs.
-     * @return Parsed Psbt or null if parsing fails
+     * Reads a PSBT from the base64 the scanner and the signer write ([readPsbt]); null when it
+     * isn't one.
      */
-    fun parsePsbt(psbtBase64: String): Psbt? {
-        val psbtBytes = try {
-            android.util.Base64.decode(psbtBase64, android.util.Base64.NO_WRAP)
-        } catch (e: Exception) {
-            AppLog.e(TAG) { "Base64 decode failed: ${e.message}" }
-            return null
-        }
+    fun parsePsbt(psbtBase64: String): Psbt? =
+        runCatching { Base64.getDecoder().decode(psbtBase64) }.getOrNull()?.let(::readPsbt)
 
-        return when (val psbtResult = Psbt.read(psbtBytes)) {
-            is Either.Right -> psbtResult.value
-            is Either.Left -> {
-                // Retry with stripped global xpubs
-                val strippedBytes = stripGlobalXpubs(psbtBytes) ?: return null
-                when (val retryResult = Psbt.read(strippedBytes)) {
-                    is Either.Right -> retryResult.value
-                    is Either.Left -> null
-                }
-            }
+    /** [psbt] in the base64 [parsePsbt] reads. */
+    fun toBase64(psbt: Psbt): String = Base64.getEncoder().encodeToString(Psbt.write(psbt).toByteArray())
+
+    /**
+     * Reads a PSBT the one way the whole app does: signing, the scanner and files. One whose
+     * global xpubs fail vaultovich's strict check is read again without them, since signing never
+     * uses them. Some coordinators write those xpubs with metadata that disagrees with their path,
+     * such as a depth-3 key recorded at a 4-level path.
+     */
+    fun readPsbt(psbtBytes: ByteArray): Psbt? = when (val read = Psbt.read(psbtBytes)) {
+        is Either.Right -> read.value
+        is Either.Left -> {
+            AppLog.w(TAG) { "PSBT rejected: ${read.value::class.simpleName}; retrying without global xpubs" }
+            stripGlobalXpubs(psbtBytes)?.let { (Psbt.read(it) as? Either.Right)?.value }
         }
+    }
+
+    /** The output [input] spends, as the PSBT gives it; null without UTXO data. */
+    fun spentOutput(input: Input): TxOut? = when (input) {
+        is Input.WitnessInput -> input.txOut
+        is Input.NonWitnessInput -> input.inputTx.txOut.getOrNull(input.outputIndex)
+        is Input.PartiallySignedInputWithoutUtxo, is Input.FinalizedInputWithoutUtxo -> null
+    }
+
+    /** The script of the output [input] spends; null without UTXO data. */
+    fun getInputScriptPubKey(input: Input): ByteVector? = spentOutput(input)?.publicKeyScript
+
+    /** The amount [input] spends in satoshis; 0 without UTXO data. */
+    fun getInputValue(input: Input?): Long = when (input) {
+        is Input.WitnessInput -> input.amount.toLong()
+        is Input.NonWitnessInput -> input.amount.toLong()
+        else -> 0L
     }
 
     /**
-     * Extracts the scriptPubKey from a PSBT input.
+     * Extracts an address string from a transaction output; see [describeScript].
      */
-    fun getInputScriptPubKey(input: Input): ByteVector? {
-        return when (input) {
-            is Input.WitnessInput.PartiallySignedWitnessInput -> input.txOut.publicKeyScript
-            is Input.WitnessInput.FinalizedWitnessInput -> input.txOut.publicKeyScript
-            is Input.NonWitnessInput.PartiallySignedNonWitnessInput -> {
-                input.inputTx.txOut.getOrNull(input.outputIndex)?.publicKeyScript
-            }
-            is Input.NonWitnessInput.FinalizedNonWitnessInput -> {
-                input.inputTx.txOut.getOrNull(input.outputIndex)?.publicKeyScript
-            }
-            is Input.PartiallySignedInputWithoutUtxo -> null
-            is Input.FinalizedInputWithoutUtxo -> null
-        }
-    }
+    fun extractAddressFromOutput(txOut: TxOut, chainHash: BlockHash): String =
+        describeScript(txOut.publicKeyScript, chainHash)
 
     /**
-     * Extracts the satoshi value from a PSBT input.
+     * What the review shows for an output [script]: its address when that address pays exactly
+     * these bytes ([OutputScripts.addressOf]). Every witness program has one, except a version 0
+     * program that is not 20 or 32 bytes long. A script that would pass for an address but has none
+     * ([OutputScripts.isLookalike]), such as `OP_0 OP_PUSHDATA1 0x14 <20 bytes>` (not a witness
+     * program: anyone can spend it), is shown as a non-standard script with its bytes, never as the
+     * address it resembles. A script with no address at all is "Unknown".
      */
-    fun getInputValue(input: Input?): Long {
-        return when (input) {
-            is Input.WitnessInput.PartiallySignedWitnessInput -> input.amount.toLong()
-            is Input.WitnessInput.FinalizedWitnessInput -> input.amount.toLong()
-            is Input.NonWitnessInput.PartiallySignedNonWitnessInput -> input.amount.toLong()
-            is Input.NonWitnessInput.FinalizedNonWitnessInput -> input.amount.toLong()
-            is Input.PartiallySignedInputWithoutUtxo -> 0L
-            is Input.FinalizedInputWithoutUtxo -> 0L
-            null -> 0L
-        }
-    }
-
-    /**
-     * Extracts an address string from a transaction output.
-     */
-    fun extractAddressFromOutput(txOut: TxOut, chainHash: BlockHash): String {
-        return try {
-            val scriptPubKey = Script.parse(txOut.publicKeyScript)
-            when (val result = Bitcoin.addressFromPublicKeyScript(chainHash, scriptPubKey)) {
-                is Either.Right -> result.value
-                is Either.Left -> "Unknown"
-            }
-        } catch (_: Exception) {
-            "Unknown"
-        }
-    }
+    fun describeScript(script: ByteVector, chainHash: BlockHash): String =
+        OutputScripts.addressOf(script, chainHash)
+            ?: if (OutputScripts.isLookalike(script)) "Non-standard script: ${script.toHex()}" else "Unknown"
 
     /**
      * Strips global xpub entries (keytype 0x01) from PSBT bytes.
@@ -222,14 +210,11 @@ internal object PsbtUtils {
     }
 }
 
-/**
- * Internal data class for address key information used in PSBT signing.
- */
-internal data class AddressKeyInfo(
-    val changeIndex: Long,
-    val addressIndex: Long,
-    val publicKey: PublicKey
-)
+/** True for the three finalized [Input] subtypes: nothing further can or should be signed. */
+internal val Input.isFinalized: Boolean
+    get() = this is Input.FinalizedInputWithoutUtxo ||
+        this is Input.WitnessInput.FinalizedWitnessInput ||
+        this is Input.NonWitnessInput.FinalizedNonWitnessInput
 
 /**
  * Internal data class for input signature analysis results.

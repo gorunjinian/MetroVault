@@ -28,6 +28,7 @@ import com.gorunjinian.metrovault.core.ui.components.MnemonicInputField
 import com.gorunjinian.metrovault.core.ui.components.SecureMnemonicKeyboard
 import com.gorunjinian.metrovault.core.ui.components.SecureOutlinedTextField
 import com.gorunjinian.metrovault.core.ui.components.SegmentedToggle
+import com.gorunjinian.metrovault.data.model.AddressFormat
 import com.gorunjinian.metrovault.data.model.DerivationPaths
 import com.gorunjinian.metrovault.domain.service.scan.ScannedPayload
 import com.gorunjinian.metrovault.feature.scan.components.InlineScanner
@@ -151,24 +152,9 @@ internal fun WalletConfigurationStep(
 }
 
 private fun addressTypeOptions(isTestnet: Boolean): List<Triple<String, String, String>> =
-    if (isTestnet) {
-        listOf(
-            Triple("Taproot", "tb1p...", DerivationPaths.TAPROOT_TESTNET),
-            Triple("Native SegWit", "tb1q...", DerivationPaths.NATIVE_SEGWIT_TESTNET),
-            Triple("Nested SegWit", "2...", DerivationPaths.NESTED_SEGWIT_TESTNET),
-            Triple("Legacy", "m/n...", DerivationPaths.LEGACY_TESTNET),
-            Triple("Silent Payments", "tsp1q...", DerivationPaths.SILENT_PAYMENT_TESTNET)
-        )
-    } else {
-        listOf(
-            Triple("Taproot", "bc1p...", DerivationPaths.TAPROOT),
-            Triple("Native SegWit", "bc1q...", DerivationPaths.NATIVE_SEGWIT),
-            Triple("Nested SegWit", "3...", DerivationPaths.NESTED_SEGWIT),
-            Triple("Legacy", "1...", DerivationPaths.LEGACY),
-            Triple("Silent Payments", "sp1q...", DerivationPaths.SILENT_PAYMENT)
-        )
+    AddressFormat.entries.map { format ->
+        Triple(format.displayName, "${format.examplePrefix(isTestnet)}...", DerivationPaths.account(format, testnet = isTestnet))
     }
-
 
 @Composable
 private fun AddressTypeCard(
@@ -317,6 +303,8 @@ private fun AccountNumberCard(
  * @param topContent optional content rendered above the step title.
  * @param aboveButtonContent optional content pinned between the scrollable
  *   content and the submit button.
+ * @param passphraseNote optional content under the fingerprint preview while a
+ *   passphrase is used, such as the pre-4.0 reading of it (#111).
  */
 @Composable
 internal fun Bip39PassphraseStep(
@@ -339,7 +327,8 @@ internal fun Bip39PassphraseStep(
     onSavePassphraseLocallyChange: (Boolean) -> Unit = {},
     onConfirmDone: (() -> Unit)? = null,
     topContent: (@Composable () -> Unit)? = null,
-    aboveButtonContent: (@Composable () -> Unit)? = null
+    aboveButtonContent: (@Composable () -> Unit)? = null,
+    passphraseNote: (@Composable () -> Unit)? = null
 ) {
     val confirmPassphraseFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -462,6 +451,8 @@ internal fun Bip39PassphraseStep(
                         }
                     }
                 }
+
+                passphraseNote?.invoke()
 
                 if (savePassphraseLocally != null) {
                     Row(

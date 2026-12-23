@@ -1,5 +1,8 @@
 package com.gorunjinian.metrovault.bitcoin
 
+import com.gorunjinian.metrovault.data.model.AddressFormat
+import com.gorunjinian.metrovault.domain.service.bitcoin.SeedAccount
+import com.gorunjinian.metrovault.domain.service.psbt.PsbtKeyResolver
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtSigner
 import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
 import com.gorunjinian.vaultovich.ByteVector
@@ -26,6 +29,8 @@ import com.gorunjinian.vaultovich.TxOut
 import com.gorunjinian.vaultovich.XonlyPublicKey
 import com.gorunjinian.vaultovich.utils.Either
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
@@ -91,12 +96,10 @@ class PsbtCrossNetworkSigningTest {
     }
 
     private fun signatureCount(psbt: Psbt, accountPath: String, scriptType: ScriptType, isTestnet: Boolean): Int {
-        val path = KeyPath(accountPath)
-        val result = PsbtSigner.signParsedPsbt(
-            psbt, master, master.derivePrivateKey(path), scriptType,
-            isTestnet = isTestnet, accountPath = path, trustWitnessUtxo = false,
-        )
-        return when (result) {
+        val account = SeedAccount(master, accountPath)
+        assertEquals("premise: the path's address type", scriptType, account.scriptType)
+        assertEquals("premise: the path's network", isTestnet, account.isTestnet)
+        return when (val result = PsbtSigner.signPsbt(psbt, account)) {
             is Either.Left -> 0
             is Either.Right -> result.value.psbt.inputs.sumOf { input ->
                 input.partialSigs.size + (if (input.taprootKeySignature != null) 1 else 0)
@@ -136,5 +139,33 @@ class PsbtCrossNetworkSigningTest {
         // not derive the declared key, and the sweep over the wallet's own coin type finds it.
         val psbt = p2wpkhSpend(keyPath = "m/84'/0'/0'/0/3", declaredPath = "m/84'/1'/0'/0/3")
         assertEquals(1, signatureCount(psbt, "m/84'/0'/0'", ScriptType.P2WPKH, isTestnet = false))
+    }
+
+    @Test
+    fun unmatchedOtherNetworkClaimDoesNotBlockFollowingValidClaim() {
+        val goodPath = KeyPath("m/84'/0'/0'/0/0")
+        val goodKey = master.derivePrivateKey(goodPath).publicKey
+        val otherNetworkPath = KeyPath("m/84'/1'/0'/0/0")
+        val otherNetworkKey = master.derivePrivateKey(otherNetworkPath).publicKey
+        val prevTx = prevTx(Script.pay2wpkh(goodKey))
+        val input = Input.WitnessInput.PartiallySignedWitnessInput(
+            prevTx.txOut[0], prevTx, null, emptyMap(),
+            linkedMapOf(
+                otherNetworkKey to KeyPathWithMaster(fingerprint, otherNetworkPath),
+                goodKey to KeyPathWithMaster(fingerprint, goodPath),
+            ),
+            null, null, emptySet(), emptySet(), emptySet(), emptySet(), null, emptyMap(), null, emptyList()
+        )
+        val psbt = psbtSpending(prevTx, input)
+        val resolved = PsbtKeyResolver(psbt, SeedAccount(master, "m/84'/0'/0'")).declared(input)
+        assertNotNull(resolved)
+        assertEquals(goodPath, resolved?.path)
+    }
+
+    @Test
+    fun seedAccountFormatIsNullForMultisigBip48Paths() {
+        assertNull(SeedAccount(master, "m/48'/0'/0'/2'").format)
+        assertNull(SeedAccount(master, "m/48'/1'/0'/1'").format)
+        assertEquals(AddressFormat.NATIVE_SEGWIT, SeedAccount(master, "m/84'/0'/0'").format)
     }
 }

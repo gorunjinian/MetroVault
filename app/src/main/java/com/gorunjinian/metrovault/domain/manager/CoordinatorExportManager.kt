@@ -1,6 +1,7 @@
 package com.gorunjinian.metrovault.domain.manager
 
 import com.gorunjinian.metrovault.core.logging.AppLog
+import com.gorunjinian.metrovault.data.model.AddressFormat
 import com.gorunjinian.metrovault.data.model.CoordinatorExportError
 import com.gorunjinian.metrovault.data.model.CoordinatorExportResult
 import com.gorunjinian.metrovault.data.model.DerivationPaths
@@ -69,10 +70,10 @@ class CoordinatorExportManager(
                 accountNumber = accountNumber,
                 isTestnet = isTestnet,
                 keys = CoordinatorExportService.CombinedAccountKeys(
-                    bip44 = master.derivePrivateKey(DerivationPaths.legacy(accountNumber, isTestnet)).extendedPublicKey,
-                    bip49 = master.derivePrivateKey(DerivationPaths.nestedSegwit(accountNumber, isTestnet)).extendedPublicKey,
-                    bip84 = master.derivePrivateKey(DerivationPaths.nativeSegwit(accountNumber, isTestnet)).extendedPublicKey,
-                    bip86 = master.derivePrivateKey(DerivationPaths.taproot(accountNumber, isTestnet)).extendedPublicKey,
+                    bip44 = master.derivePrivateKey(DerivationPaths.account(AddressFormat.LEGACY, accountNumber, isTestnet)).extendedPublicKey,
+                    bip49 = master.derivePrivateKey(DerivationPaths.account(AddressFormat.NESTED_SEGWIT, accountNumber, isTestnet)).extendedPublicKey,
+                    bip84 = master.derivePrivateKey(DerivationPaths.account(AddressFormat.NATIVE_SEGWIT, accountNumber, isTestnet)).extendedPublicKey,
+                    bip86 = master.derivePrivateKey(DerivationPaths.account(AddressFormat.TAPROOT, accountNumber, isTestnet)).extendedPublicKey,
                     bip48P2shP2wsh = master.derivePrivateKey(
                         DerivationPaths.bip48(accountNumber, DerivationPaths.Bip48ScriptType.P2SH_P2WSH, isTestnet)
                     ).extendedPublicKey,

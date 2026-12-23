@@ -1,6 +1,8 @@
 package com.gorunjinian.metrovault.core.ui.dialogs
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -8,7 +10,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.gorunjinian.metrovault.core.ui.components.InfoCard
+import com.gorunjinian.metrovault.core.ui.components.InfoTone
+import com.gorunjinian.metrovault.core.ui.components.PRE_V4_PASSPHRASE_MATCHED
 import com.gorunjinian.metrovault.core.ui.components.SecureOutlinedTextField
+import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseFingerprint
 import kotlinx.coroutines.delay
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -18,14 +24,14 @@ import kotlin.time.Duration.Companion.milliseconds
  * stored seed lacks its saved passphrase, or for adding one to any
  * single-seed wallet via the Passphrase shortcut.
  *
- * Shows a live-updating master fingerprint as user types.
- * Fingerprint is red if it doesn't match the original.
+ * Shows a live-updating master fingerprint as user types, and a warning when it is the
+ * fingerprint of the passphrase read as MetroVault did before v4.0.0 (#111).
  *
  * @param label Display name (wallet name for single-sig, key label for multi-sig)
  * @param originalFingerprint Expected fingerprint for visual comparison
  * @param onDismiss Called when user dismisses the dialog
  * @param onConfirm Called when user confirms (passphrase can be empty)
- * @param calculateFingerprint Function to calculate fingerprint from passphrase
+ * @param calculateFingerprint The fingerprint a passphrase gives, and under which rule
  * @param note Optional extra line shown under the prompt
  * @param prompt Replaces the "Enter the BIP39 passphrase for [label]" line
  */
@@ -35,12 +41,13 @@ fun PassphraseEntryDialog(
     originalFingerprint: String,  // From metadata (for comparison, NOT displayed)
     onDismiss: () -> Unit,
     onConfirm: (passphrase: String, calculatedFingerprint: String) -> Unit,
-    calculateFingerprint: suspend (passphrase: String) -> String?,
+    calculateFingerprint: suspend (passphrase: String) -> PassphraseFingerprint?,
     note: String? = null,
     prompt: String? = null
 ) {
     var passphrase by remember { mutableStateOf("") }
     var currentFingerprint by remember { mutableStateOf("") }
+    var isPreV4 by remember { mutableStateOf(false) }
     var isCalculating by remember { mutableStateOf(true) }  // Start as true to show initial calculation
 
     // Calculate fingerprint in real-time as user types (with debounce)
@@ -48,7 +55,8 @@ fun PassphraseEntryDialog(
         isCalculating = true
         delay(150.milliseconds)  // 150ms debounce
         val fingerprint = calculateFingerprint(passphrase)
-        currentFingerprint = fingerprint ?: ""
+        currentFingerprint = fingerprint?.fingerprint ?: ""
+        isPreV4 = fingerprint?.isPreV4 == true
         isCalculating = false
     }
 
@@ -57,7 +65,9 @@ fun PassphraseEntryDialog(
         title = { Text("Enter Passphrase") },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 Text(
@@ -116,6 +126,14 @@ fun PassphraseEntryDialog(
                             )
                         }
                     }
+                }
+
+                if (isPreV4 && !isCalculating) {
+                    InfoCard(
+                        text = PRE_V4_PASSPHRASE_MATCHED,
+                        tone = InfoTone.Warning,
+                        textStyle = MaterialTheme.typography.bodySmall
+                    )
                 }
             }
         },

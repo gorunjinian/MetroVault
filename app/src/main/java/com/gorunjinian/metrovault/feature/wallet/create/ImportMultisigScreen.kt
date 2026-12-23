@@ -125,6 +125,22 @@ fun ImportMultisigScreen(
                             note = cosignersExpected(uiState.cosignersToProve)
                         )
                     }
+                    uiState.keyAwaitingPassphrase?.let { savedKey ->
+                        // One dialog per key, so nothing typed for one carries over to the next
+                        key(savedKey.keyId) {
+                            PassphraseEntryDialog(
+                                label = savedKey.label,
+                                originalFingerprint = savedKey.fingerprint,
+                                onDismiss = viewModel::cancelKeyPassphrase,
+                                onConfirm = { passphrase, _ -> viewModel.enterKeyPassphrase(passphrase) },
+                                calculateFingerprint = viewModel::keyPassphraseFingerprint,
+                                prompt = "This setup lists key ${savedKey.fingerprint.uppercase()}, saved on this " +
+                                    "phone as \"${savedKey.label}\". Enter its passphrase to check that the " +
+                                    "setup lists this key's public key.",
+                                note = uiState.keyPassphraseError.ifEmpty { null }
+                            )
+                        }
+                    }
                 }
                 
                 ImportMultisigViewModel.ScreenState.ERROR -> {

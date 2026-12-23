@@ -1,6 +1,8 @@
 
 package com.gorunjinian.metrovault.bitcoin
 
+import com.gorunjinian.metrovault.domain.service.bitcoin.AddressService
+import com.gorunjinian.metrovault.domain.service.bitcoin.SeedAccount
 import com.gorunjinian.vaultovich.ScriptType
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtKeyResolver
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtSigner
@@ -100,12 +102,7 @@ class TaprootPsbtSigningTest {
     fun signsTaprootKeyPathInputEndToEnd() {
         val master = DeterministicWallet.generate(highBitSeed)
         val psbt = buildBip86Psbt(master)
-        val resolved = PsbtKeyResolver.resolveFromDerivationPaths(
-            input = psbt.inputs[0],
-            masterPrivateKey = master,
-            walletFingerprint = BitcoinUtils.computeFingerprintLong(master.publicKey),
-            isTestnet = true,
-        )
+        val resolved = PsbtKeyResolver(psbt, SeedAccount(master, accountPath.toString())).declared(psbt.inputs[0])
         assertNotNull("could not resolve a signing key for the taproot input", resolved)
 
         val signed = psbt.sign(resolved!!.privateKey, 0)
@@ -120,12 +117,7 @@ class TaprootPsbtSigningTest {
     fun signedTaprootInputPassesScriptVerification() {
         val master = DeterministicWallet.generate(highBitSeed)
         val psbt = buildBip86Psbt(master)
-        val resolved = PsbtKeyResolver.resolveFromDerivationPaths(
-            input = psbt.inputs[0],
-            masterPrivateKey = master,
-            walletFingerprint = BitcoinUtils.computeFingerprintLong(master.publicKey),
-            isTestnet = true,
-        )!!
+        val resolved = PsbtKeyResolver(psbt, SeedAccount(master, accountPath.toString())).declared(psbt.inputs[0])!!
 
         val signedPsbt = (psbt.sign(resolved.privateKey, 0) as Either.Right).value.psbt
         val signature = signedPsbt.inputs[0].taprootKeySignature!!
@@ -176,12 +168,7 @@ class TaprootPsbtSigningTest {
     fun signsTaprootInputWithoutDeclaredInternalKey() {
         val master = DeterministicWallet.generate(highBitSeed)
         val psbt = buildBip86Psbt(master, includeInternalKey = false)
-        val resolved = PsbtKeyResolver.resolveFromDerivationPaths(
-            input = psbt.inputs[0],
-            masterPrivateKey = master,
-            walletFingerprint = BitcoinUtils.computeFingerprintLong(master.publicKey),
-            isTestnet = true,
-        )!!
+        val resolved = PsbtKeyResolver(psbt, SeedAccount(master, accountPath.toString())).declared(psbt.inputs[0])!!
 
         val signed = psbt.sign(resolved.privateKey, 0)
 
@@ -192,17 +179,15 @@ class TaprootPsbtSigningTest {
     @Test
     fun addressLookupResolvesTaprootInputWithoutDerivationMetadata() {
         val master = DeterministicWallet.generate(highBitSeed)
-        val accountKey = master.derivePrivateKey(accountPath)
-        // A PSBT that declares no derivation metadata at all, forcing the Stage 3 fallback.
+        // A PSBT that declares no derivation metadata at all, forcing the address lookup.
         val psbt = buildBip86Psbt(master, includeDerivationMetadata = false)
 
-        val lookup = PsbtKeyResolver.buildAddressLookup(accountKey, ScriptType.P2TR)
-        val match = PsbtKeyResolver.resolveFromAddressLookup(psbt.inputs[0], accountKey, lookup)
+        val match = PsbtKeyResolver(psbt, SeedAccount(master, accountPath.toString())).byAddress(psbt.inputs[0])
 
-        assertNotNull("Stage 3 address lookup failed to match the taproot input", match)
+        assertNotNull("address lookup failed to match the taproot input", match)
         assertEquals(
             master.derivePrivateKey(KeyPath("m/86'/1'/0'/0/0")).privateKey,
-            match!!.first.privateKey,
+            match!!.privateKey,
         )
     }
 
@@ -211,8 +196,6 @@ class TaprootPsbtSigningTest {
         val master = DeterministicWallet.generate(highBitSeed)
         val accountKey = master.derivePrivateKey(accountPath)
 
-        val lookup = PsbtKeyResolver.buildAddressLookup(accountKey, ScriptType.P2TR)
-
         // The scriptPubKey actually seen on chain commits to the BIP-86 tweaked output key, not to
         // the internal key, so that is what the lookup has to be keyed by.
         val firstReceiveKey = accountKey.extendedPublicKey.derivePublicKey(0L).derivePublicKey(0L).publicKey
@@ -220,8 +203,8 @@ class TaprootPsbtSigningTest {
         val onChainScript = Script.write(Script.pay2tr(outputKey)).byteVector()
 
         assertTrue(
-            "Stage 3 address lookup does not contain the wallet's real P2TR scriptPubKey",
-            lookup.containsKey(onChainScript),
+            "the address search does not know the wallet's real P2TR scriptPubKey",
+            onChainScript in AddressService().findScripts(setOf(onChainScript), accountKey.extendedPublicKey, ScriptType.P2TR),
         )
     }
 
@@ -408,8 +391,8 @@ class TaprootPsbtSigningTest {
     // ---- PsbtSigner orchestration ----
 
     /**
-     * An input we already finalized carries its witness and needs nothing more. Stage 3 would
-     * still match it by scriptPubKey and `Psbt.sign` would then decline it as "already finalized",
+     * An input we already finalized carries its witness and needs nothing more. The address
+     * lookup would still match it by scriptPubKey and `Psbt.sign` would then decline it as "already finalized",
      * which used to surface as a partial-signature warning on a transaction that was complete.
      */
     @Test
@@ -424,14 +407,7 @@ class TaprootPsbtSigningTest {
         val halfFinalized = (signedFirst.finalizeWitnessInput(0, witness) as Either.Right).value
         assertTrue(halfFinalized.inputs[0] is Input.WitnessInput.FinalizedWitnessInput)
 
-        val result = PsbtSigner.signParsedPsbt(
-            psbt = halfFinalized,
-            masterPrivateKey = master,
-            accountPrivateKey = master.derivePrivateKey(accountPath),
-            scriptType = ScriptType.P2TR,
-            isTestnet = true,
-            accountPath = accountPath,
-        )
+        val result = PsbtSigner.signPsbt(halfFinalized, SeedAccount(master, accountPath.toString()))
 
         assertTrue("input 1 should still be signed: $result", result is Either.Right)
         val signed = (result as Either.Right).value
@@ -459,14 +435,8 @@ class TaprootPsbtSigningTest {
     private fun assertTaprootInputResolves(seed: ByteVector) {
         val master = DeterministicWallet.generate(seed)
         val psbt = buildBip86Psbt(master)
-        val walletFingerprint = BitcoinUtils.computeFingerprintLong(master.publicKey)
 
-        val resolved = PsbtKeyResolver.resolveFromDerivationPaths(
-            input = psbt.inputs[0],
-            masterPrivateKey = master,
-            walletFingerprint = walletFingerprint,
-            isTestnet = true,
-        )
+        val resolved = PsbtKeyResolver(psbt, SeedAccount(master, accountPath.toString())).declared(psbt.inputs[0])
 
         assertNotNull(
             "taproot input declared by PSBT_IN_TAP_BIP32_DERIVATION was not recognised as ours",

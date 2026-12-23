@@ -37,6 +37,15 @@ class WalletRepository(
         private const val TAG = "WalletRepository"
     }
 
+    // Increased each time every wallet is unloaded (return to Home, the lock), so a load that an
+    // unload overtook doesn't put its keys back. The lock guards it together with the writes to
+    // walletStates that depend on it.
+    private val unloadLock = Any()
+    private var unloads = 0L
+
+    /** How many times every wallet has been unloaded. [keepLoaded] compares it. */
+    internal fun unloadCount(): Long = synchronized(unloadLock) { unloads }
+
     /**
      * Loads wallet metadata list for display.
      * Fast operation (<10ms) - no decryption needed for metadata.
@@ -67,12 +76,18 @@ class WalletRepository(
      * - Only validates metadata exists
      * - Signing handled separately via WalletKeys
      *
+     * If every wallet is unloaded meanwhile (the app locked, or the user went Home), the loaded
+     * keys are wiped instead and the load fails.
+     *
      * @param walletId Wallet to load
      * @return Pair of (success, loadedState or null)
      */
     suspend fun loadWalletFull(walletId: String): Pair<Boolean, WalletState?> =
         withContext(Dispatchers.IO) {
             try {
+                // Before the key is read: a lock that came earlier has ended the session, and
+                // loadWalletKey refuses without one; a lock from here on moves the count
+                val since = unloadCount()
                 val metadata = secureStorage.loadWalletMetadata(walletId, getIsDecoyMode())
                     ?: return@withContext Pair(false, null)
 
@@ -132,7 +147,7 @@ class WalletRepository(
                     accountPublicKey = walletResult.accountPublicKey
                 )
 
-                walletStates[walletId] = walletState
+                if (!keepLoaded(walletId, walletState, since)) return@withContext Pair(false, null)
                 AppLog.d(TAG) { "Wallet loaded" }
                 Pair(true, walletState)
             } catch (e: Exception) {
@@ -140,6 +155,32 @@ class WalletRepository(
                 Pair(false, null)
             }
         }
+
+    /**
+     * Keeps [loaded] as [walletId]'s in-memory state, unless every wallet was unloaded after
+     * [since] ([unloadCount]) was read: then its keys are wiped and false is returned.
+     */
+    internal fun keepLoaded(walletId: String, loaded: WalletState, since: Long): Boolean {
+        val kept = synchronized(unloadLock) {
+            if (unloads == since) walletStates[walletId] = loaded
+            unloads == since
+        }
+        if (!kept) {
+            loaded.wipe()
+            AppLog.d(TAG) { "Wallets unloaded while one was loading - not kept" }
+        }
+        return kept
+    }
+
+    /** Wipes and forgets every loaded wallet, and stops the loads in progress. Returns how many. */
+    private fun unloadAllStates(): Int {
+        val unloaded = synchronized(unloadLock) {
+            unloads++
+            walletStates.values.toList().also { walletStates.clear() }
+        }
+        unloaded.forEach { it.wipe() }
+        return unloaded.size
+    }
 
     /**
      * Gets the current active wallet state.
@@ -246,9 +287,7 @@ class WalletRepository(
      * Resets RAM to same state as fresh app launch.
      */
     fun unloadAllWalletKeys() {
-        val count = walletStates.size
-        walletStates.values.forEach { it.wipe() }
-        walletStates.clear()
+        val count = unloadAllStates()
         passphraseManager.clearAll()  // Clear all passphrase-derived seeds
         AppLog.d(TAG) { "Wiped $count wallet key(s) + session seeds from memory" }
     }
@@ -258,10 +297,8 @@ class WalletRepository(
      * Use for lock/logout/emergency wipe.
      */
     fun unloadAllWallets() {
-        val keyCount = walletStates.size
         val metadataCount = walletList.current.size
-        walletStates.values.forEach { it.wipe() }
-        walletStates.clear()
+        val keyCount = unloadAllStates()
         walletList.clear()
         AppLog.d(TAG) { "Full session wipe: $keyCount keys + $metadataCount metadata cleared" }
     }

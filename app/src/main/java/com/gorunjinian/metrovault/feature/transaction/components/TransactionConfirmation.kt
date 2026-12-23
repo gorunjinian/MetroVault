@@ -8,6 +8,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -17,14 +19,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.gorunjinian.metrovault.data.model.PsbtDetails
+import com.gorunjinian.metrovault.feature.wallet.list.WalletBadge
+
+/** Shown for a total past 21 million BTC, which no valid transaction has. */
+private const val OUT_OF_RANGE = "Out of range"
 
 /**
 * Transaction confirmation component for reviewing PSBT details before signing.
  *
  * Displays:
+ * - The network the transaction is shown for, which is the wallet's
  * - Inputs with addresses/UTXOs and amounts
- * - Outputs labeled CHANGE or RECEIVE when the address belongs to this wallet, and NOT YOURS when
- *   the PSBT claims an output for this wallet that does not derive from its keys
+ * - Outputs labeled CHANGE or RECEIVE when the address belongs to this wallet, NOT YOURS when
+ *   the PSBT claims an output for this wallet that does not derive from its keys, and UNTRACKED
+ *   when it does, at an address index no wallet scans
  * - Transaction Summary (net amount sent externally, tx size, fee rate, structure)
  * - Network fee, marked unverified (or unknown) in the warning colours when it cannot be proven
  * - Total amount — excludes any output returning to this wallet (change AND receive self-spends)
@@ -46,7 +54,9 @@ fun TransactionConfirmation(
      * When non-null, [errorMessage] describes a refusal the user may waive, and this signs again
      * with the check relaxed. Null for every other error, so no button is offered.
      */
-    onSignAnyway: (() -> Unit)? = null
+    onSignAnyway: (() -> Unit)? = null,
+    /** The name of the file the PSBT was read from, shown under the title; null for a scan. */
+    fileName: String? = null
 ) {
     // Unit toggle state: true = sats, false = BTC
     var showInSats by remember { mutableStateOf(true) }
@@ -94,6 +104,26 @@ fun TransactionConfirmation(
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold
             )
+
+            // Always said, mainnet too: the addresses below are the only other sign of it
+            Spacer(modifier = Modifier.height(4.dp))
+            if (psbtDetails.isTestnet) {
+                WalletBadge("Testnet", MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
+            } else {
+                WalletBadge("Mainnet", MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+
+            if (fileName != null) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "From file: $fileName",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             
             Spacer(modifier = Modifier.height(16.dp))
             
@@ -367,6 +397,7 @@ fun TransactionConfirmation(
                             // "Paying" (sp1q…) and "On-chain" (bc1p…) rows. Both stay visible because
                             // once signed the on-chain output can't be audited back to the sp1q…, so the
                             // user must be able to consent to the derived address before signing.
+                            // It needs no ownership badge: it always counts as a payment.
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -402,26 +433,15 @@ fun TransactionConfirmation(
                                     dimmed = false
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
+                                // Only an address derived here. When none could be, signing will be
+                                // refused, and the PSBT's own script may even be this wallet's (#71)
+                                val derived = psbtDetails.silentPaymentResolutions
+                                    .firstOrNull { it.outputIndex == index }?.derivedOutputAddress
                                 SilentPaymentAddressRow(
                                     label = "On-chain",
-                                    address = outputWithType.output.address,
-                                    dimmed = outputWithType.isOurAddress
-                                ) {
-                                    when {
-                                        outputWithType.claimMismatch -> ClaimMismatchBadge()
-                                        outputWithType.isChangeAddress == true -> OutputBadge(
-                                            text = "CHANGE",
-                                            textColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                            background = MaterialTheme.colorScheme.secondaryContainer
-                                        )
-                                        outputWithType.isOurAddress -> OutputBadge(
-                                            text = "RECEIVE",
-                                            textColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                                            background = MaterialTheme.colorScheme.tertiaryContainer
-                                        )
-                                    }
-                                }
-                                if (outputWithType.claimMismatch) ClaimMismatchNote()
+                                    address = derived ?: "Could not be derived",
+                                    dimmed = derived == null
+                                )
                             }
                         } else {
                             Row(
@@ -446,6 +466,7 @@ fun TransactionConfirmation(
                                         )
                                         when {
                                             outputWithType.claimMismatch -> ClaimMismatchBadge()
+                                            outputWithType.untrackedIndex -> UntrackedIndexBadge()
                                             outputWithType.isChangeAddress == true -> {
                                                 Spacer(modifier = Modifier.width(8.dp))
                                                 Text(
@@ -477,6 +498,7 @@ fun TransactionConfirmation(
                                         }
                                     }
                                     if (outputWithType.claimMismatch) ClaimMismatchNote()
+                                    if (outputWithType.untrackedIndex) UntrackedIndexNote()
                                 }
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Text(
@@ -500,11 +522,12 @@ fun TransactionConfirmation(
             
             // ==================== TRANSACTION SUMMARY ====================
             // Sum of outputs leaving this wallet (excludes both change and receive self-spends).
-            val netSent = outputsWithType.filter { !it.isOurAddress }.sumOf { it.output.value }
+            // Null when the amounts are out of range (see sendingTotal), and then shown as such
+            val netSent = sendingTotal(psbtDetails, outputsWithType)
             val feeRate = if (psbtDetails.fee != null && psbtDetails.virtualSize > 0) {
                 psbtDetails.fee.toDouble() / psbtDetails.virtualSize
             } else null
-            // Otherwise the fee is only what the PSBT declares, or unknown: shown in warning colours
+            // Otherwise the fee is only what the PSBT declares, or unknown: shown in warning colors
             val feeVerified = psbtDetails.fee != null && psbtDetails.feeVerified
             
             Card(
@@ -536,9 +559,10 @@ fun TransactionConfirmation(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = formatAmount(netSent, showInSats),
+                            text = netSent?.let { formatAmount(it, showInSats) } ?: OUT_OF_RANGE,
                             style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (netSent != null) Color.Unspecified else MaterialTheme.colorScheme.error
                         )
                     }
                     
@@ -621,15 +645,20 @@ fun TransactionConfirmation(
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
-                        text = psbtDetails.fee?.let { formatAmount(it, showInSats) } ?: "Unknown",
+                        text = psbtDetails.fee?.let { formatAmount(it, showInSats) }
+                            ?: if (psbtDetails.amountsInRange) "Unknown" else OUT_OF_RANGE,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                 }
                 if (!feeVerified) {
                     Text(
-                        text = if (psbtDetails.fee == null) "An input does not state its amount, so the fee cannot be worked out."
-                            else "Previous transactions missing; correct only if you sign these inputs once.",
+                        text = when {
+                            !psbtDetails.amountsInRange ->
+                                "The amounts add up to more than 21 million BTC, so this transaction can never be valid."
+                            psbtDetails.fee == null -> "An input does not state its amount, so the fee cannot be worked out."
+                            else -> "Previous transactions missing; correct only if you sign these inputs once."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
                     )
@@ -639,8 +668,9 @@ fun TransactionConfirmation(
             Spacer(modifier = Modifier.height(16.dp))
 
             // Total amount (only count payments leaving the wallet; ignore change AND receive self-spends).
-            // Includes the fee only when it is known, and says when that fee is unverified.
-            val totalAmount = netSent + (psbtDetails.fee ?: 0)
+            // Includes the fee only when it is known, and says when that fee is unverified. Both terms
+            // are within 21 million BTC either way, so the sum cannot overflow.
+            val totalAmount = netSent?.let { it + (psbtDetails.fee ?: 0) }
 
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -665,13 +695,13 @@ fun TransactionConfirmation(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = formatAmount(totalAmount, showInSats),
+                            text = totalAmount?.let { formatAmount(it, showInSats) } ?: OUT_OF_RANGE,
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    // Not when the fee is unverified: then it is what to check, not a reassurance
-                    if (netSent == 0L && feeVerified) {
+                    // Not for an unverified fee, which is what to check, nor a fee of 0 (see isSelfSend)
+                    if (isSelfSend(psbtDetails, netSent)) {
                         Text(
                             text = "Self-Send — only the fee leaves your wallet",
                             style = MaterialTheme.typography.bodySmall,
@@ -768,15 +798,12 @@ private fun SignAnywayButton(enabled: Boolean, onClick: () -> Unit) {
 /**
  * One labeled, wrapping address line in a silent-payment output block — e.g.
  * "Paying  sp1q…" or "On-chain  bc1p…". The fixed-width label keeps the two addresses aligned.
- * An optional [trailingBadge] (CHANGE / RECEIVE) is shown after the address when the derived
- * output belongs to this wallet.
  */
 @Composable
 private fun SilentPaymentAddressRow(
     label: String,
     address: String,
-    dimmed: Boolean,
-    trailingBadge: @Composable () -> Unit = {}
+    dimmed: Boolean
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -794,7 +821,6 @@ private fun SilentPaymentAddressRow(
             color = if (dimmed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f, fill = false)
         )
-        trailingBadge()
     }
 }
 
@@ -811,6 +837,26 @@ private fun ClaimMismatchBadge() = OutputBadge(
 private fun ClaimMismatchNote() {
     Text(
         text = "The PSBT marks this output as yours, but it does not pay this wallet.",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.error,
+        modifier = Modifier.padding(top = 4.dp)
+    )
+}
+
+/** Flags an output that pays this wallet at an address index no wallet scans. */
+@Composable
+private fun UntrackedIndexBadge() = OutputBadge(
+    text = "UNTRACKED",
+    textColor = MaterialTheme.colorScheme.onErrorContainer,
+    background = MaterialTheme.colorScheme.errorContainer
+)
+
+/** The line under an [UntrackedIndexBadge] output saying what the badge means. */
+@Composable
+private fun UntrackedIndexNote() {
+    Text(
+        text = "Pays this wallet, but at an address index the app does not track, so your wallets " +
+            "may never find these coins.",
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.error,
         modifier = Modifier.padding(top = 4.dp)

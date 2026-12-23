@@ -1,5 +1,6 @@
 package com.gorunjinian.metrovault.feature.transaction
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,11 +35,15 @@ import com.gorunjinian.metrovault.core.ui.components.MetroTopBar
 import com.gorunjinian.metrovault.core.ui.dialogs.PassphraseEntryDialog
 import com.gorunjinian.metrovault.data.model.CosignerInfo
 import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
+import com.gorunjinian.metrovault.domain.service.file.PsbtFileExport
+import com.gorunjinian.metrovault.feature.file.FileProblem
+import com.gorunjinian.metrovault.feature.file.rememberSaveToFile
 import com.gorunjinian.metrovault.feature.scan.components.ScannerView
 import com.gorunjinian.metrovault.feature.transaction.ScanPSBTViewModel.Stage
 import com.gorunjinian.metrovault.feature.transaction.components.QrDensityButton
 import com.gorunjinian.metrovault.feature.transaction.components.SignedPSBTDisplay
 import com.gorunjinian.metrovault.feature.transaction.components.TransactionConfirmation
+import com.gorunjinian.metrovault.feature.transaction.components.WrongNetwork
 
 /**
  * PSBT scanning and signing: scan a PSBT in any supported QR format, review it, sign it, and show
@@ -46,11 +51,13 @@ import com.gorunjinian.metrovault.feature.transaction.components.TransactionConf
  * file shows the stage it is at.
  *
  * @param takeScan Returns, once, the scan another screen opened this one with; null when there is none
+ * @param pickSaveLocation Opens the file picker to save the signed result; null while PSBT files are off
  */
 @Composable
 fun ScanPSBTScreen(
     onBack: () -> Unit,
     takeScan: (() -> CompletedScan?)? = null,
+    pickSaveLocation: ((PsbtFileExport) -> Boolean)? = null,
     viewModel: ScanPSBTViewModel = viewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -60,11 +67,15 @@ fun ScanPSBTScreen(
         viewModel.begin(takeScan?.invoke())
     }
 
+    // Leaving halfway would close the wallet without opening it again on the new network
+    val isSwitching = (stage as? Stage.WrongNetwork)?.isSwitching == true
+    BackHandler(enabled = isSwitching) {}
+
     Scaffold(
         topBar = {
             MetroTopBar(
                 title = "Sign PSBT",
-                onBack = onBack,
+                onBack = { if (!isSwitching) onBack() },
                 actions = {
                     if (stage is Stage.Signed) {
                         if (stage.showsFinalized) {
@@ -88,13 +99,26 @@ fun ScanPSBTScreen(
                 // Blank for the moment until the screen knows whether a scan was handed over
                 Stage.Starting -> {}
 
-                is Stage.Scanning -> ScannerView(
-                    onScan = viewModel::onScan,
-                    errorMessage = stage.error,
-                    modifier = Modifier.weight(1f)
-                )
+                is Stage.Scanning -> if (uiState.openedFromFile) {
+                    FileProblem(stage.error, onBack)
+                } else {
+                    ScannerView(
+                        onScan = viewModel::onScan,
+                        errorMessage = stage.error,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
 
                 Stage.Parsing -> ParsingIndicator()
+
+                is Stage.WrongNetwork -> WrongNetwork(
+                    mismatch = stage.mismatch,
+                    subject = SigningSubject.TRANSACTION,
+                    isSwitching = stage.isSwitching,
+                    error = stage.error,
+                    onSwitch = viewModel::switchNetwork,
+                    onCancel = if (uiState.openedFromFile) onBack else viewModel::scanAgain
+                )
 
                 is Stage.Reviewing -> TransactionConfirmation(
                     psbtDetails = stage.details,
@@ -107,8 +131,9 @@ fun ScanPSBTScreen(
                     } else {
                         null
                     },
-                    onCancel = viewModel::scanAgain,
-                    signBlockedReason = stage.signBlockedReason
+                    onCancel = if (uiState.openedFromFile) onBack else viewModel::scanAgain,
+                    signBlockedReason = stage.signBlockedReason,
+                    fileName = uiState.fileName
                 )
 
                 is Stage.ScanningCosignerSeed -> {
@@ -133,12 +158,14 @@ fun ScanPSBTScreen(
                 }
 
                 is Stage.Signed -> SignedPSBTDisplay(
-                    signedQRResult = stage.qr,
+                    saveToFile = rememberSaveToFile(pickSaveLocation, stage::fileToSave),
+                    drawing = stage.drawing,
                     selectedFormat = uiState.outputFormat,
+                    selectedDensity = uiState.density,
                     isLoading = stage.isDrawingQr,
                     errorMessage = stage.error,
                     alternativePathsUsed = stage.signing.alternativePathsUsed,
-                    addressLookupFallbackUsed = stage.signing.usedAddressLookupFallback,
+                    addressLookupFallbackUsed = stage.signing.addressLookupInputIndices.isNotEmpty(),
                     addressLookupInputIndices = stage.signing.addressLookupInputIndices,
                     refusals = stage.signing.refusals,
                     canFinalize = stage.canFinalize,

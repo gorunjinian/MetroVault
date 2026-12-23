@@ -1,22 +1,26 @@
 package com.gorunjinian.metrovault.navigation
 
+import android.widget.Toast
 import androidx.compose.animation.*
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
+import androidx.navigation.createGraph
 import androidx.navigation.NavOptionsBuilder
 import androidx.navigation.NavType
 import kotlinx.coroutines.Dispatchers
@@ -31,10 +35,13 @@ import androidx.navigation.navArgument
 import com.gorunjinian.metrovault.core.logging.AppLog
 import com.gorunjinian.metrovault.core.storage.SecureStorage
 import com.gorunjinian.metrovault.domain.Wallet
+import com.gorunjinian.metrovault.domain.service.file.PsbtFileExport
 import com.gorunjinian.metrovault.domain.service.scan.KeyDetailsReason
 import com.gorunjinian.metrovault.data.repository.UserPreferencesRepository
 import com.gorunjinian.metrovault.feature.auth.SetupPasswordScreen
 import com.gorunjinian.metrovault.feature.auth.UnlockScreen
+import com.gorunjinian.metrovault.feature.file.PsbtFileViewModel
+import com.gorunjinian.metrovault.feature.file.unlockMessage
 import com.gorunjinian.metrovault.feature.home.HomeScreen
 import com.gorunjinian.metrovault.feature.scan.KeyCheckScreen
 import com.gorunjinian.metrovault.feature.scan.ScanScreen
@@ -196,7 +203,9 @@ sealed class Screen(val route: String) {
 
 @Composable
 fun AppNavigation(
-    userPreferencesRepository: UserPreferencesRepository = UserPreferencesRepository(LocalContext.current)
+    userPreferencesRepository: UserPreferencesRepository = UserPreferencesRepository(LocalContext.current),
+    onOpenPsbtFile: () -> Unit,
+    onSavePsbtFile: (PsbtFileExport) -> Boolean
 ) {
     val navController = rememberNavController()
     val context = LocalContext.current
@@ -204,6 +213,8 @@ fun AppNavigation(
     val secureStorage = remember { SecureStorage(context) }
     val wallet = remember { Wallet.getInstance(context) }
     val sessionViewModel: AppSessionViewModel = viewModel()
+    // The activity's own: MainActivity feeds it what the file picker returns
+    val psbtFileViewModel: PsbtFileViewModel = viewModel()
 
     val scope = rememberCoroutineScope()
 
@@ -219,8 +230,8 @@ fun AppNavigation(
         }
     }
 
-    // Auto-open and session-expiry decisions live in AppSessionViewModel; this
-    // collector is the single place its events turn into NavController calls
+    // Post-unlock decisions live in AppSessionViewModel; this collector turns its
+    // events into NavController calls (the moves after a session ends are made below)
     LaunchedEffect(Unit) {
         sessionViewModel.navigationEvents.collect { event ->
             when (event) {
@@ -241,77 +252,38 @@ fun AppNavigation(
                         launchSingleTop = true // Prevent duplicate entries
                     }
                 }
-                AppSessionViewModel.NavigationEvent.ToUnlock -> {
-                    // An in-app lock ends the session too, so this also arrives just
-                    // after one has opened Unlock. A second Unlock entry would drop
-                    // that entry's manual-lock mark and auto-open the fingerprint prompt.
-                    if (navController.currentDestination?.route != Screen.Unlock.route) {
-                        navController.navigate(Screen.Unlock.route) {
-                            popUpTo(0) { inclusive = true }
+                AppSessionViewModel.NavigationEvent.ToHomeThenPsbt -> {
+                    navController.navigate(Screen.Home.route) {
+                        popUpTo(Screen.Unlock.route) { inclusive = true }
+                    }
+                    // Not after a lock that got in first: the gate leads back to Unlock then, and a
+                    // PSBT that is still there waits for the next unlock. Otherwise straight away,
+                    // since Home drops a scan nobody has taken as it comes up.
+                    if (sessionViewModel.isSessionActive.value) {
+                        psbtFileViewModel.transfers.take()?.let { psbt ->
+                            navController.navigateWithScan(
+                                Screen.Scan.createRoute(inWallet = false), psbt, wallet.scanHandoff
+                            )
                         }
                     }
                 }
-                AppSessionViewModel.NavigationEvent.ToSetup -> {
-                    // The store was just wiped; this instance feeds the theme
-                    // and every settings screen, so its cached values go too
-                    userPreferencesRepository.reload()
-                    navController.navigate(Screen.SetupPassword.route) {
-                        popUpTo(0) { inclusive = true }
-                    }
-                }
+                is AppSessionViewModel.NavigationEvent.FileNotOpened ->
+                    Toast.makeText(context, event.reason.unlockMessage, Toast.LENGTH_LONG).show()
             }
         }
     }
 
-    // Track destination changes - feeds the session-expiry watcher (and debug logging)
-    val currentBackStackEntry by navController.currentBackStackEntryAsState()
-    LaunchedEffect(currentBackStackEntry) {
-        val route = currentBackStackEntry?.destination?.route
-        AppLog.d("AppNavigation") { "DESTINATION CHANGED: $route" }
-        sessionViewModel.onDestinationChanged(route)
-    }
-
-    // Track lifecycle state so the session-expiry watcher doesn't navigate while backgrounded
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            sessionViewModel.onAppResumedChanged(event == Lifecycle.Event.ON_RESUME)
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
-    }
-
-    NavHost(
-        navController = navController,
-        startDestination = startDestination,
-        // Forward navigation: simplified for better performance
-        enterTransition = {
-            fadeIn(animationSpec = tween(ANIMATION_DURATION, easing = FastOutSlowInEasing)) +
-            slideInHorizontally(
-                initialOffsetX = { (it * INITIAL_OFFSET_X).toInt() },
-                animationSpec = tween(ANIMATION_DURATION, easing = FastOutSlowInEasing)
-            )
-        },
-        // Forward navigation: simplified exit
-        exitTransition = {
-            fadeOut(animationSpec = tween(ANIMATION_DURATION, easing = FastOutSlowInEasing)) +
-            slideOutHorizontally(
-                targetOffsetX = { -(it * INITIAL_OFFSET_X).toInt() },
-                animationSpec = tween(ANIMATION_DURATION, easing = FastOutSlowInEasing)
-            )
-        },
-        // Back navigation (app bar back arrow, navigateUp, popBackStack)
-        popEnterTransition = backEnter,
-        popExitTransition = backExit,
-        // Back navigation (predictive back gesture) - same animation, driven by gesture progress
-        predictivePopEnterTransition = { backEnter.invoke(this) },
-        predictivePopExitTransition = { backExit.invoke(this) }
-    ) {
+    // Every destination of the app. The graph built from these is set on the controller below,
+    // ahead of the NavHost, so that the session gate knows the screen on display from the first
+    // composition on.
+    val destinations: NavGraphBuilder.() -> Unit = {
         composable(Screen.SetupPassword.route) {
             SetupPasswordScreen(
                 onPasswordSet = {
+                    // A PSBT picked before setup belongs to whoever used the app until then. Opening
+                    // the picker ends a duress session, so one can be waiting here, or a save ending.
+                    psbtFileViewModel.transfers.dropImport()
+                    psbtFileViewModel.transfers.forgetSaveResult()
                     navController.navigate(Screen.Home.route) {
                         popUpTo(Screen.SetupPassword.route) { inclusive = true }
                     }
@@ -320,13 +292,21 @@ fun AppNavigation(
         }
 
         composable(Screen.Unlock.route) { backStackEntry ->
+            val importState by psbtFileViewModel.transfers.importState.collectAsState()
+            val saveState by psbtFileViewModel.transfers.saveState.collectAsState()
             UnlockScreen(
                 userPreferencesRepository = userPreferencesRepository,
+                importState = importState,
+                saveState = saveState,
+                onOpenFile = onOpenPsbtFile,
                 lockedManually = backStackEntry.savedStateHandle.get<Boolean>(LOCKED_MANUALLY) == true,
-                onUnlockSuccess = sessionViewModel::onUnlockSuccess,
+                onUnlockSuccess = { autoOpen -> sessionViewModel.onUnlockSuccess(autoOpen, psbtFileViewModel.transfers) },
                 onDataWiped = {
                     // Data was wiped due to failed login attempts - navigate to setup
                     userPreferencesRepository.reload()
+                    // Everything else is gone, so a PSBT waiting for an unlock goes too
+                    psbtFileViewModel.transfers.dropImport()
+                    psbtFileViewModel.transfers.forgetSaveResult()
                     navController.navigate(Screen.SetupPassword.route) {
                         popUpTo(0) { inclusive = true }
                     }
@@ -504,6 +484,7 @@ fun AppNavigation(
         composable(Screen.ScanPSBT.route) { backStackEntry ->
             ScanPSBTScreen(
                 takeScan = backStackEntry.rememberScanTaker(wallet.scanHandoff),
+                pickSaveLocation = savePsbtFileIfEnabled(userPreferencesRepository, onSavePsbtFile),
                 onBack = { navController.navigateBackOr(Screen.Home) }
             )
         }
@@ -526,6 +507,7 @@ fun AppNavigation(
             ScanScreen(
                 wallet = wallet,
                 inWallet = inWallet,
+                takeScan = backStackEntry.rememberScanTaker(wallet.scanHandoff),
                 onBack = { navController.navigateBackOr(Screen.Home) },
                 onOpen = { action, scan ->
                     // On Home, the scan screen has opened the wallet the action needs, if any
@@ -771,7 +753,8 @@ fun AppNavigation(
                 onBack = { navController.navigateBackOr(Screen.Home) },
                 prefilledAddress = address,
                 verifyOnly = backStackEntry.arguments?.getBoolean("verifyOnly") ?: false,
-                takeScan = backStackEntry.rememberScanTaker(wallet.scanHandoff)
+                takeScan = backStackEntry.rememberScanTaker(wallet.scanHandoff),
+                pickSaveLocation = savePsbtFileIfEnabled(userPreferencesRepository, onSavePsbtFile)
             )
         }
 
@@ -860,6 +843,94 @@ fun AppNavigation(
             )
         }
     }
+
+    // The controller set up as NavHost sets it up, but before the session gate reads it. After the
+    // activity is recreated (a rotation, say), setting the graph is what restores the saved back
+    // stack: done here, the gate sees the restored screen in this very composition and keeps it
+    // out, where it would otherwise learn of it a frame late, after the NavHost had composed it.
+    // NavHost repeats these calls with the same arguments, which changes nothing.
+    val graph = remember(navController, startDestination) {
+        navController.createGraph(startDestination = startDestination, builder = destinations)
+    }
+    navController.setViewModelStore(checkNotNull(LocalViewModelStoreOwner.current).viewModelStore)
+    navController.graph = graph
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        navController.setLifecycleOwner(lifecycleOwner)
+        onDispose {}
+    }
+
+    // Recomposes this on every change of destination. The state trails the controller by a frame
+    // and starts out null, so the destination itself is taken from the controller.
+    val currentBackStackEntry by navController.currentBackStackEntryAsState()
+    LaunchedEffect(currentBackStackEntry) {
+        AppLog.d("AppNavigation") { "DESTINATION CHANGED: ${currentBackStackEntry?.destination?.route}" }
+    }
+    val route = currentBackStackEntry.let { tracked ->
+        (navController.currentBackStackEntry ?: tracked)?.destination?.route
+    }
+
+    // Session gate. Every pause ends the session (MainActivity.onPause), but a screen keeps
+    // what it has composed: the seed words, the SeedQR, the root key, a key revealed in a
+    // dialog. Without a session only the screens that open one stay composed; any other
+    // screen leaves the composition at the next recomposition. On an emulator (Android 16)
+    // that came before the window was drawn again in every trial, after power, Home and app
+    // switches alike, so the old screen was not shown after the lock.
+    val sessionActive by sessionViewModel.isSessionActive.collectAsState()
+    val showNavHost = showsNavHost(sessionActive, route)
+
+    // The move to Unlock, or to setup when no main password is left (a duress session has just
+    // ended). It runs whenever the session ends, and whenever the gate closes or opens while
+    // there is none; a run that finds the app on the right screen already (at startup, or just
+    // after its own move) moves nothing. After the gate has closed it runs once the NavHost has
+    // left the composition, so the NavHost comes back on that screen with no transition and
+    // never animates away from the old one. A lock from inside the app opens Unlock itself and
+    // leaves the gate open, which is why the end of the session is a trigger too: when that lock
+    // ends a duress session, the app still has to land on setup, with the session's residue wiped.
+    LaunchedEffect(sessionActive, showNavHost) {
+        if (sessionActive) return@LaunchedEffect
+        val target = sessionViewModel.routeAfterSessionEnd()
+        // Setup follows a wipe; this instance feeds the theme and every
+        // settings screen, so its cached values go too
+        if (target == Screen.SetupPassword.route) userPreferencesRepository.reload()
+        moveAfterSessionEnd(target, navController.currentDestination?.route)?.let { move ->
+            navController.navigate(move) {
+                popUpTo(0) { inclusive = true }
+            }
+        }
+    }
+
+    if (!showNavHost) {
+        Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+        return
+    }
+
+    NavHost(
+        navController = navController,
+        graph = graph,
+        // Forward navigation: simplified for better performance
+        enterTransition = {
+            fadeIn(animationSpec = tween(ANIMATION_DURATION, easing = FastOutSlowInEasing)) +
+            slideInHorizontally(
+                initialOffsetX = { (it * INITIAL_OFFSET_X).toInt() },
+                animationSpec = tween(ANIMATION_DURATION, easing = FastOutSlowInEasing)
+            )
+        },
+        // Forward navigation: simplified exit
+        exitTransition = {
+            fadeOut(animationSpec = tween(ANIMATION_DURATION, easing = FastOutSlowInEasing)) +
+            slideOutHorizontally(
+                targetOffsetX = { -(it * INITIAL_OFFSET_X).toInt() },
+                animationSpec = tween(ANIMATION_DURATION, easing = FastOutSlowInEasing)
+            )
+        },
+        // Back navigation (app bar back arrow, navigateUp, popBackStack)
+        popEnterTransition = backEnter,
+        popExitTransition = backExit,
+        // Back navigation (predictive back gesture) - same animation, driven by gesture progress
+        predictivePopEnterTransition = { backEnter.invoke(this) },
+        predictivePopExitTransition = { backExit.invoke(this) }
+    )
 }
 
 /** Set on the Unlock entry by [navigateToUnlockAfterManualLock]. */
@@ -875,6 +946,20 @@ fun NavHostController.navigateToUnlockAfterManualLock() {
         popUpTo(0) { inclusive = true }
     }
     currentBackStackEntry?.savedStateHandle?.set(LOCKED_MANUALLY, true)
+}
+
+/**
+ * [pickSaveLocation] while PSBT files are on, else null. Read in the screen, since the graph is
+ * built once and the setting can change meanwhile. Only asked before a picker opens: a duress
+ * unlock resets every setting, so a save already under way never depends on it.
+ */
+@Composable
+private fun savePsbtFileIfEnabled(
+    preferences: UserPreferencesRepository,
+    pickSaveLocation: (PsbtFileExport) -> Boolean
+): ((PsbtFileExport) -> Boolean)? {
+    val enabled by preferences.psbtFilesEnabled.collectAsState()
+    return pickSaveLocation.takeIf { enabled }
 }
 
 /** Pop the back stack, or navigate to [fallback] when there is nothing to pop. */

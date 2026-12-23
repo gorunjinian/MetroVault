@@ -164,12 +164,24 @@ class MultisigChangeValidatorTest {
 
     @Test
     fun changeAtAnIndexNoWalletScansIsRefused() {
-        // The gate uses the declared index directly; a coordinator would never find change this deep
+        // The gate uses the declared index directly; a coordinator would never find change this deep.
+        // It is refused as untracked, not as a mismatch: the output does pay this wallet.
         val far = DeterministicWallet.maxChildIndex
         val change = multisigScript(1, far) to ourClaims(1, far)
-        assertEquals(MultisigChangeValidator.Result.Mismatch(1), validator.validate(psbt(payment, change), config()))
+        assertEquals(MultisigChangeValidator.Result.UntrackedIndex(1), validator.validate(psbt(payment, change), config()))
+
+        val receiveAtTheLimit = multisigScript(0, 1_000_000) to ourClaims(0, 1_000_000)
+        assertEquals(MultisigChangeValidator.Result.UntrackedIndex(1), validator.validate(psbt(payment, receiveAtTheLimit), config()))
 
         val deepButReachable = multisigScript(1, 999_999) to ourClaims(1, 999_999)
         assertEquals(MultisigChangeValidator.Result.Valid, validator.validate(psbt(payment, deepButReachable), config()))
+    }
+
+    @Test
+    fun attackerScriptClaimingADeepIndexIsStillAMismatch() {
+        // Only an output that provably derives from the descriptor is untracked
+        val far = DeterministicWallet.maxChildIndex
+        val fake = Script.pay2wpkh(attacker.key(1, far)) to ourClaims(1, far)
+        assertEquals(MultisigChangeValidator.Result.Mismatch(1), validator.validate(psbt(payment, fake), config()))
     }
 }

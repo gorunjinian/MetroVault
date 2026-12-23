@@ -3,7 +3,6 @@ package com.gorunjinian.metrovault.feature.transaction
 import androidx.compose.ui.res.painterResource
 import com.gorunjinian.metrovault.R
 import com.gorunjinian.metrovault.core.ui.components.MetroTopBar
-import com.gorunjinian.metrovault.data.model.BitcoinAddress
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -11,6 +10,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.gorunjinian.metrovault.domain.Wallet
+import com.gorunjinian.metrovault.domain.service.bitcoin.AddressCheckResult
 import com.gorunjinian.metrovault.core.ui.components.SecureOutlinedTextField
 import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
 import com.gorunjinian.metrovault.domain.service.scan.ScannedPayload
@@ -21,19 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/**
- * - Now actually scans 1000 addresses (500 receive + 500 change) as promised
- * - Scans in batches of 100 to avoid memory issues
- * - Runs on IO dispatcher to prevent UI blocking
- * - Shows progress indicator with current scan status
- * - Early exit when match is found for better performance
- */
-
-private const val ADDRESSES_TO_SCAN = 500  // Per type (receive/change) = 1000 total
-private const val BATCH_SIZE = 100
-
 /** @param takeScan Returns, once, the scan another screen opened this one with; null when there is none */
-
 @Composable
 fun CheckAddressScreen(
     wallet: Wallet,
@@ -42,11 +30,11 @@ fun CheckAddressScreen(
 ) {
     var addressInput by remember { mutableStateOf("") }
     var isChecking by remember { mutableStateOf(false) }
-    var checkResult by remember { mutableStateOf<BitcoinAddress?>(null) }
+    var checkResult by remember { mutableStateOf<AddressCheckResult?>(null) }
     var errorMessage by remember { mutableStateOf("") }
-    var scanProgress by remember { mutableStateOf("") }
     var isScanning by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val searchRange = remember { wallet.addressSearchRange() }
 
     /** Takes the address from a scan; otherwise says why not and the camera keeps scanning. */
     fun handlePayload(payload: ScannedPayload): Boolean {
@@ -56,6 +44,7 @@ fun CheckAddressScreen(
             return false
         }
         addressInput = address
+        checkResult = null
         errorMessage = ""
         isScanning = false
         return true
@@ -91,7 +80,7 @@ fun CheckAddressScreen(
                 )
             ) {
                 Text(
-                    text = "Enter a Bitcoin address to check if it belongs to your wallet. This will scan the first ${ADDRESSES_TO_SCAN * 2} addresses (${ADDRESSES_TO_SCAN} receive + $ADDRESSES_TO_SCAN change).",
+                    text = "Enter a Bitcoin address to check if it belongs to your wallet. This will scan the first ${searchRange * 2} addresses ($searchRange receive + $searchRange change).",
                     modifier = Modifier.padding(16.dp),
                     style = MaterialTheme.typography.bodyMedium
                 )
@@ -99,7 +88,11 @@ fun CheckAddressScreen(
 
             SecureOutlinedTextField(
                 value = addressInput,
-                onValueChange = { addressInput = it },
+                onValueChange = {
+                    addressInput = it
+                    // The result is the checked address's, not this one's
+                    checkResult = null
+                },
                 label = { Text("Bitcoin Address") },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
@@ -164,7 +157,7 @@ fun CheckAddressScreen(
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                         Text(
-                            text = "Type: ${if (checkResult!!.isChange) "Change" else "Receive"} address",
+                            text = "Type: ${if (checkResult!!.isChange == true) "Change" else "Receive"} address",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
@@ -215,7 +208,7 @@ fun CheckAddressScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Text(
-                        text = scanProgress.ifEmpty { "Checking address..." },
+                        text = "Checking address...",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -228,24 +221,20 @@ fun CheckAddressScreen(
                         isChecking = true
                         checkResult = null
                         errorMessage = ""
-                        scanProgress = "Starting scan..."
 
                         val address = addressInput.trim()
-
-                        // FIX: Actually scan 1000 addresses as promised
-                        val match = withContext(Dispatchers.Default) {
-                            scanForAddress(wallet, address) { progress ->
-                                scanProgress = progress
-                            }
+                        val (isValid, result) = withContext(Dispatchers.Default) {
+                            val isValid = wallet.isAddressOnWalletNetwork(address)
+                            isValid to if (isValid) wallet.checkAddressBelongsToWallet(address) else null
+                        }
+                        when {
+                            !isValid -> errorMessage = "This is not a valid Bitcoin address for this wallet's network"
+                            result == null -> errorMessage = "No wallet addresses are available to check right now"
+                            result.belongs -> checkResult = result
+                            else ->
+                                errorMessage = "This address does not belong to your wallet (scanned ${searchRange * 2} addresses)"
                         }
 
-                        if (match != null) {
-                            checkResult = match
-                        } else {
-                            errorMessage = "This address does not belong to your wallet (scanned ${ADDRESSES_TO_SCAN * 2} addresses)"
-                        }
-
-                        scanProgress = ""
                         isChecking = false
                     }
                 },
@@ -256,55 +245,4 @@ fun CheckAddressScreen(
             }
         }
     }
-}
-
-/**
- * Scans receive and change addresses in batches to find a match.
- * Uses early exit for better performance when match is found.
- *
- * @param wallet The wallet to scan addresses from
- * @param targetAddress The address to search for
- * @param onProgress Callback for progress updates
- * @return The matching BitcoinAddress if found, null otherwise
- */
-private suspend fun scanForAddress(
-    wallet: Wallet,
-    targetAddress: String,
-    onProgress: suspend (String) -> Unit
-): BitcoinAddress? {
-    // Scan receive addresses first
-    for (batchStart in 0 until ADDRESSES_TO_SCAN step BATCH_SIZE) {
-        val batchEnd = minOf(batchStart + BATCH_SIZE, ADDRESSES_TO_SCAN)
-        onProgress("Scanning receive addresses ${batchStart + 1}-$batchEnd...")
-
-        val addresses = wallet.generateAddresses(
-            count = BATCH_SIZE,
-            offset = batchStart,
-            isChange = false
-        )
-
-        val match = addresses?.find { it.address.equals(targetAddress, ignoreCase = true) }
-        if (match != null) {
-            return match
-        }
-    }
-
-    // Scan change addresses
-    for (batchStart in 0 until ADDRESSES_TO_SCAN step BATCH_SIZE) {
-        val batchEnd = minOf(batchStart + BATCH_SIZE, ADDRESSES_TO_SCAN)
-        onProgress("Scanning change addresses ${batchStart + 1}-$batchEnd...")
-
-        val addresses = wallet.generateAddresses(
-            count = BATCH_SIZE,
-            offset = batchStart,
-            isChange = true
-        )
-
-        val match = addresses?.find { it.address.equals(targetAddress, ignoreCase = true) }
-        if (match != null) {
-            return match
-        }
-    }
-
-    return null
 }

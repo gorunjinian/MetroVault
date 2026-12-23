@@ -39,6 +39,13 @@
             </intent-filter>
         </activity>
 
+        <!-- zxing-android-embedded declares its own full-screen scanner. The app scans through
+             ScannerView and never opens it, so it is removed, and with it the code and
+             resources only it uses. -->
+        <activity
+            android:name="com.journeyapps.barcodescanner.CaptureActivity"
+            tools:node="remove" />
+
     </application>
 
 </manifest>

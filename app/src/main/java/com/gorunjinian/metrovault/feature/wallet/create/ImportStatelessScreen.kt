@@ -12,6 +12,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.gorunjinian.metrovault.core.ui.components.InfoCard
 import com.gorunjinian.metrovault.core.ui.components.InfoTone
 import com.gorunjinian.metrovault.core.ui.components.MetroTopBar
+import com.gorunjinian.metrovault.core.ui.components.PreV4PassphraseOption
 import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
 import kotlinx.coroutines.delay
 import kotlin.time.Duration.Companion.milliseconds
@@ -51,7 +52,7 @@ fun ImportStatelessScreen(
     // Calculate fingerprint in real-time when mnemonic, passphrase or path changes
     LaunchedEffect(
         uiState.mnemonicWords, uiState.passphrase, uiState.usePassphrase,
-        uiState.selectedDerivationPath, uiState.accountNumber
+        uiState.selectedDerivationPath, uiState.accountNumber, uiState.usePreV4Rule
     ) {
         delay(150.milliseconds)  // Debounce
         viewModel.updateRealtimeFingerprint()
@@ -120,7 +121,16 @@ fun ImportStatelessScreen(
                         fingerprint = uiState.realtimeFingerprint
                     )
                 },
-                aboveButtonContent = { StatelessWipeWarningCard() }
+                aboveButtonContent = { StatelessWipeWarningCard() },
+                passphraseNote = {
+                    if (uiState.preV4Fingerprint.isNotEmpty()) {
+                        PreV4PassphraseOption(
+                            preV4Fingerprint = uiState.preV4Fingerprint,
+                            usePreV4 = uiState.usePreV4Rule,
+                            onUsePreV4Change = { viewModel.setUsePreV4Rule(it) }
+                        )
+                    }
+                }
             )
         }
     }
