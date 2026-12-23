@@ -12,12 +12,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.gorunjinian.metrovault.domain.service.file.PsbtFileExport
 import com.gorunjinian.metrovault.feature.file.rememberSaveToFile
 import com.gorunjinian.metrovault.R
+import com.gorunjinian.metrovault.core.ui.components.InfoCard
+import com.gorunjinian.metrovault.core.ui.components.InfoTone
 import com.gorunjinian.metrovault.core.ui.components.MetroTopBar
 import com.gorunjinian.metrovault.core.ui.components.SecureOutlinedTextField
 import com.gorunjinian.metrovault.core.ui.components.SegmentedToggle
@@ -25,6 +31,7 @@ import com.gorunjinian.metrovault.core.ui.dialogs.WarningDialog
 import com.gorunjinian.metrovault.core.util.SecurityUtils
 import com.gorunjinian.metrovault.domain.service.scan.CompletedScan
 import com.gorunjinian.metrovault.feature.scan.components.ScannerView
+import com.gorunjinian.metrovault.feature.scan.textSummary
 import com.gorunjinian.metrovault.feature.transaction.SigningSubject
 import com.gorunjinian.metrovault.feature.transaction.components.QrDensityButton
 import com.gorunjinian.metrovault.feature.transaction.components.SignedPSBTDisplay
@@ -226,7 +233,7 @@ fun SignMessageScreen(
                     // A staged message-signing request awaiting the user's consent to sign. One for a
                     // key that isn't the wallet's own is shown in the warning colors, saying why.
                     val pendingSignRequest = uiState.pendingSignRequest
-                    if (uiState.pendingMessagePsbt != null || pendingSignRequest != null) {
+                    if (uiState.holdsRequest) {
                         Card(
                             colors = CardDefaults.cardColors(
                                 containerColor = if (keyWarning != null) MaterialTheme.colorScheme.errorContainer
@@ -248,39 +255,71 @@ fun SignMessageScreen(
                         }
                     }
 
-                    // Address Input with QR Scanner
-                    SecureOutlinedTextField(
-                        value = uiState.addressInput,
-                        onValueChange = { viewModel.setAddressInput(it) },
-                        label = { Text("Bitcoin Address") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        enabled = !uiState.isProcessing,
-                        trailingIcon = {
-                            IconButton(
-                                onClick = { viewModel.startScanning(MessageScanTarget.ADDRESS) },
-                                enabled = !uiState.isProcessing
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_qr_code_scanner),
-                                    contentDescription = "Scan QR"
-                                )
-                            }
-                        }
-                    )
+                    val message = uiState.messageInput
+                    val review = remember(message, uiState.holdsRequest) {
+                        MessageReview.of(message, isRequest = uiState.holdsRequest)
+                    }
 
-                    // Message Input (larger)
-                    SecureOutlinedTextField(
-                        value = uiState.messageInput,
-                        onValueChange = { viewModel.setMessageInput(it) },
-                        label = { Text("Message") },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 120.dp),
-                        minLines = 4,
-                        maxLines = 10,
-                        enabled = !uiState.isProcessing
-                    )
+                    // A request's address and message are read, not edited: Clear All drops them
+                    if (uiState.holdsRequest) {
+                        ReviewCard(label = "Bitcoin Address", text = listOf(AnnotatedString(uiState.addressInput)))
+                    } else {
+                        // Address Input with QR Scanner
+                        SecureOutlinedTextField(
+                            value = uiState.addressInput,
+                            onValueChange = { viewModel.setAddressInput(it) },
+                            label = { Text("Bitcoin Address") },
+                            modifier = Modifier.fillMaxWidth(),
+                            // Wraps, so a long address stays fully visible
+                            maxLines = 4,
+                            enabled = !uiState.isProcessing,
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = { viewModel.startScanning(MessageScanTarget.ADDRESS) },
+                                    enabled = !uiState.isProcessing
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_qr_code_scanner),
+                                        contentDescription = "Scan QR"
+                                    )
+                                }
+                            }
+                        )
+
+                        // Message Input (larger)
+                        SecureOutlinedTextField(
+                            value = uiState.messageInput,
+                            onValueChange = { viewModel.setMessageInput(it) },
+                            label = { Text("Message") },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 120.dp),
+                            minLines = 4,
+                            // Grows with the message; one that may not fit is shown whole below
+                            maxLines = MessageReview.FIELD_LINES,
+                            enabled = !uiState.isProcessing,
+                            supportingText = { Text(MessageReview.fieldNote(message)) }
+                        )
+                    }
+
+                    review.text?.let { marked ->
+                        if (review.hasHiddenParts) {
+                            InfoCard(
+                                text = "Parts of this message don't show on screen: hidden characters, or " +
+                                    "spaces and line breaks. They are marked in [brackets] below, and the " +
+                                    "signature covers them too.",
+                                tone = InfoTone.Warning,
+                                textStyle = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                        ReviewCard(
+                            label = if (uiState.holdsRequest) "Message" else "Message in full",
+                            text = marked.annotated(
+                                SpanStyle(color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                            ),
+                            footer = textSummary(message)
+                        )
+                    }
 
                     // Signature Input
                     SecureOutlinedTextField(
@@ -379,6 +418,36 @@ fun SignMessageScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Text to read before signing, whole and in a fixed-width font: it wraps and never scrolls by itself,
+ * so whatever it says is passed on the way to the Sign button. [text] comes in pieces that follow each
+ * other line by line, since one very tall `Text` is cut off (see MarkedText.annotated).
+ */
+@Composable
+private fun ReviewCard(label: String, text: List<AnnotatedString>, footer: String? = null) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Column {
+                for (piece in text) {
+                    Text(text = piece, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
+                }
+            }
+            if (footer != null) {
+                Text(
+                    text = footer,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }

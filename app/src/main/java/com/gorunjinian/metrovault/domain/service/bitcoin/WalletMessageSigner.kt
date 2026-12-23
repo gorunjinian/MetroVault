@@ -26,6 +26,13 @@ import com.gorunjinian.vaultovich.Psbt
  */
 object WalletMessageSigner {
 
+    /**
+     * The longest message signed, in UTF-16 units. The user has to be able to read all of it, so the
+     * screen shows it in full. BIP-322 leaves such a limit to the signer, recommends a few kilobytes
+     * at most, and says to sign a hash of anything very large.
+     */
+    const val MAX_MESSAGE_LENGTH = 10_000
+
     /** Result of signing a scanned BIP-322 message-signing PSBT. */
     data class SignedMessagePsbt(
         val address: String,
@@ -54,7 +61,7 @@ object WalletMessageSigner {
         format: MessageSigning.SignatureFormat,
         isSilentPayment: Boolean,
     ): Result<String> {
-        refuseSecret(message)?.let { return it }
+        refuse(message)?.let { return it }
         if (isSilentPayment) {
             return Result.failure(
                 Exception(
@@ -101,15 +108,23 @@ object WalletMessageSigner {
         message: String,
         format: MessageSigning.SignatureFormat,
     ): Result<String> {
-        refuseSecret(message)?.let { return it }
+        refuse(message)?.let { return it }
         val resolved = activeAccount(wallet)?.let { resolveRequest(it, request) }
             ?: return Result.failure(Exception("This wallet has no key to sign with at ${request.displayPath}"))
         return sign(resolved.address, message, resolved.privateKey, format)
     }
 
-    /** A failure saying why [message] is not signed, if it holds a secret ([MessageSecretCheck]). */
-    private fun refuseSecret(message: String): Result<Nothing>? =
-        MessageSecretCheck.refusal(message)?.let { Result.failure(Exception(it)) }
+    /**
+     * Why [message] is not signed, or null when it may be: it is too long to be read first
+     * ([MAX_MESSAGE_LENGTH]), or holds a secret ([MessageSecretCheck]).
+     */
+    fun refusal(message: String): String? =
+        if (message.length > MAX_MESSAGE_LENGTH) {
+            "This message is too long to review before signing: ${message.length} characters, and MetroVault " +
+                "signs up to $MAX_MESSAGE_LENGTH. Sign a hash of it instead."
+        } else MessageSecretCheck.refusal(message)
+
+    private fun refuse(message: String): Result<Nothing>? = refusal(message)?.let { Result.failure(Exception(it)) }
 
     /** The open wallet's account; null without a single-sig one, or when a lock wipes the keys meanwhile. */
     private fun activeAccount(wallet: Wallet): SeedAccount? = runCatching { wallet.getActiveAccount() }.getOrNull()
@@ -174,7 +189,7 @@ object WalletMessageSigner {
      * The request [psbt] makes on the chain [chainHash]. A PSBT without the message field is
      * a transaction for Sign PSBT, unless it is shaped like a message-signing request
      * ([MessageSigningShape]): Sign PSBT refuses that one, so the user is told what is missing
-     * rather than sent there. A request whose message holds a secret ([MessageSecretCheck]) is
+     * rather than sent there. A request whose message isn't signed ([refusal]) is
      * refused too: the scanner never looks inside a PSBT, so this is where its message is checked,
      * both before it is shown and when [signMessagePsbt] reads it again.
      *
@@ -202,7 +217,7 @@ object WalletMessageSigner {
                 )
             )
         }
-        refuseSecret(request.message)?.let { return it }
+        refuse(request.message)?.let { return it }
         return Result.success(request)
     }
 

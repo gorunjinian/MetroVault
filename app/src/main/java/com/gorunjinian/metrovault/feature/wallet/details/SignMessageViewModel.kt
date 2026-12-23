@@ -110,9 +110,13 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
         val canVerify: Boolean
             get() = addressInput.isNotBlank() && messageInput.isNotBlank() && signatureInput.isNotBlank()
 
+        /** A scanned request fills the form: its address and message are for reading, not editing. */
+        val holdsRequest: Boolean
+            get() = pendingMessagePsbt != null || pendingSignRequest != null
+
         /** Why the request waiting to be signed needs an extra confirmation, if it does. */
         val keyWarning: String?
-            get() = stagedKeyWarning.takeIf { pendingMessagePsbt != null || pendingSignRequest != null }
+            get() = stagedKeyWarning.takeIf { holdsRequest }
 
         /** What Save to File saves: the signed message PSBT. Parses, so call it off the main thread. */
         fun fileToSave(): PsbtFileExport? = signedMessagePsbt?.let(PsbtFileExport::signedPsbt)
@@ -173,7 +177,8 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
     fun setAddressInput(value: String) {
         _uiState.update {
             it.copy(
-                addressInput = value,
+                // The field wraps a long address, and so takes line breaks, which no address has
+                addressInput = value.filterNot { c -> c == '\n' || c == '\r' },
                 pendingMessagePsbt = null,
                 pendingSignRequest = null,
                 errorMessage = "",
@@ -308,7 +313,7 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
                     val request = WalletMessageSigner.messagePsbtRequest(wallet, psbt)
                     request to if (request.isSuccess) WalletMessageSigner.messagePsbtKeyWarning(wallet, psbt) else null
                 }
-                // Refused, rather than shown, when its message holds a secret (MessageSecretCheck)
+                // Refused, rather than shown, when its message isn't signed (WalletMessageSigner.refusal)
                 result.fold(
                     onSuccess = { request ->
                         _uiState.update {
@@ -386,6 +391,12 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             _uiState.update { it.copy(isProcessing = true, errorMessage = "", successMessage = "") }
             try {
+                // Before it is shown, as for a message PSBT
+                val refusal = withContext(Dispatchers.Default) { WalletMessageSigner.refusal(request.message) }
+                if (refusal != null) {
+                    _uiState.update { it.copy(errorMessage = refusal) }
+                    return@launch
+                }
                 val requested = withContext(Dispatchers.Default) {
                     WalletMessageSigner.requestedKey(wallet, request)
                 }
@@ -434,8 +445,8 @@ class SignMessageViewModel(application: Application) : AndroidViewModel(applicat
             _uiState.update { it.copy(isProcessing = true, errorMessage = "", successMessage = "") }
             try {
                 if (state.canSign && !verifyOnly) {
-                    // Each WalletMessageSigner call below refuses a message that holds a secret,
-                    // however it got into the field (MessageSecretCheck)
+                    // Each WalletMessageSigner call below refuses a message that holds a secret or is
+                    // too long to read, however it got into the field (WalletMessageSigner.refusal)
                     val pending = state.pendingMessagePsbt
                     if (pending != null) {
                         // A scanned message-signing PSBT: sign it and show the signed PSBT QR.
