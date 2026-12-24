@@ -217,6 +217,27 @@ internal val Input.isFinalized: Boolean
         this is Input.NonWitnessInput.FinalizedNonWitnessInput
 
 /**
+ * This input as the script it spends makes it. vaultovich reads one that carries only its previous
+ * transaction as a non-witness input, whatever it spends, but signs and finalizes it as a segwit one
+ * when it spends a witness program, natively or behind the redeem script the output hashes. Such an
+ * input is returned as the witness input it is signed as; any other as it is.
+ */
+internal val Input.asSpent: Input
+    get() {
+        if (this !is Input.NonWitnessInput.PartiallySignedNonWitnessInput) return this
+        val spent = PsbtUtils.spentOutput(this) ?: return this
+        val isSegwit = OutputScripts.witnessProgram(spent.publicKeyScript) != null || redeemScript?.let {
+            OutputScripts.witnessProgram(Script.write(it).byteVector()) != null &&
+                Script.write(Script.pay2sh(it)).byteVector() == spent.publicKeyScript
+        } == true
+        if (!isSegwit) return this
+        return Input.WitnessInput.PartiallySignedWitnessInput(
+            spent, inputTx, sighashType, partialSigs, derivationPaths, redeemScript, witnessScript,
+            ripemd160, sha256, hash160, hash256, taprootKeySignature, taprootDerivationPaths, taprootInternalKey, unknown
+        )
+    }
+
+/**
  * Internal data class for input signature analysis results.
  */
 internal data class InputSignatureInfo(

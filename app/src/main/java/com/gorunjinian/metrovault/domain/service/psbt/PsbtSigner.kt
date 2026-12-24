@@ -182,12 +182,17 @@ internal object PsbtSigner {
         val input = inputs[index]
         val declared = if (PsbtUtils.getInputScriptPubKey(input)?.let { Script.isPay2tr(it) } == true) {
             val internalKey = XonlyPublicKey(key.publicKey)
-            // Taproot is segwit v1, so a P2TR output always arrives as a witness input
-            (input as? Input.WitnessInput.PartiallySignedWitnessInput)?.copy(
-                taprootDerivationPaths = input.taprootDerivationPaths +
-                    (internalKey to TaprootBip32DerivationPath(leaves = emptyList(), fingerprint, key.path)),
-                taprootInternalKey = input.taprootInternalKey ?: internalKey,
-            )
+            val paths = input.taprootDerivationPaths +
+                (internalKey to TaprootBip32DerivationPath(leaves = emptyList(), fingerprint, key.path))
+            val declaredKey = input.taprootInternalKey ?: internalKey
+            when (input) {
+                is Input.WitnessInput.PartiallySignedWitnessInput ->
+                    input.copy(taprootDerivationPaths = paths, taprootInternalKey = declaredKey)
+                // With only its previous transaction, an input is read as this one whatever it spends
+                is Input.NonWitnessInput.PartiallySignedNonWitnessInput ->
+                    input.copy(taprootDerivationPaths = paths, taprootInternalKey = declaredKey)
+                else -> null // As below
+            }
         } else {
             val paths = input.derivationPaths + (key.publicKey to KeyPathWithMaster(fingerprint, key.path))
             when (input) {

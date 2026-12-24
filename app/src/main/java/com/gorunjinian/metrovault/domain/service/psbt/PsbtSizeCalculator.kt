@@ -51,15 +51,16 @@ internal object PsbtSizeCalculator {
     /**
      * Calculates input vBytes by dispatching on the input type.
      * Finalized inputs yield exact sizes; partially signed inputs use estimation
-     * with actual signature sizes where available.
+     * with actual signature sizes where available, as segwit or legacy by the script it spends
+     * ([asSpent]).
      */
     fun calculateInputVBytes(input: Input): InputSizeResult {
-        return when (input) {
-            is Input.WitnessInput.FinalizedWitnessInput -> calculateFinalizedWitnessVBytes(input)
-            is Input.NonWitnessInput.FinalizedNonWitnessInput -> calculateFinalizedVBytes(input, InputSizeResult(148.0, false))
-            is Input.FinalizedInputWithoutUtxo -> calculateFinalizedVBytes(input, InputSizeResult(68.0, true))
-            is Input.WitnessInput.PartiallySignedWitnessInput -> calculatePartialWitnessVBytes(input)
-            is Input.NonWitnessInput.PartiallySignedNonWitnessInput -> calculatePartialNonWitnessVBytes(input)
+        return when (val spent = input.asSpent) {
+            is Input.WitnessInput.FinalizedWitnessInput -> calculateFinalizedWitnessVBytes(spent)
+            is Input.NonWitnessInput.FinalizedNonWitnessInput -> calculateFinalizedVBytes(spent, InputSizeResult(148.0, false))
+            is Input.FinalizedInputWithoutUtxo -> calculateFinalizedVBytes(spent, InputSizeResult(68.0, true))
+            is Input.WitnessInput.PartiallySignedWitnessInput -> calculatePartialWitnessVBytes(spent)
+            is Input.NonWitnessInput.PartiallySignedNonWitnessInput -> calculatePartialNonWitnessVBytes(spent)
             is Input.PartiallySignedInputWithoutUtxo -> InputSizeResult(68.0, true)
         }
     }

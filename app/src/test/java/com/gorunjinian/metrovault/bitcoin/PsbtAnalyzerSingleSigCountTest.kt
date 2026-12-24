@@ -178,10 +178,9 @@ class PsbtAnalyzerSingleSigCountTest {
     }
 
     @Test
-    fun aP2wshInputWithOnlyItsPreviousTransactionCountsNone() {
-        // With PSBT_IN_NON_WITNESS_UTXO alone the input is read as a non-witness input, which keeps no
-        // witness script, so the keys the output commits to are unknown. A stranger's signature made
-        // a 2-of-2 read as a signed 1-of-1.
+    fun aP2wshInputWithoutItsWitnessScriptCountsNone() {
+        // The keys the output commits to are unknown. A stranger's signature made a 2-of-2 read as a
+        // signed 1-of-1.
         val multisig = Script.createMultiSigMofN(2, listOf(ours, stranger))
         val spend = OneInputSpend(Script.pay2wsh(multisig))
         assertEquals(0, count(spend.legacy(spend.signaturesBy(listOf(strangerKey), multisig, v0))))

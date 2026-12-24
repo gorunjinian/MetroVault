@@ -56,13 +56,21 @@ internal object FeeVerification {
 
     /** The inputs whose amount must be proven, given the inputs [signing], but is not. */
     private fun unprovenInputs(psbt: Psbt, signing: List<Int>): List<Int> {
-        if (psbt.inputs.size < 2 || signing.all { isTaprootSpend(psbt.inputs[it]) }) return emptyList()
+        if (psbt.inputs.size < 2 || signing.all { isTaprootSpend(psbt, it) }) return emptyList()
         return psbt.inputs.indices.filterNot { provesAmount(psbt, it) }
     }
 
-    /** Spends a P2TR output, so our signature for it would be a BIP-341 one (see the class comment). */
-    private fun isTaprootSpend(input: Input): Boolean =
-        input is Input.WitnessInput && runCatching { Script.isPay2tr(input.txOut.publicKeyScript) }.getOrDefault(false)
+    /**
+     * Whether input [index] spends a P2TR output, so our signature for it would be a BIP-341 one (see
+     * the class comment). The output is its witness UTXO, or the one its outpoint names in its
+     * previous transaction when it carries only that.
+     */
+    private fun isTaprootSpend(psbt: Psbt, index: Int): Boolean {
+        val input = psbt.inputs[index]
+        if (input !is Input.WitnessInput && !provesAmount(psbt, index)) return false
+        val script = PsbtUtils.getInputScriptPubKey(input) ?: return false
+        return runCatching { Script.isPay2tr(script) }.getOrDefault(false)
+    }
 
     /**
      * Whether input [index] carries the previous transaction its outpoint spends, and the amount

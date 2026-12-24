@@ -28,9 +28,9 @@ internal object PsbtAnalyzer {
      * - Missing UTXO data: never
      *
      * Then [PsbtFinalizer] must turn it into a transaction that passes standard script validation.
-     * The count can't tell whether the finalizer can build an input's script: it can't for a
-     * segwit input known only by its previous transaction, which vaultovich reads as a non-witness
-     * input that takes no witness.
+     * The count can't tell that: it goes by the signatures, and not by what else the input carries,
+     * such as a redeem script its output has no use for, or by silent payment outputs whose scripts
+     * don't check out.
      */
     fun canFinalize(psbt: Psbt): Boolean =
         psbt.inputs.indices.all { index ->
@@ -206,9 +206,9 @@ internal object PsbtAnalyzer {
      */
     fun analyzeInputSignatures(psbt: Psbt, index: Int): InputSignatureInfo {
         val input = psbt.inputs.getOrNull(index) ?: return InputSignatureInfo(false, 1, 1, 0)
-        val claimed = when (input) {
-            is Input.WitnessInput.PartiallySignedWitnessInput -> input.witnessScript
-            is Input.NonWitnessInput.PartiallySignedNonWitnessInput -> input.redeemScript
+        val claimed = when (val spent = input.asSpent) {
+            is Input.WitnessInput.PartiallySignedWitnessInput -> spent.witnessScript
+            is Input.NonWitnessInput.PartiallySignedNonWitnessInput -> spent.redeemScript
             else -> null
         }?.let(MultisigScript::of)
         // A multisig script the output doesn't hash says nothing about who must sign: a coordinator
