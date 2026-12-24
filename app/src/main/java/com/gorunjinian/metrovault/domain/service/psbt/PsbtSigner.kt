@@ -3,7 +3,6 @@ package com.gorunjinian.metrovault.domain.service.psbt
 import com.gorunjinian.metrovault.core.logging.AppLog
 import com.gorunjinian.metrovault.data.model.InputSigningRefusal
 import com.gorunjinian.metrovault.domain.service.bitcoin.SeedAccount
-import com.gorunjinian.metrovault.domain.service.bitcoin.onOtherNetwork
 import com.gorunjinian.vaultovich.Input
 import com.gorunjinian.vaultovich.KeyPathWithMaster
 import com.gorunjinian.vaultovich.Psbt
@@ -11,6 +10,7 @@ import com.gorunjinian.vaultovich.Script
 import com.gorunjinian.vaultovich.SignPolicy
 import com.gorunjinian.vaultovich.TaprootBip32DerivationPath
 import com.gorunjinian.vaultovich.XonlyPublicKey
+import com.gorunjinian.vaultovich.silentpayments.hasSilentPaymentTweak
 import com.gorunjinian.vaultovich.utils.Either
 
 /**
@@ -33,8 +33,7 @@ internal object PsbtSigner {
      *   an exception gives, cannot tell apart.
      * @param scope Which inputs this session may sign, and with which keys. Every key resolved for
      *   an input is checked against it before that input is signed; an input it declines is
-     *   refused with its reason, and the others are still signed. An input that spends a received
-     *   silent payment is skipped, as the receive pre-stage signs it. A single-sig wallet passes its
+     *   refused with its reason, and the others are still signed. A single-sig wallet passes its
      *   own (`WalletSigningService.signSingleSig`). Null signs with any key the resolution finds:
      *   a multisig wallet's inputs are checked by `MultisigChangeValidator` before and after
      *   signing, and Sign Message signs with the key a message request names.
@@ -95,7 +94,13 @@ internal object PsbtSigner {
             // us. Without this skip, the address lookup would still match one of ours and
             // `Psbt.sign` would decline it as "already finalized" — which the UI would then report
             // as a partial signature on a transaction that is in fact complete.
-            if (input.isFinalized || scope?.isReceivedSilentPayment(input) == true) return@forEachIndexed
+            if (input.isFinalized) return@forEachIndexed
+            // An input that spends a received silent payment (it carries PSBT_IN_SP_TWEAK) is not
+            // this signer's, whatever the scope: only the wallet's spend key signs it, and
+            // `signSingleSig`'s receive pre-stage has done so before calling this. Trying the key
+            // the PSBT declares for it would end in a refusal, which withholds that signature. A
+            // multisig wallet never gets here with one (`MultisigChangeValidator`).
+            if (input.hasSilentPaymentTweak) return@forEachIndexed
 
             val declaredKey = keys.declared(input)
             val declared = declaredKey?.let { signWith(it, index, signedPsbt) }
@@ -177,12 +182,17 @@ internal object PsbtSigner {
         val input = inputs[index]
         val declared = if (PsbtUtils.getInputScriptPubKey(input)?.let { Script.isPay2tr(it) } == true) {
             val internalKey = XonlyPublicKey(key.publicKey)
-            // Taproot is segwit v1, so a P2TR output always arrives as a witness input
-            (input as? Input.WitnessInput.PartiallySignedWitnessInput)?.copy(
-                taprootDerivationPaths = input.taprootDerivationPaths +
-                    (internalKey to TaprootBip32DerivationPath(leaves = emptyList(), fingerprint, key.path)),
-                taprootInternalKey = input.taprootInternalKey ?: internalKey,
-            )
+            val paths = input.taprootDerivationPaths +
+                (internalKey to TaprootBip32DerivationPath(leaves = emptyList(), fingerprint, key.path))
+            val declaredKey = input.taprootInternalKey ?: internalKey
+            when (input) {
+                is Input.WitnessInput.PartiallySignedWitnessInput ->
+                    input.copy(taprootDerivationPaths = paths, taprootInternalKey = declaredKey)
+                // With only its previous transaction, an input is read as this one whatever it spends
+                is Input.NonWitnessInput.PartiallySignedNonWitnessInput ->
+                    input.copy(taprootDerivationPaths = paths, taprootInternalKey = declaredKey)
+                else -> null // As below
+            }
         } else {
             val paths = input.derivationPaths + (key.publicKey to KeyPathWithMaster(fingerprint, key.path))
             when (input) {

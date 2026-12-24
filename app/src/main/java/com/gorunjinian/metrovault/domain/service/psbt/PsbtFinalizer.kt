@@ -41,7 +41,7 @@ internal object PsbtFinalizer {
 
     /** [psbt] with input [index] finalized from the signatures it has in [signed]. */
     private fun finalizeInput(signed: Psbt, psbt: Psbt, index: Int): Either<String, Psbt> {
-        val input = signed.inputs[index]
+        val input = signed.inputs[index].asSpent
         // BIP-174: "If the input has a PSBT_IN_SIGHASH_TYPE field, the Input Finalizer must
         // fail to finalize that input if any signature does not match the specified sighash type"
         if (PsbtSignatureVerifier.hasSignatureOfAnotherSighashType(input)) {

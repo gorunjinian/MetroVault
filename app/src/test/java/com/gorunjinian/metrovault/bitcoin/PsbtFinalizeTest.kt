@@ -214,17 +214,17 @@ class PsbtFinalizeTest {
     )
 
     @Test
-    fun aSegwitInputKnownOnlyByItsPreviousTransactionIsNotFinalizable() {
-        // vaultovich reads it as a non-witness input, which can't be given a witness. The count
-        // still shows its valid signature (PsbtAnalyzerSignatureCountTest), but the view would only fail.
+    fun aSegwitInputKnownOnlyByItsPreviousTransactionIsFinalizable() {
+        // vaultovich reads it as a non-witness input, but it takes a witness all the same
+        // (PreviousTransactionOnlyInputTest covers every script type)
         val nested = Script.pay2wpkh(ours)
         val nestedSegwit = legacyPsbt(Script.pay2sh(nested), nested).let { it.withPartialSigs(mapOf(ours to keyHashSignature(it))) }
         assertEquals(1, count(nestedSegwit))
-        assertFalse(PsbtAnalyzer.canFinalize(nestedSegwit))
+        assertTrue(PsbtAnalyzer.canFinalize(nestedSegwit))
 
         val nativeSegwit = legacyPsbt(Script.pay2wpkh(ours)).let { it.withPartialSigs(mapOf(ours to keyHashSignature(it))) }
         assertEquals(1, count(nativeSegwit))
-        assertFalse(PsbtAnalyzer.canFinalize(nativeSegwit))
+        assertTrue(PsbtAnalyzer.canFinalize(nativeSegwit))
     }
 
     @Test

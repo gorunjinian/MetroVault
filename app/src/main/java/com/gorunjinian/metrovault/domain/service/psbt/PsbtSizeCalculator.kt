@@ -51,15 +51,16 @@ internal object PsbtSizeCalculator {
     /**
      * Calculates input vBytes by dispatching on the input type.
      * Finalized inputs yield exact sizes; partially signed inputs use estimation
-     * with actual signature sizes where available.
+     * with actual signature sizes where available, as segwit or legacy by the script it spends
+     * ([asSpent]).
      */
     fun calculateInputVBytes(input: Input): InputSizeResult {
-        return when (input) {
-            is Input.WitnessInput.FinalizedWitnessInput -> calculateFinalizedWitnessVBytes(input)
-            is Input.NonWitnessInput.FinalizedNonWitnessInput -> calculateFinalizedNonWitnessVBytes(input)
-            is Input.FinalizedInputWithoutUtxo -> calculateFinalizedWithoutUtxoVBytes(input)
-            is Input.WitnessInput.PartiallySignedWitnessInput -> calculatePartialWitnessVBytes(input)
-            is Input.NonWitnessInput.PartiallySignedNonWitnessInput -> calculatePartialNonWitnessVBytes(input)
+        return when (val spent = input.asSpent) {
+            is Input.WitnessInput.FinalizedWitnessInput -> calculateFinalizedWitnessVBytes(spent)
+            is Input.NonWitnessInput.FinalizedNonWitnessInput -> calculateFinalizedVBytes(spent, InputSizeResult(148.0, false))
+            is Input.FinalizedInputWithoutUtxo -> calculateFinalizedVBytes(spent, InputSizeResult(68.0, true))
+            is Input.WitnessInput.PartiallySignedWitnessInput -> calculatePartialWitnessVBytes(spent)
+            is Input.NonWitnessInput.PartiallySignedNonWitnessInput -> calculatePartialNonWitnessVBytes(spent)
             is Input.PartiallySignedInputWithoutUtxo -> InputSizeResult(68.0, true)
         }
     }
@@ -67,12 +68,14 @@ internal object PsbtSizeCalculator {
     // ---- Finalized inputs: exact sizes from serialized data ----
 
     /**
-     * Computes exact vBytes for a finalized SegWit input from its scriptSig and witness data.
+     * Computes exact vBytes for a finalized SegWit input from its scriptSig and witness data. The
+     * witness is null when the PSBT has only a final scriptSig next to the witness UTXO; it then
+     * counts as the empty one the transaction would carry.
      */
     private fun calculateFinalizedWitnessVBytes(input: Input.WitnessInput.FinalizedWitnessInput): InputSizeResult {
         return try {
             val scriptSigSize = input.scriptSig?.let { Script.write(it).size } ?: 0
-            val witnessSize = ScriptWitness.write(input.scriptWitness).size
+            val witnessSize = ScriptWitness.write(input.scriptWitness ?: ScriptWitness.empty).size
             val baseSize = 36 + varIntSize(scriptSigSize.toLong()) + scriptSigSize + 4
             val weight = 4 * baseSize + witnessSize
             InputSizeResult(weight / 4.0, true)
@@ -82,23 +85,12 @@ internal object PsbtSizeCalculator {
     }
 
     /**
-     * Computes exact vBytes for a finalized legacy input from its scriptSig.
+     * Computes exact vBytes for a finalized input that has no witness UTXO to say it is SegWit: its
+     * witness data does. One with only its previous transaction can spend either kind of output.
+     *
+     * @param fallback The size when the final scripts can't be written
      */
-    private fun calculateFinalizedNonWitnessVBytes(input: Input.NonWitnessInput.FinalizedNonWitnessInput): InputSizeResult {
-        return try {
-            val scriptSigSize = Script.write(input.scriptSig).size
-            val totalSize = 36 + varIntSize(scriptSigSize.toLong()) + scriptSigSize + 4
-            InputSizeResult(totalSize.toDouble(), false)
-        } catch (_: Exception) {
-            InputSizeResult(148.0, false)
-        }
-    }
-
-    /**
-     * Computes exact vBytes for a finalized input without UTXO data.
-     * Determines SegWit status from the presence of witness data.
-     */
-    private fun calculateFinalizedWithoutUtxoVBytes(input: Input.FinalizedInputWithoutUtxo): InputSizeResult {
+    private fun calculateFinalizedVBytes(input: Input, fallback: InputSizeResult): InputSizeResult {
         return try {
             val scriptSigSize = input.scriptSig?.let { Script.write(it).size } ?: 0
             val witness = input.scriptWitness
@@ -113,7 +105,7 @@ internal object PsbtSizeCalculator {
                 InputSizeResult(totalSize.toDouble(), false)
             }
         } catch (_: Exception) {
-            InputSizeResult(68.0, true)
+            fallback
         }
     }
 

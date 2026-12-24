@@ -9,7 +9,6 @@ import com.gorunjinian.metrovault.domain.service.psbt.DeclaredKeys
 import com.gorunjinian.metrovault.domain.service.psbt.InputKey
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtUtils
 import com.gorunjinian.metrovault.domain.service.psbt.isFinalized
-import com.gorunjinian.metrovault.domain.service.psbt.hasSilentPaymentTweak
 import com.gorunjinian.vaultovich.Descriptor
 import com.gorunjinian.vaultovich.Input
 import com.gorunjinian.vaultovich.KeyPath
@@ -17,6 +16,7 @@ import com.gorunjinian.vaultovich.MultisigAccount
 import com.gorunjinian.vaultovich.OutputOwnership
 import com.gorunjinian.vaultovich.Psbt
 import com.gorunjinian.vaultovich.verifyOutput
+import com.gorunjinian.vaultovich.silentpayments.hasSilentPaymentTweak
 import com.gorunjinian.vaultovich.silentpayments.isSilentPaymentOutput
 
 /**
@@ -82,8 +82,8 @@ class MultisigChangeValidator(
         data class UntrackedIndex(val outputIndex: Int) : Result
         /**
          * Input at [inputIndex] carries `PSBT_IN_SP_TWEAK`, as a spend of a received silent payment
-         * does. Only a silent-payment wallet signs those, with its own spend key; vaultovich would
-         * sign it with whatever key matched plus the coordinator's tweak.
+         * does. Only a silent-payment wallet signs those, with its own spend key. The signer skips
+         * such an input, so without this the rest of the PSBT would be signed with no reason given.
          */
         data class SilentPaymentTweak(val inputIndex: Int) : Result
         /**

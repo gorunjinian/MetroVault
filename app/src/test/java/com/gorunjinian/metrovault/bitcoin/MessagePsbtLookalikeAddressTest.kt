@@ -24,10 +24,9 @@ import java.io.ByteArrayOutputStream
 import java.util.Base64
 
 /**
- * Sign Message shows the address a scanned BIP-322 message PSBT signs for. vaultovich names it
- * by the `to_spend` script's shape, so a script that only looks like one of the wallet's
- * addresses, here with an `OP_PUSHDATA1` where the template has a direct push, was shown as that
- * address. It is refused before anything is shown.
+ * Sign Message shows the address a scanned BIP-322 message PSBT signs for. A `to_spend` script that
+ * only looks like one of the wallet's addresses, here with an `OP_PUSHDATA1` where the template has
+ * a direct push, is not that address's. It is refused before anything is shown.
  */
 class MessagePsbtLookalikeAddressTest {
 
@@ -69,17 +68,10 @@ class MessagePsbtLookalikeAddressTest {
         // OP_0 OP_PUSHDATA1 0x14 <hash160>: not a witness program, so anyone can spend it
         val lookalike = bytes(byteArrayOf(0x00, 0x4c, 0x14), receiveKey.hash160())
         val request = messageRequest(lookalike)
-        assertEquals(
-            "premise: vaultovich names the wallet's own address for it",
-            Bip322.MessagePsbtRequest(address, message), Bip322.parseMessagePsbt(request, chain)
-        )
 
         val refused = WalletMessageSigner.messagePsbtRequest(request, chain)
         assertTrue("shown as $address: $refused", refused.isFailure)
-        assertTrue(
-            refused.exceptionOrNull()?.message,
-            refused.exceptionOrNull()?.message.orEmpty().contains("non-standard script (${lookalike.toHex()})")
-        )
+        assertEquals("The BIP-322 message PSBT pays an unrecognized address", refused.exceptionOrNull()?.message)
     }
 
     @Test
@@ -87,7 +79,6 @@ class MessagePsbtLookalikeAddressTest {
         // OP_1 OP_PUSHDATA1 0x20 <32 bytes>
         val program = receiveKey.value.toByteArray().copyOfRange(1, 33)
         val request = messageRequest(bytes(byteArrayOf(0x51, 0x4c, 0x20), program))
-        assertTrue("premise: vaultovich names an address for it", Bip322.parseMessagePsbt(request, chain) != null)
 
         assertTrue(WalletMessageSigner.messagePsbtRequest(request, chain).isFailure)
     }

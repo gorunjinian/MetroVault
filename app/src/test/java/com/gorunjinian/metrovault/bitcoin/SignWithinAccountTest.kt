@@ -330,6 +330,48 @@ class SignWithinAccountTest {
         assertEquals(listOf(0), (lookedUp as Either.Right).value.addressLookupInputIndices)
     }
 
+    /** [spend] with its input carrying only the previous transaction, which is how vaultovich reads any such input. */
+    private fun previousTransactionOnly(spend: Pair<Transaction, Input>): Pair<Transaction, Input> {
+        val (prevTx, input) = spend
+        return prevTx to Input.NonWitnessInput.PartiallySignedNonWitnessInput(
+            prevTx, 0, null, emptyMap(), input.derivationPaths, input.redeemScript, emptySet(), emptySet(), emptySet(), emptySet(),
+            input.unknown, input.witnessScript, null, input.taprootDerivationPaths, input.taprootInternalKey
+        )
+    }
+
+    @Test
+    fun segwitInputsWithOnlyTheirPreviousTransactionAreHeldToTheSameScope() {
+        for ((account, own, foreign) in listOf(
+            Triple("m/84'/0'/0'", p2wpkhSpend("m/84'/0'/0'/0/3"), "m/84'/0'/1'/0/0" to p2wpkhSpend("m/84'/0'/1'/0/0")),
+            Triple("m/86'/0'/0'", p2trSpend("m/86'/0'/0'/0/3"), "m/86'/0'/1'/0/0" to p2trSpend("m/86'/0'/1'/0/0")),
+        )) {
+            assertEquals(account, listOf(0), signedInputs(sign(psbt(previousTransactionOnly(own)), account)))
+            assertRefused(account, sign(psbt(previousTransactionOnly(foreign.second)), account), foreign.first)
+        }
+        val path = "m/84'/0'/0'/0/0"
+        val witnessScript = Script.createMultiSigMofN(1, listOf(key(path)))
+        val prevTx = prevTx(Script.pay2wsh(witnessScript))
+        val multisig = prevTx to witnessInput(prevTx, claim(path), witnessScript = witnessScript)
+        assertRefused("P2WSH", sign(psbt(previousTransactionOnly(multisig))), path)
+    }
+
+    @Test
+    fun aTaprootInputFoundByItsAddressDeclaresTheKeyThatSigned() {
+        // BIP-371: the x-only internal key and its derivation, however the input carries its output
+        val path = "m/86'/0'/0'/1/2"
+        val internalKey = XonlyPublicKey(key(path))
+        val prevTx = p2trSpend(path).first
+        for ((label, input) in listOf("both" to witnessInput(prevTx, emptyMap()), "previous transaction" to legacyInput(prevTx, emptyMap()))) {
+            val result = sign(psbt(prevTx to input), "m/86'/0'/0'")
+            assertEquals("$label: $result", listOf(0), signedInputs(result))
+            val success = (result as Either.Right).value
+            assertEquals(label, listOf(0), success.addressLookupInputIndices)
+            assertEquals(label, internalKey, success.psbt.inputs[0].taprootInternalKey)
+            assertEquals(label, mapOf(internalKey to TaprootBip32DerivationPath(emptyList(), fingerprint, KeyPath(path))), success.psbt.inputs[0].taprootDerivationPaths)
+            assertTrue(label, success.psbt.inputs[0].derivationPaths.isEmpty())
+        }
+    }
+
     @Test
     fun aReceivedSilentPaymentIsStillSignedWhenThePsbtDeclaresTheSpendKey() {
         // signSingleSig's receive pre-stage signs the input with the spend key and the tweak. The
@@ -349,6 +391,42 @@ class SignWithinAccountTest {
         val result = sign(preSigned, accountPath, acceptNothingToSign = true)
         assertEquals("$result", listOf(0), signedInputs(result))
         assertEquals(emptyList<InputSigningRefusal>(), refusals(result))
+    }
+
+    @Test
+    fun aMessageForAReceivedSilentPaymentIsSignedWhenThePsbtDeclaresTheSpendKey() {
+        // Sign Message passes no scope, so the signer must leave the input to the receive pre-stage
+        // on its own: vaultovich refuses to sign one with a key it isn't told is the spend key
+        val accountPath = "m/352'/1'/0'"
+        val spendPath = "$accountPath/0'/0"
+        val spendKey = master.derivePrivateKey(KeyPath(spendPath)).privateKey
+        val tweak = ByteVector32("0303030303030303030303030303030303030303030303030303030303030303")
+        val message = "This payment is mine."
+        val toSpend = Bip322.toSpend(ByteVector(Script.write(Script.pay2tr((spendKey + PrivateKey(tweak)).xOnlyPublicKey()))), message)
+        val request = Psbt(
+            Global(2, Bip322.toSign(toSpend), emptyList(), listOf(DataEntry(ByteVector(byteArrayOf(Bip322.PSBT_GLOBAL_GENERIC_SIGNED_MESSAGE)), ByteVector(message.encodeToByteArray()))), fallbackLocktime = 0L),
+            listOf(
+                Input.WitnessInput.PartiallySignedWitnessInput(
+                    toSpend.txOut[0], null, null, emptyMap(), emptyMap(), null, null,
+                    emptySet(), emptySet(), emptySet(), emptySet(), null,
+                    mapOf(XonlyPublicKey(spendKey.publicKey()) to TaprootBip32DerivationPath(emptyList(), fingerprint, KeyPath(spendPath))),
+                    null, listOf(DataEntry(ByteVector("20"), ByteVector(tweak.toByteArray())))
+                )
+            ),
+            listOf(Output.UnspecifiedOutput(emptyMap(), null, emptyMap(), emptyList()))
+        )
+        val chain = Block.Testnet4GenesisBlock.hash
+        val shown = Bip322.parseMessagePsbt(request, chain)
+        assertNotNull("premise: a real BIP-322 message request", shown)
+        val preSigned = (SilentPaymentReceiveSigner.signTweakedInputs(request, spendKey) as Either.Right).value
+
+        val signed = sign(preSigned, accountPath, messageSigning = true, acceptNothingToSign = true)
+        assertEquals("$signed", emptyList<InputSigningRefusal>(), refusals(signed))
+        val signature = Bip322.signatureFromSignedMessagePsbt((signed as Either.Right).value.psbt)!!
+        assertTrue(Bip322.verifySimple(shown!!.address, shown.message, signature, chain))
+
+        // The signer itself signs nothing for such an input, whatever key it declares
+        assertEquals(emptyList<Int>(), signedInputs(sign(request, accountPath, messageSigning = true)))
     }
 
     @Test

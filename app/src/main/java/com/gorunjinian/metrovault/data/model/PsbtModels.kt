@@ -315,6 +315,9 @@ sealed class InputSigningRefusal {
             is UpdateFailure.SighashSingleWithoutMatchingOutput -> SighashSingleWithoutOutput(inputIndex)
             is UpdateFailure.KeyDoesNotMatchInput -> KeyMismatch(inputIndex)
             is UpdateFailure.SilentPaymentRuleViolation -> SilentPaymentRule(inputIndex, failure.reason)
+            is UpdateFailure.SilentPaymentOutputsNotVerified -> SilentPaymentRule(inputIndex, failure.reason)
+            is UpdateFailure.SilentPaymentSpendKeyRequired ->
+                Other(inputIndex, "it spends a received silent payment, which only that silent payment wallet can sign.")
             is UpdateFailure.CannotSignInput -> Other(inputIndex, failure.reason)
             is UpdateFailure.InvalidWitnessUtxo -> Other(inputIndex, failure.reason)
             is UpdateFailure.InvalidNonWitnessUtxo -> Other(inputIndex, failure.reason)

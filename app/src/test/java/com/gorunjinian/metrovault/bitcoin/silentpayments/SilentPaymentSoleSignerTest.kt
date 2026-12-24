@@ -117,7 +117,7 @@ class SilentPaymentSoleSignerTest {
 
     @Test
     fun aFinalizedP2shP2wpkhInputIsRefusedNotSkipped() {
-        // vaultovich keeps a finalized input's redeem script only in its scriptSig, so it reads as
+        // A finalizer leaves the redeem script only in the scriptSig (BIP-174), so the input reads as
         // ineligible, but receivers count it
         val redeem = Script.pay2wpkh(other.publicKey)
         val coin = Coin(Script.write(Script.pay2sh(redeem)).byteVector(), 30_000, 3)
@@ -251,9 +251,9 @@ class SilentPaymentSoleSignerTest {
     }
 
     // ========== Scripts that only look standard ==========
-    // vaultovich classifies a script by how many bytes a push carries, not by the opcode that pushes
-    // them, so these read as P2WPKH, P2PKH, P2SH-P2WPKH and P2TR with the wallet's own keys. BIP-352
-    // receivers match the exact templates and skip them, so their keys must not enter the sum.
+    // These push the wallet's own keys as P2WPKH, P2PKH, P2SH-P2WPKH and P2TR do, but with a longer
+    // opcode than needed. BIP-352 receivers match the exact templates and skip them, so their keys
+    // must not enter the sum.
 
     /** [hex] bytes, then [bytes], then [suffix] bytes. */
     private fun script(hex: String, bytes: ByteArray, suffix: String = "") =
@@ -303,19 +303,22 @@ class SilentPaymentSoleSignerTest {
 
     @Test
     fun anInputWhoseScriptOnlyLooksLikeP2trIsRefused() {
-        // OP_1 OP_PUSHDATA1 0x20 <the wallet's taproot output key>. Every input reads as taproot, so
-        // no previous transactions are asked for
-        val inputs = (0..1).map { i ->
+        // OP_1 OP_PUSHDATA1 0x20 <the wallet's taproot output key>
+        fun inputs(withPrevTx: Boolean) = (0..1).map { i ->
             val internal = taprootKey(i).publicKey.xOnly()
             val outputKey = internal.outputKey(Crypto.TaprootTweak.NoScriptTweak).first
             val spk = if (i == 0) Script.write(Script.pay2tr(outputKey)).byteVector() else script("514c20", outputKey.value.toByteArray())
             val coin = Coin(spk, 30_000, 23 + i)
             Input.WitnessInput.PartiallySignedWitnessInput(
-                coin.txOut, null, null, emptyMap(), emptyMap(), null, null, emptySet(), emptySet(), emptySet(), emptySet(), null,
+                coin.txOut, if (withPrevTx) coin.prevTx else null, null, emptyMap(), emptyMap(), null, null, emptySet(), emptySet(), emptySet(), emptySet(), null,
                 mapOf(internal to TaprootBip32DerivationPath(emptyList(), fingerprint, KeyPath("m/86'/1'/0'/0/$i"))), internal, emptyList()
             ) to coin.outPoint
         }
-        assertEquals(SilentPaymentError.InputNotOurs(inputs[1].second.toString()), refusal(resolve(psbt(inputs))))
+        val proven = inputs(withPrevTx = true)
+        assertEquals(SilentPaymentError.InputNotOurs(proven[1].second.toString()), refusal(resolve(psbt(proven))))
+        // It is no taproot input either, so without previous transactions the scripts are unproven
+        val unproven = inputs(withPrevTx = false)
+        assertEquals(SilentPaymentError.InputScriptUnproven(unproven[0].second.toString()), refusal(resolve(psbt(unproven))))
     }
 
     @Test

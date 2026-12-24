@@ -21,13 +21,9 @@ import com.gorunjinian.vaultovich.ScriptElt
 import com.gorunjinian.vaultovich.ScriptType
 import com.gorunjinian.vaultovich.XonlyPublicKey
 import com.gorunjinian.vaultovich.byteVector
-import com.gorunjinian.vaultovich.silentpayments.Bip374Fields
 import com.gorunjinian.vaultovich.silentpayments.SilentPaymentSpending
+import com.gorunjinian.vaultovich.silentpayments.hasSilentPaymentTweak
 import com.gorunjinian.vaultovich.silentpayments.silentPaymentTweak
-
-/** Whether this input spends a received silent payment; a malformed tweak counts as one. */
-internal val Input.hasSilentPaymentTweak: Boolean
-    get() = unknown.any { it.key.size() == 1 && it.key[0] == Bip374Fields.PSBT_IN_SP_TWEAK }
 
 /** Input [inputIndex] needs the key at [keyPath] below the master key with this [fingerprint]. */
 internal data class InputKey(val inputIndex: Int, val fingerprint: Long, val keyPath: KeyPath)

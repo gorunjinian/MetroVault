@@ -6,6 +6,7 @@ import com.gorunjinian.metrovault.domain.service.bitcoin.SeedAccount
 import com.gorunjinian.vaultovich.ScriptType
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtKeyResolver
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtSigner
+import com.gorunjinian.metrovault.domain.service.psbt.PsbtUtils
 import com.gorunjinian.metrovault.domain.service.util.BitcoinUtils
 import com.gorunjinian.vaultovich.ByteVector
 import com.gorunjinian.vaultovich.ByteVector32
@@ -40,6 +41,7 @@ import com.gorunjinian.vaultovich.byteVector
 import com.gorunjinian.vaultovich.utils.Either
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -349,11 +351,22 @@ class TaprootPsbtSigningTest {
 
     /** Success must never be gated on 0x18 — the scriptPubKey remains the sole authority. */
     @Test
-    fun malformedMerkleRootDoesNotBlockAValidKeyPathSpend() {
+    fun aMerkleRootTheOutputDoesNotCommitToDoesNotBlockAValidKeyPathSpend() {
         val master = DeterministicWallet.generate(highBitSeed)
-        val signed = buildBip86Psbt(master, merkleRoot = ByteVector.empty).sign(signingKeyOf(master), 0)
+        val signed = buildBip86Psbt(master, merkleRoot = ByteVector("ab".repeat(32))).sign(signingKeyOf(master), 0)
 
         assertTrue("a plain BIP-86 output must still sign: $signed", signed is Either.Right)
+    }
+
+    /** BIP-174: a PSBT with a field that doesn't match its format is invalid, so none of it is read. */
+    @Test
+    fun aPsbtWithAMalformedMerkleRootIsNotRead() {
+        val psbt = buildBip86Psbt(DeterministicWallet.generate(highBitSeed))
+        val input = psbt.inputs[0] as Input.WitnessInput.PartiallySignedWitnessInput
+        for (length in listOf(0, 31, 33)) {
+            val malformed = psbt.copy(inputs = listOf(input.copy(unknown = listOf(DataEntry(ByteVector("18"), ByteVector(ByteArray(length)))))))
+            assertNull("$length bytes", PsbtUtils.readPsbt(Psbt.write(malformed).toByteArray()))
+        }
     }
 
     /** A key the PSBT declares only for script paths (tapleaf hashes attached) gets its own reason. */
