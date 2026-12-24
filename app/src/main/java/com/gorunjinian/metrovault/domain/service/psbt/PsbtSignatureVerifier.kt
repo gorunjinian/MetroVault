@@ -132,7 +132,7 @@ internal object PsbtSignatureVerifier {
 
     /**
      * Whether input [index] of [psbt] spends a P2TR output and carries a valid key-path signature
-     * for it (BIP-341). vaultovich reads PSBT_IN_TAP_KEY_SIG from any witness input and checks only
+     * for it (BIP-341). vaultovich reads PSBT_IN_TAP_KEY_SIG from any input and checks only
      * its length; BIP-371 defines it "for key path spending a Taproot output". The signature hash
      * commits to every spent output, so all of them must be known.
      */

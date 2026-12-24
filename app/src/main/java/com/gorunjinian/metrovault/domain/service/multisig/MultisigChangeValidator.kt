@@ -9,7 +9,6 @@ import com.gorunjinian.metrovault.domain.service.psbt.DeclaredKeys
 import com.gorunjinian.metrovault.domain.service.psbt.InputKey
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtUtils
 import com.gorunjinian.metrovault.domain.service.psbt.isFinalized
-import com.gorunjinian.metrovault.domain.service.psbt.hasSilentPaymentTweak
 import com.gorunjinian.vaultovich.Descriptor
 import com.gorunjinian.vaultovich.Input
 import com.gorunjinian.vaultovich.KeyPath
@@ -17,6 +16,7 @@ import com.gorunjinian.vaultovich.MultisigAccount
 import com.gorunjinian.vaultovich.OutputOwnership
 import com.gorunjinian.vaultovich.Psbt
 import com.gorunjinian.vaultovich.verifyOutput
+import com.gorunjinian.vaultovich.silentpayments.hasSilentPaymentTweak
 import com.gorunjinian.vaultovich.silentpayments.isSilentPaymentOutput
 
 /**

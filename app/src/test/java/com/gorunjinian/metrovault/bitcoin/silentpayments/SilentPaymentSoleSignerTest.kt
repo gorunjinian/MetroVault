@@ -117,7 +117,7 @@ class SilentPaymentSoleSignerTest {
 
     @Test
     fun aFinalizedP2shP2wpkhInputIsRefusedNotSkipped() {
-        // vaultovich keeps a finalized input's redeem script only in its scriptSig, so it reads as
+        // A finalizer leaves the redeem script only in the scriptSig (BIP-174), so the input reads as
         // ineligible, but receivers count it
         val redeem = Script.pay2wpkh(other.publicKey)
         val coin = Coin(Script.write(Script.pay2sh(redeem)).byteVector(), 30_000, 3)

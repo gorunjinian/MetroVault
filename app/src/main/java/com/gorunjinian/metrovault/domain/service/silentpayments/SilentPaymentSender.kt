@@ -1,7 +1,6 @@
 package com.gorunjinian.metrovault.domain.service.silentpayments
 
 import com.gorunjinian.metrovault.core.logging.AppLog
-import com.gorunjinian.metrovault.domain.service.bitcoin.OutputScripts
 import com.gorunjinian.metrovault.domain.service.bitcoin.SeedAccount
 import com.gorunjinian.metrovault.data.model.InputSigningRefusal
 import com.gorunjinian.metrovault.data.model.SilentPaymentError
@@ -10,7 +9,6 @@ import com.gorunjinian.metrovault.domain.service.psbt.PsbtKeyResolver
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtUtils
 import com.gorunjinian.metrovault.domain.service.psbt.isFinalized
 import com.gorunjinian.metrovault.domain.service.psbt.SingleSigSigningScope
-import com.gorunjinian.vaultovich.ByteVector
 import com.gorunjinian.vaultovich.DataEntry
 import com.gorunjinian.vaultovich.Input
 import com.gorunjinian.vaultovich.Psbt
@@ -123,9 +121,9 @@ internal object SilentPaymentSender {
         // 4-6. Classify inputs, resolve their private keys, collect the eligible ones. As the sole
         // signer, MetroVault refuses any input it does not sign and add to the sum itself: one it
         // skipped could still be one a receiver counts, such as a P2WPKH coin declared as something
-        // else, or a finalized P2SH-P2WPKH input whose redeem script is only in its scriptSig. It
-        // also refuses one whose script only has the shape of the kind it is classified as
-        // (isStandardScript): receivers don't count that one, so its key must not be summed either.
+        // else, or a finalized P2SH-P2WPKH input whose redeem script is only in its scriptSig. A
+        // script that only has the shape of an eligible one, with a longer push than needed, is
+        // ineligible: receivers match the exact templates, so its key must not be summed.
         val keys = PsbtKeyResolver(psbt, account)
         val eligibleKeys = mutableListOf<EligibleInputKey>()
         val outsideWallet = mutableListOf<InputSigningRefusal>()
@@ -142,8 +140,8 @@ internal object SilentPaymentSender {
             val kind = kinds[index]
             val outPoint = psbt.global.tx.txIn[index].outPoint
             val outpoint = outPoint.toString()
-            if (input.isFinalized || kind == SpInputKind.INELIGIBLE || !isStandardScript(kind, scriptPubKey, redeemScript)) {
-                AppLog.w(TAG) { "Input $index is finalized, non-standard, or not one this wallet signs" }
+            if (input.isFinalized || kind == SpInputKind.INELIGIBLE) {
+                AppLog.w(TAG) { "Input $index is finalized, or its script is not one this wallet signs" }
                 return Either.Left(SilentPaymentError.InputNotOurs(outpoint))
             }
 
@@ -268,23 +266,6 @@ internal object SilentPaymentSender {
         val resolvedTx = psbt.global.tx.copy(txOut = newTxOut)
         return Either.Right(psbt.copy(global = psbt.global.copy(tx = resolvedTx, unknown = newUnknown, txModifiable = txModifiable)))
     }
-
-    /**
-     * Whether [scriptPubKey], and for P2SH-P2WPKH also [redeemScript], is byte for byte the standard
-     * script of [kind]. vaultovich classifies a script by the length of the data it pushes, not by
-     * the opcode that pushes it, so `OP_0 OP_PUSHDATA1 0x14 <20 bytes>` reads as P2WPKH and
-     * `OP_1 OP_PUSHDATA1 0x20 <32 bytes>` as P2TR. Neither is a witness program on chain (BIP-141
-     * takes only a direct push), and BIP-352 receivers match the exact templates, so they skip such
-     * an input: a sum that includes its key derives an output they never find.
-     */
-    private fun isStandardScript(kind: SpInputKind, scriptPubKey: ByteVector, redeemScript: ByteVector?): Boolean =
-        when (kind) {
-            SpInputKind.P2TR, SpInputKind.P2WPKH, SpInputKind.P2PKH -> OutputScripts.hasAddress(scriptPubKey)
-            SpInputKind.P2SH_P2WPKH -> redeemScript != null &&
-                OutputScripts.hasAddress(scriptPubKey) &&
-                OutputScripts.hasAddress(redeemScript)
-            SpInputKind.INELIGIBLE -> false
-        }
 
     private fun mapMathError(
         e: SilentPayments.SilentPaymentMathException,

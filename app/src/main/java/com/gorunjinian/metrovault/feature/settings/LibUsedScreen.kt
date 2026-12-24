@@ -48,7 +48,7 @@ fun LibUsedScreen(
         // Security & Crypto
         Library("AndroidX Security Crypto", "Security", "Encrypted SharedPreferences", "1.1.0"),
         Library("AndroidX Biometric", "Security", "Fingerprint & face authentication", "1.4.0"),
-        Library("Vaultovich", "Bitcoin", "Bitcoin keys, PSBT, descriptors & transaction signing", "0.3.1"),
+        Library("Vaultovich", "Bitcoin", "Bitcoin keys, PSBT, descriptors & transaction signing", "0.3.2"),
         Library("Secp256k1 KMP", "Cryptography", "Bitcoin elliptic curve cryptography", "0.25.0"),
 
         // QR Code

@@ -4,13 +4,13 @@ import com.gorunjinian.metrovault.core.logging.AppLog
 import com.gorunjinian.metrovault.data.model.InputSigningRefusal
 import com.gorunjinian.metrovault.data.model.SpSpendingError
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtUtils
-import com.gorunjinian.metrovault.domain.service.psbt.hasSilentPaymentTweak
 import com.gorunjinian.metrovault.domain.service.psbt.isFinalized
 import com.gorunjinian.vaultovich.Input
 import com.gorunjinian.vaultovich.PrivateKey
 import com.gorunjinian.vaultovich.Psbt
 import com.gorunjinian.vaultovich.Script
 import com.gorunjinian.vaultovich.UpdateFailure
+import com.gorunjinian.vaultovich.silentpayments.hasSilentPaymentTweak
 import com.gorunjinian.vaultovich.utils.Either
 
 /**

@@ -86,13 +86,12 @@ internal object OutputScripts {
      * The output script [address] pays on [chainHash], or null when it is not a valid address
      * there. Base58 is case-sensitive, so a Base58 string that differs from an address only in
      * case is another address, or none; bech32 is read in either case, but not in mixed case. A
-     * segwit address is read for every version and program length BIP-173 and BIP-350 allow,
-     * including those vaultovich does not decode (it reads 20- and 32-byte programs only).
+     * segwit address is read for every version and program length BIP-173 and BIP-350 allow.
      */
     fun scriptOf(address: String, chainHash: BlockHash): ByteVector? = runCatching {
         (Bitcoin.addressToPublicKeyScript(chainHash, address) as? Either.Right)?.value
             ?.let { Script.write(it).byteVector() }
-    }.getOrNull() ?: witnessScriptOf(address, chainHash)
+    }.getOrNull()
 
     /**
      * The network [address] is valid on, or null when it is on none. Testnet and regtest share
@@ -113,12 +112,4 @@ internal object OutputScripts {
     }
 
     private val BECH32_PREFIXES = listOf("bc1", "tb1", "bcrt1", "sp1", "tsp1")
-
-    private fun witnessScriptOf(address: String, chainHash: BlockHash): ByteVector? = runCatching {
-        // Checks the checksum (bech32 for version 0, bech32m above), the version and the length
-        val (hrp, version, program) = Bech32.decodeWitnessAddress(address)
-        if (hrp != Bech32.hrp(chainHash)) return null
-        val versionOp = if (version == 0.toByte()) 0x00 else 0x50 + version
-        (byteArrayOf(versionOp.toByte(), program.size.toByte()) + program).byteVector()
-    }.getOrNull()
 }

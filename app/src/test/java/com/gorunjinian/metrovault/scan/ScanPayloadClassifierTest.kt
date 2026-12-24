@@ -325,7 +325,7 @@ class ScanPayloadClassifierTest {
         assertEquals(mainnetAddress, text(mainnetAddress.uppercase()).expect<ScannedPayload.Address>().address)
     }
 
-    /** Witness programs vaultovich doesn't decode: pay-to-anchor, and the longest BIP-141 allows. */
+    /** Witness programs that are not 20 or 32 bytes long: pay-to-anchor, and the longest BIP-141 allows. */
     @Test
     fun everyValidSegwitAddressIsAnAddress() {
         val longest = ByteVector("5128" + "02".repeat(40))

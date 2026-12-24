@@ -3,7 +3,6 @@ package com.gorunjinian.metrovault.domain.service.psbt
 import com.gorunjinian.metrovault.core.logging.AppLog
 import com.gorunjinian.metrovault.data.model.InputSigningRefusal
 import com.gorunjinian.metrovault.domain.service.bitcoin.SeedAccount
-import com.gorunjinian.metrovault.domain.service.bitcoin.onOtherNetwork
 import com.gorunjinian.vaultovich.Input
 import com.gorunjinian.vaultovich.KeyPathWithMaster
 import com.gorunjinian.vaultovich.Psbt
@@ -11,6 +10,7 @@ import com.gorunjinian.vaultovich.Script
 import com.gorunjinian.vaultovich.SignPolicy
 import com.gorunjinian.vaultovich.TaprootBip32DerivationPath
 import com.gorunjinian.vaultovich.XonlyPublicKey
+import com.gorunjinian.vaultovich.silentpayments.hasSilentPaymentTweak
 import com.gorunjinian.vaultovich.utils.Either
 
 /**
