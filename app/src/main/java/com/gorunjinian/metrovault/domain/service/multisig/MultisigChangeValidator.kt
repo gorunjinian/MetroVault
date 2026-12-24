@@ -82,8 +82,8 @@ class MultisigChangeValidator(
         data class UntrackedIndex(val outputIndex: Int) : Result
         /**
          * Input at [inputIndex] carries `PSBT_IN_SP_TWEAK`, as a spend of a received silent payment
-         * does. Only a silent-payment wallet signs those, with its own spend key; vaultovich would
-         * sign it with whatever key matched plus the coordinator's tweak.
+         * does. Only a silent-payment wallet signs those, with its own spend key. The signer skips
+         * such an input, so without this the rest of the PSBT would be signed with no reason given.
          */
         data class SilentPaymentTweak(val inputIndex: Int) : Result
         /**

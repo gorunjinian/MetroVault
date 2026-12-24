@@ -22,9 +22,10 @@ import com.gorunjinian.vaultovich.ScriptType
  * does not make an input the open wallet's. The signer checks every key it resolves here before it
  * signs. An input outside the wallet is refused with the reason, and the wallet's own inputs are
  * still signed. The silent-payment sender checks the keys it sums here too, and refuses the whole
- * payment for such an input, since its outputs depend on every input's key. A received silent
- * payment is left to the receive pre-stage that signed it ([isReceivedSilentPayment]). A multisig
- * wallet is checked by `MultisigChangeValidator` instead.
+ * payment for such an input, since its outputs depend on every input's key. An input that spends a
+ * received silent payment is never checked here: its spend key is on neither branch, and the signer
+ * leaves it to the receive pre-stage. A multisig wallet is checked by `MultisigChangeValidator`
+ * instead.
  *
  * The key check holds whatever the PSBT says, since it decides which private key signs. The script
  * check compares the script the PSBT says the input spends, and that binds only when the signature
@@ -55,15 +56,6 @@ class SingleSigSigningScope(
         if (scriptPubKey == addressService.createScriptPubKey(publicKey, scriptType)) return null
         return foreignScriptRefusal(inputIndex, input, scriptPubKey, keyPath, publicKey)
     }
-
-    /**
-     * Whether [input] spends a silent payment the wallet received: it carries PSBT_IN_SP_TWEAK. The
-     * signer leaves it alone. `signSingleSig`'s receive pre-stage has signed it already, with the
-     * spend key and the tweak once they gave the input's output key; the spend key is not on the
-     * receive or change branches, so checking it here would refuse the input and withhold that
-     * signature.
-     */
-    internal fun isReceivedSilentPayment(input: Input): Boolean = input.hasSilentPaymentTweak
 
     /**
      * The refusal for an input whose [scriptPubKey] is not the one the wallet makes for the key at

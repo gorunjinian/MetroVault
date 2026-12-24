@@ -36,9 +36,9 @@ import org.junit.Test
 /**
  * `PSBT_IN_SP_TWEAK` marks a spend of a received silent payment, which only a silent-payment wallet
  * signs, with its own spend key. A single-sig wallet of another kind refuses a PSBT that carries it.
- * A multisig wallet must too: vaultovich signs such an input with whatever key the PSBT's derivation
- * entry resolves to, plus the tweak, so the coordinator would choose the key that signs. With the
- * tweak of a script tree, that is the key path of an output the wallet otherwise refuses to sign.
+ * A multisig wallet must too: signing such an input with the key the PSBT's derivation entry resolves
+ * to, plus the tweak, would let the coordinator choose the key that signs. With the tweak of a script
+ * tree, that is the key path of an output the wallet otherwise refuses to sign.
  */
 class MultisigSilentPaymentTweakTest {
 

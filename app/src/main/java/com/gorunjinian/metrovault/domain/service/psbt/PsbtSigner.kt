@@ -33,8 +33,7 @@ internal object PsbtSigner {
      *   an exception gives, cannot tell apart.
      * @param scope Which inputs this session may sign, and with which keys. Every key resolved for
      *   an input is checked against it before that input is signed; an input it declines is
-     *   refused with its reason, and the others are still signed. An input that spends a received
-     *   silent payment is skipped, as the receive pre-stage signs it. A single-sig wallet passes its
+     *   refused with its reason, and the others are still signed. A single-sig wallet passes its
      *   own (`WalletSigningService.signSingleSig`). Null signs with any key the resolution finds:
      *   a multisig wallet's inputs are checked by `MultisigChangeValidator` before and after
      *   signing, and Sign Message signs with the key a message request names.
@@ -95,7 +94,13 @@ internal object PsbtSigner {
             // us. Without this skip, the address lookup would still match one of ours and
             // `Psbt.sign` would decline it as "already finalized" — which the UI would then report
             // as a partial signature on a transaction that is in fact complete.
-            if (input.isFinalized || scope?.isReceivedSilentPayment(input) == true) return@forEachIndexed
+            if (input.isFinalized) return@forEachIndexed
+            // An input that spends a received silent payment (it carries PSBT_IN_SP_TWEAK) is not
+            // this signer's, whatever the scope: only the wallet's spend key signs it, and
+            // `signSingleSig`'s receive pre-stage has done so before calling this. Trying the key
+            // the PSBT declares for it would end in a refusal, which withholds that signature. A
+            // multisig wallet never gets here with one (`MultisigChangeValidator`).
+            if (input.hasSilentPaymentTweak) return@forEachIndexed
 
             val declaredKey = keys.declared(input)
             val declared = declaredKey?.let { signWith(it, index, signedPsbt) }

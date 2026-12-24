@@ -5,6 +5,7 @@ import com.gorunjinian.vaultovich.Bitcoin
 import com.gorunjinian.vaultovich.Block
 import com.gorunjinian.vaultovich.BlockHash
 import com.gorunjinian.vaultovich.ByteVector
+import com.gorunjinian.vaultovich.OP_PUSHDATA
 import com.gorunjinian.vaultovich.Script
 import com.gorunjinian.vaultovich.byteVector
 import com.gorunjinian.vaultovich.utils.Either
@@ -12,13 +13,13 @@ import com.gorunjinian.vaultovich.utils.Either
 /**
  * Output scripts and the addresses that stand for them, matched by script bytes.
  *
- * vaultovich names a script's address by its shape: its templates check how many bytes a push
- * carries, not the opcode that pushes them. So `OP_0 OP_PUSHDATA1 0x14 <20 bytes>` gets the same
- * `bc1q…` address as the P2WPKH script `OP_0 0x14 <20 bytes>`, although it is not a witness program
- * and anyone can spend it; P2PKH, P2SH, P2WSH and P2TR scripts written with a longer push than
- * needed are named the same way. Here a witness program is recognized by its bytes
- * ([witnessProgram]), and any other script is taken to stand for an address only when the
- * address's own script is the same bytes.
+ * A script can have the shape of an address's script without being it: `OP_0 OP_PUSHDATA1 0x14
+ * <20 bytes>` pushes the same data as the P2WPKH script `OP_0 0x14 <20 bytes>`, but it is not a
+ * witness program and anyone can spend it. P2PKH, P2SH, P2WSH and P2TR scripts can be written with a
+ * longer push than needed in the same way. So a witness program is recognized by its bytes
+ * ([witnessProgram]), any other script is taken to stand for an address only when the address's own
+ * script is the same bytes, and a script that has only the shape is told apart ([isLookalike]).
+ * None of this depends on whether vaultovich gives such a script an address: it did up to 0.3.1.
  */
 internal object OutputScripts {
 
@@ -31,7 +32,9 @@ internal object OutputScripts {
      */
     fun addressOf(script: ByteVector, chainHash: BlockHash): String? {
         val (version, program) = witnessProgram(script)
-            ?: return nominalAddressOf(script, chainHash)?.takeIf { scriptOf(it, chainHash) == script }
+            ?: return runCatching {
+                (Bitcoin.addressFromPublicKeyScript(chainHash, Script.parse(script)) as? Either.Right)?.value
+            }.getOrNull()?.takeIf { scriptOf(it, chainHash) == script }
         if (version == 0 && program.size != 20 && program.size != 32) return null
         return runCatching { Bech32.encodeWitnessAddress(Bech32.hrp(chainHash), version.toByte(), program) }.getOrNull()
     }
@@ -54,16 +57,16 @@ internal object OutputScripts {
     }
 
     /**
-     * The address vaultovich gives [script], picked by the script's shape (see [OutputScripts]);
-     * null when it gives none. Only [addressOf]'s answer may be shown as the script's address.
+     * [script] with every push written with the smallest opcode for its length, which is how an
+     * address's script pushes its data; null when it can't be parsed.
      */
-    fun nominalAddressOf(script: ByteVector, chainHash: BlockHash): String? = runCatching {
-        (Bitcoin.addressFromPublicKeyScript(chainHash, Script.parse(script)) as? Either.Right)?.value
+    private fun withSmallestPushes(script: ByteVector): ByteVector? = runCatching {
+        Script.write(Script.parse(script).map { if (it is OP_PUSHDATA) OP_PUSHDATA(it.data) else it }).byteVector()
     }.getOrNull()
 
     /**
-     * Whether [script] would pass for an address but has none ([addressOf]): vaultovich names an
-     * address for it by its shape, or it is a version 0 witness program that is not 20 or 32 bytes
+     * Whether [script] would pass for an address but has none ([addressOf]): it has one once its
+     * pushes are the smallest, or it is a version 0 witness program that is not 20 or 32 bytes
      * long. The first is a standard template written with a longer push than needed, and so not
      * that template: a witness program written that way is no witness program, and anyone can spend
      * it; a P2SH one is a bare hash lock, spendable by anyone who knows the redeem script; a P2PKH
@@ -73,7 +76,7 @@ internal object OutputScripts {
      */
     fun isLookalike(script: ByteVector): Boolean {
         if (hasAddress(script)) return false
-        return witnessProgram(script) != null || nominalAddressOf(script, Block.LivenetGenesisBlock.hash) != null
+        return witnessProgram(script) != null || withSmallestPushes(script)?.let(::hasAddress) == true
     }
 
     /** Whether [script] has an address ([addressOf]), which it then has on every network. */

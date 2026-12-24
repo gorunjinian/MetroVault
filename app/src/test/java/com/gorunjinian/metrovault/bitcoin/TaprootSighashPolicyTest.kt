@@ -146,6 +146,16 @@ class TaprootSighashPolicyTest {
     }
 
     @Test
+    fun mapsTheOtherSilentPaymentFailuresWithoutTheirClassNames() {
+        // The fallback would show the failure's toString(), whose class name R8 changes anyway
+        val spendKey = InputSigningRefusal.from(8, UpdateFailure.SilentPaymentSpendKeyRequired(8))
+        assertEquals("Input #8: Could not be signed: it spends a received silent payment, which only that silent payment wallet can sign.", spendKey.message)
+
+        val unverified = InputSigningRefusal.from(9, UpdateFailure.SilentPaymentOutputsNotVerified("output 1 has no script yet"))
+        assertEquals("Input #9: Cannot be signed for a silent payment: output 1 has no script yet", unverified.message)
+    }
+
+    @Test
     fun mapsSighashSingleWithoutOutputAndKeyMismatch() {
         assertTrue(
             InputSigningRefusal.from(0, UpdateFailure.SighashSingleWithoutMatchingOutput(0))

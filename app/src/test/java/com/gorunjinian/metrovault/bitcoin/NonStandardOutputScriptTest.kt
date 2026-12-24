@@ -4,6 +4,7 @@ import com.gorunjinian.metrovault.data.model.PsbtOutputOwnership
 import com.gorunjinian.metrovault.domain.service.bitcoin.AddressCheckResult
 import com.gorunjinian.metrovault.domain.service.bitcoin.AddressService
 import com.gorunjinian.metrovault.domain.service.bitcoin.OutputDestination
+import com.gorunjinian.metrovault.domain.service.bitcoin.OutputScripts
 import com.gorunjinian.metrovault.domain.service.bitcoin.TransactionDecoder
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtAnalyzer
 import com.gorunjinian.metrovault.domain.service.psbt.PsbtOutputClassifier
@@ -35,6 +36,7 @@ import com.gorunjinian.vaultovich.TxOut
 import com.gorunjinian.vaultovich.utils.Either
 import com.gorunjinian.vaultovich.verifyOutput
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -43,8 +45,9 @@ import org.junit.Test
 /**
  * An output script written with a longer push than its template uses, such as
  * `OP_0 OP_PUSHDATA1 0x14 <20 bytes>`, has the shape of a standard script but other bytes. It is
- * not a witness program (BIP-141 takes only a direct push), so anyone can spend it. vaultovich names
- * such a script by its shape, with the address of the standard script; the review must not.
+ * not a witness program (BIP-141 takes only a direct push), so anyone can spend it. The review must
+ * not give it the standard script's address, and must show its bytes. Recognizing one is up to
+ * [OutputScripts]: vaultovich names no address for it, so its answer can't tell it from any other.
  */
 class NonStandardOutputScriptTest {
 
@@ -142,6 +145,28 @@ class NonStandardOutputScriptTest {
                 Bitcoin.addressToPublicKeyScript(mainnet, asShown) is Either.Left
             )
             assertTrue("$label: '$asShown' does not show the script's bytes", asShown.contains(widened.hex()))
+        }
+    }
+
+    @Test
+    fun everyWidenedTemplateIsALookalikeAndNothingElseIs() {
+        for ((label, standard, widened) in cases) {
+            assertTrue(label, OutputScripts.isLookalike(ByteVector(widened)))
+            assertFalse("$label: the standard script", OutputScripts.isLookalike(ByteVector(standard)))
+        }
+        val p2wpkh = cases[0].second
+        val pubkey = key("m/84'/0'/0'", 0, 0).value.toByteArray()
+        for ((label, script) in listOf(
+            "empty" to ByteArray(0),
+            "OP_RETURN with a widened push" to byteArrayOf(0x6a, 0x4c, 4, 1, 2, 3, 4),
+            "P2PK with a widened push" to byteArrayOf(0x4c, 33) + pubkey + byteArrayOf(0xac.toByte()),
+            "a widened push, then more" to widenPush(p2wpkh, 1) + byteArrayOf(0x51),
+            "a truncated push" to p2wpkh.copyOf(12),
+            "a truncated widened push" to widenPush(p2wpkh, 1).copyOf(12),
+            "a push longer than the script" to byteArrayOf(0x00, 0x4e, -1, -1, -1, 0x7f),
+        )) {
+            assertFalse(label, OutputScripts.isLookalike(ByteVector(script)))
+            assertEquals(label, "Unknown", shown(script))
         }
     }
 

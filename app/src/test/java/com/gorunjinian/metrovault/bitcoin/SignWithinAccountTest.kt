@@ -352,6 +352,42 @@ class SignWithinAccountTest {
     }
 
     @Test
+    fun aMessageForAReceivedSilentPaymentIsSignedWhenThePsbtDeclaresTheSpendKey() {
+        // Sign Message passes no scope, so the signer must leave the input to the receive pre-stage
+        // on its own: vaultovich refuses to sign one with a key it isn't told is the spend key
+        val accountPath = "m/352'/1'/0'"
+        val spendPath = "$accountPath/0'/0"
+        val spendKey = master.derivePrivateKey(KeyPath(spendPath)).privateKey
+        val tweak = ByteVector32("0303030303030303030303030303030303030303030303030303030303030303")
+        val message = "This payment is mine."
+        val toSpend = Bip322.toSpend(ByteVector(Script.write(Script.pay2tr((spendKey + PrivateKey(tweak)).xOnlyPublicKey()))), message)
+        val request = Psbt(
+            Global(2, Bip322.toSign(toSpend), emptyList(), listOf(DataEntry(ByteVector(byteArrayOf(Bip322.PSBT_GLOBAL_GENERIC_SIGNED_MESSAGE)), ByteVector(message.encodeToByteArray()))), fallbackLocktime = 0L),
+            listOf(
+                Input.WitnessInput.PartiallySignedWitnessInput(
+                    toSpend.txOut[0], null, null, emptyMap(), emptyMap(), null, null,
+                    emptySet(), emptySet(), emptySet(), emptySet(), null,
+                    mapOf(XonlyPublicKey(spendKey.publicKey()) to TaprootBip32DerivationPath(emptyList(), fingerprint, KeyPath(spendPath))),
+                    null, listOf(DataEntry(ByteVector("20"), ByteVector(tweak.toByteArray())))
+                )
+            ),
+            listOf(Output.UnspecifiedOutput(emptyMap(), null, emptyMap(), emptyList()))
+        )
+        val chain = Block.Testnet4GenesisBlock.hash
+        val shown = Bip322.parseMessagePsbt(request, chain)
+        assertNotNull("premise: a real BIP-322 message request", shown)
+        val preSigned = (SilentPaymentReceiveSigner.signTweakedInputs(request, spendKey) as Either.Right).value
+
+        val signed = sign(preSigned, accountPath, messageSigning = true, acceptNothingToSign = true)
+        assertEquals("$signed", emptyList<InputSigningRefusal>(), refusals(signed))
+        val signature = Bip322.signatureFromSignedMessagePsbt((signed as Either.Right).value.psbt)!!
+        assertTrue(Bip322.verifySimple(shown!!.address, shown.message, signature, chain))
+
+        // The signer itself signs nothing for such an input, whatever key it declares
+        assertEquals(emptyList<Int>(), signedInputs(sign(request, accountPath, messageSigning = true)))
+    }
+
+    @Test
     fun signMessageStillSignsAMessageRequestForAnotherAccountsAddress() {
         // A BIP-322 request to prove the address at m/84'/0'/1'/0/0. Sign PSBT refuses it like any
         // input of account 1; Sign Message, which has checked it, signs it, and that signature cannot
