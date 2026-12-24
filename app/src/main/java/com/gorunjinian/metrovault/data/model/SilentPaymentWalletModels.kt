@@ -31,32 +31,25 @@ sealed class SpSpendingError {
 
     /** The input is missing its UTXO, so the spent scriptPubKey/amount is unavailable. */
     data class MissingUtxo(val index: Int) : SpSpendingError() {
-        override val message = "Input $index is missing its UTXO."
+        override val message = "Input #$index is missing its UTXO."
     }
 
     /** The input being spent via a silent-payment tweak is not a P2TR output. */
     data class InputNotTaproot(val index: Int) : SpSpendingError() {
-        override val message = "Input $index carries a silent-payment tweak but is not a taproot output."
-    }
-
-    /** `d·G` does not match the input's taproot output key — the watching wallet supplied a wrong tweak. */
-    data class TweakMismatch(val index: Int) : SpSpendingError() {
-        override val message = "The silent-payment tweak for input $index does not derive its output key."
+        override val message = "Input #$index carries a silent-payment tweak but is not a taproot output."
     }
 
     /**
-     * BIP-341 allows only sighash types 0x00–0x03 and 0x81–0x83 for taproot. The value is parsed
-     * from `PSBT_IN_SIGHASH_TYPE` as a signed Int, so a declared 0xFFFFFFFF arrives as -1, slips
-     * past `hashForSigningSchnorr`'s `sighashType <= 0x03` guard, and would otherwise be masked
-     * into SIGHASH_SINGLE | SIGHASH_ANYONECANPAY — semantics the user was never shown.
+     * The wallet's spend key doesn't sign the input: with the tweak the PSBT gives it isn't the
+     * output's key, or the PSBT declares another spend key for it.
      */
-    data class UnsupportedSighashType(val index: Int, val sighashType: Int) : SpSpendingError() {
-        override val message =
-            "Input $index requests sighash type 0x${sighashType.toUInt().toString(16)}; only SIGHASH_DEFAULT or SIGHASH_ALL is signed."
+    data class SpendKeyMismatch(val index: Int) : SpSpendingError() {
+        override val message = "Input #$index spends a silent payment that this wallet's spend key does not sign. " +
+            "The coin may belong to another silent-payment wallet, or the PSBT gives a wrong tweak for it."
     }
 
-    /** The derived spending key `d = b_spend + tweak` is an invalid scalar (zero or ≥ n). */
-    data class InvalidSpendKey(val index: Int) : SpSpendingError() {
-        override val message = "The derived spending key for input $index is invalid."
+    /** The input is the wallet's, but signing it was refused as it would be for any other input. */
+    data class Refused(val refusal: InputSigningRefusal) : SpSpendingError() {
+        override val message = refusal.message
     }
 }
