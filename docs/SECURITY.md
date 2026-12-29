@@ -1393,6 +1393,14 @@ upstream-CI-tested build configuration that trades a small constant-factor slowd
 of APK size. Table size affects only speed: signatures are byte-identical (deterministic
 nonces per RFC 6979 / BIP-340) and signing remains constant-time in every configuration.
 
+As a second line of defense against side channels (timing, power, radio emissions), release
+builds also randomize the libsecp256k1 context with 32 bytes from the system's random generator
+when it is created, once per app process. This blinds the multiplications by secret scalars that
+signing and public key creation perform. secp256k1-kmp never does this itself, so the release
+build patches it in (`.github/secp256k1-randomize.patch`). It changes no key, nonce or signature.
+Two limits: libsecp256k1 does not blind ECDH, which relies on constant-time code alone, and debug
+builds use the prebuilt library from Maven Central, whose context is not randomized.
+
 ### OWASP Compliance
 
 | Requirement | MetroVault Implementation | Status |

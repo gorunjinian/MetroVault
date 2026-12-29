@@ -20,7 +20,7 @@ The release APK ships two native libraries:
 | `libsecp256k1-jni.so` | `fr.acinq.secp256k1:secp256k1-kmp-jni-android` (Maven Central) | https://github.com/ACINQ/secp256k1-kmp | **Built from source** per this document. |
 
 The sibling secp256k1 artifacts MetroVault pulls in transitively — `secp256k1-kmp` and
-`secp256k1-kmp-jni` — are **pure Kotlin with no native code**, so they can continue to be
+`secp256k1-kmp-jvm` — are **pure Kotlin with no native code**, so they can continue to be
 resolved from Maven Central. Only `secp256k1-kmp-jni-android` carries a `.so` that we rebuild.
 
 > Note: ACINQ secp256k1-kmp is FOSS (Apache-2.0) and published on Maven Central, so F-Droid
@@ -32,20 +32,22 @@ resolved from Maven Central. Only `secp256k1-kmp-jni-android` carries a `.so` th
 
 ## 2. The secp256k1 dependency (pinned & verified)
 
-- MetroVault depends on `fr.acinq.secp256k1:secp256k1-kmp-jni-android:0.25.0`
-  (`gradle/libs.versions.toml` → `secp256k1 = "0.25.0"`). That line is the single source of
+- MetroVault depends on `fr.acinq.secp256k1:secp256k1-kmp-jni-android:0.26.0`
+  (`gradle/libs.versions.toml` → `secp256k1 = "0.26.0"`). That line is the single source of
   truth: the release CI builds the matching tag from it, and `.github/fdroid_mr.py` writes the
   matching recipe entry (§5).
 - Upstream: https://github.com/ACINQ/secp256k1-kmp — **Apache-2.0**.
-- Release tag **`v0.25.0`** → commit `f354aff47dfe35a24c3639f88d0f7d86eef47c51`
-  (the tag's `build.gradle.kts` declares `version = "0.25.0"`, so building the tag reproduces
-  the exact `0.25.0` artifact MetroVault uses).
+- Release tag **`v0.26.0`** → commit `9f6c8564828e9e6df560bf874ed70fe0bd2c6dc2`
+  (the tag's `build.gradle.kts` declares `version = "0.26.0"`, so building the tag reproduces
+  the exact `0.26.0` artifact MetroVault uses).
 - Bundled C library: **bitcoin-core/secp256k1** (**MIT**), included as a git submodule at
-  `native/secp256k1`, pinned at tag `v0.25.0` to commit
+  `native/secp256k1`, pinned at tag `v0.26.0` to commit
   `a0e2e23a71bf2aaae910f81cb2bd8aa0ae49d544`. Unlike the earlier pins this is **not a tagged
   libsecp256k1 release**: it is upstream master from 2026-11-16, 120 commits after **v0.8.0**
-  (v0.24.0 pinned v0.8.0 itself, `6e2c8bc`).
-- Toolchain pinned by the upstream build files (`jni/android/build.gradle.kts`):
+  (v0.24.0 pinned v0.8.0 itself, `6e2c8bc`). v0.26.0 changes only the build around it: the C
+  library and the JNI C code are the same as in v0.25.0.
+- Toolchain pinned by upstream's version catalog (`gradle/libs.versions.toml`, `android-ndk` and
+  `android-cmake`; up to v0.25.0 they were in `jni/android/build.gradle.kts`):
   - **Android NDK 30.0.16248370** (= release **r30**; v0.24.0 used 28.2.13676358 = r28c)
   - **CMake 3.31.5**
 
@@ -62,6 +64,17 @@ pre-generated table sources cover every window size 2..15 and all three gen-tabl
 (deterministic nonces) and signing stays constant-time; the only cost is a small
 constant-factor slowdown of one-shot operations — the window-15 default is tuned for
 sustained block validation (Bitcoin Core), not a signing device.
+
+### Randomized signing context
+
+secp256k1-kmp creates its context and never calls `secp256k1_context_randomize`, which leaves
+libsecp256k1's side-channel blinding at its default (#38). `.github/secp256k1-randomize.patch`
+adds the call to the JNI function that creates the context, with a seed from `arc4random_buf`.
+The seed is drawn when the app runs, so the `.so` stays reproducible, and signatures don't
+change. The file lives in this repo so that the release build and the F-Droid recipe apply the
+same bytes. `git apply` takes no fuzz: if upstream changes the lines around it, the build stops.
+Once upstream randomizes the context itself, delete the file and its line in
+`.github/reproducible-build.sh`; `.github/fdroid_mr.py` then drops the recipe step.
 
 ---
 
@@ -87,7 +100,7 @@ The native build is fully driven by ACINQ's Gradle setup — no manual shell ste
 ```bash
 git clone --recursive https://github.com/ACINQ/secp256k1-kmp.git
 cd secp256k1-kmp
-git checkout v0.25.0
+git checkout v0.26.0
 git submodule update --init --recursive    # bitcoin-core/secp256k1 @ a0e2e23
 
 # For a byte-reproducible .so, drop the path-derived GNU build-id (see §5):
@@ -98,12 +111,15 @@ echo 'target_link_options( secp256k1-jni PRIVATE -Wl,--build-id=none )' \
 sed -i 's/-DBUILD_SHARED_LIBS=OFF/-DBUILD_SHARED_LIBS=OFF -DSECP256K1_ECMULT_WINDOW_SIZE=4 -DSECP256K1_ECMULT_GEN_KB=2/' \
   native/build.gradle.kts
 
+# Side-channel hardening: randomize the signing context (see §2):
+git apply < /path/to/MetroVault/.github/secp256k1-randomize.patch
+
 # Requires: JDK 17, Android SDK, NDK r30 (30.0.16248370), CMake 3.31.5, bash
 ./gradlew :jni:android:publishToMavenLocal
-# -> installs fr.acinq.secp256k1:secp256k1-kmp-jni-android:0.25.0 into ~/.m2
+# -> installs fr.acinq.secp256k1:secp256k1-kmp-jni-android:0.26.0 into ~/.m2
 ```
 
-MetroVault then resolves the locally-built artifact (identical coordinates `…:0.25.0`) instead
+MetroVault then resolves the locally-built artifact (identical coordinates `…:0.26.0`) instead
 of the Maven Central one, by prepending `mavenLocal()` to the repositories.
 
 ---
@@ -138,9 +154,9 @@ Repo: https://github.com/gorunjinian/MetroVault.git
 Binaries: https://github.com/gorunjinian/MetroVault/releases/download/v%v/MetroVault-%v-release.apk
 
 Builds:
-  - versionName: 4.1.0
-    versionCode: 10
-    commit: <full hash of the commit v4.1.0 points to>
+  - versionName: <next release>
+    versionCode: <its versionCode>
+    commit: <full hash of the commit its tag points to>
     subdir: app
     sudo:
       - apt-get update
@@ -148,11 +164,12 @@ Builds:
     gradle:
       - yes
     srclibs:
-      - Secp256k1Kmp@v0.25.0
+      - Secp256k1Kmp@v0.26.0
     prebuild:
       - sed -i -e '/foojay/d' ../settings.gradle.kts
       - echo 'target_link_options( secp256k1-jni PRIVATE -Wl,--build-id=none )' >> $$Secp256k1Kmp$$/jni/android/src/main/CMakeLists.txt
       - sed -i 's/-DBUILD_SHARED_LIBS=OFF/-DBUILD_SHARED_LIBS=OFF -DSECP256K1_ECMULT_WINDOW_SIZE=4 -DSECP256K1_ECMULT_GEN_KB=2/' $$Secp256k1Kmp$$/native/build.gradle.kts
+      - git -C $$Secp256k1Kmp$$ apply < ../.github/secp256k1-randomize.patch
       - sed -i 's/mavenCentral()/mavenLocal(); mavenCentral()/' ../settings.gradle.kts
     build:
       - sdkmanager "cmake;3.31.5"
@@ -165,14 +182,15 @@ AllowedAPKSigningKeys: 1245554ceb17cea21e9912af7bf60d38d716f5884d4b3664e5338462c
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags ^v[0-9.]+$
-CurrentVersion: 4.1.0
-CurrentVersionCode: 10
+CurrentVersion: <next release>
+CurrentVersionCode: <its versionCode>
 ```
 
-> The entry shown is the one `.github/fdroid_mr.py` writes for v4.1.0, the first release on
-> secp256k1-kmp 0.25.0 (the `commit:` placeholder becomes the tag's full hash). The live
-> fdroiddata file keeps the earlier `Builds` entries above it: versionCodes 5–7 on
-> `Secp256k1Kmp@v0.23.0` without the table sed, 8–9 on `@v0.24.0` with `ndk: r28c`.
+> The entry shown is the one `.github/fdroid_mr.py` writes for the first release after v4.1.0,
+> which is also the first on secp256k1-kmp 0.26.0 and the first with the `git … apply` step. The
+> live fdroiddata file keeps the earlier `Builds` entries above it: versionCodes 5–7 on
+> `Secp256k1Kmp@v0.23.0` without the table sed, 8–9 on `@v0.24.0` with `ndk: r28c`, 10 on
+> `@v0.25.0` without the randomize patch.
 > Historical entries are never rewritten. `ndk:` takes a release name (`r28c`) or a revision
 > (`30.0.16248370`), and fdroidserver installs either. The script copies upstream's
 > `ndkVersion` revision as is, so it needs no table of release names.
@@ -193,8 +211,9 @@ Notes:
   the default Make generator); `g++` covers host config checks. (`sudo` is NOPASSWD.)
 - **`prebuild` — source patches (before the scanner):**
   - the `foojay` strip removes the `org.gradle.toolchains.foojay-resolver-convention` plugin (a
-    network JDK auto-downloader) from `settings.gradle.kts`. It's unused (no toolchain blocks),
-    so removal is safe — the standard fdroiddata fix.
+    network JDK auto-downloader) from `settings.gradle.kts`, the standard fdroiddata fix.
+    Releases after v4.1.0 no longer have the plugin (#70), so the `sed` finds nothing there. It
+    stays because the MR script and fdroidbot copy the entry forward, and it does no harm.
   - the `echo … -Wl,--build-id=none …` line patches the JNI CMake so the linker emits **no GNU
     build-id**. Required for reproducible builds: the build-id is a SHA1 the linker derives from
     the `.so`'s path-bearing DWARF debug info, so it leaks the absolute build path and *survives
@@ -206,6 +225,9 @@ Notes:
     multiplication tables (~1.1 MB → ~2.5 KB of `.rodata` per ABI; ~4.2 MB off the APK) — see
     §2 "Compact precomputed tables". The app's release CI applies the **identical** sed; both
     sides must match or the published APK won't reproduce.
+  - the `git -C $$Secp256k1Kmp$$ apply` step randomizes the signing context, see §2 "Randomized
+    signing context". It reads the patch from the app checkout (`prebuild` runs in `app/`), so
+    each tag is built with its own copy. The app's release CI applies the **same** file.
   - the `mavenLocal(); mavenCentral()` sed makes the app's gradle build resolve the from-source
     artifact ahead of Maven Central. One line — a literal `\n` in the YAML breaks it. Not
     committed to this repo.
@@ -236,28 +258,34 @@ Notes:
   bumping only `versionName`/`versionCode`/`commit`. That is wrong whenever a build input
   changes: the `Secp256k1Kmp@v…` pin, the NDK, CMake, or the prebuild/build steps. The copied
   entry would build but fail the `Binaries` reproducibility comparison. A secp256k1-kmp bump
-  (which brings the NDK and CMake with it) is handled automatically, as described below. A
-  change to the prebuild/build steps still needs a hand-written MR, as v3.9.5's table-size sed
+  (which brings the NDK and CMake with it), and adding or removing the randomize patch, are
+  handled automatically, as described below. Any other change to the prebuild/build steps,
+  the content of the patch file aside, still needs a hand-written MR, as v3.9.5's table-size sed
   did (!47785).
 
-### Automated MR for secp256k1-kmp bumps
+### Automated MR when the secp256k1-kmp build changes
 
 The `fdroid-mr` job in `.github/workflows/build.yml` runs after every tag's release job and
 calls `.github/fdroid_mr.py <tag>`:
 
 1. It reads `versionName`, `versionCode` and the secp256k1 version from the tagged commit
-   (`app/build.gradle.kts`, `gradle/libs.versions.toml`), plus the tag's full commit hash.
+   (`app/build.gradle.kts`, `gradle/libs.versions.toml`), whether it has
+   `.github/secp256k1-randomize.patch`, and the tag's full commit hash.
 2. It reads the live recipe from `fdroid/fdroiddata` master. If the newest entry already pins
-   `Secp256k1Kmp@v<that version>`, it stops there, since fdroidbot's copy-forward is right.
+   `Secp256k1Kmp@v<that version>` and has the patch step exactly when the tag has the file, it
+   stops there, since fdroidbot's copy-forward is right.
 3. Otherwise it reads `ndkVersion` and the CMake `version` from secp256k1-kmp's
-   `jni/android/build.gradle.kts` at the new tag. It also checks that the two source patches
+   `gradle/libs.versions.toml` at the new tag (0.26.0 or later), and checks that
+   `jni/android/build.gradle.kts` still takes them from there. It also checks that the two source patches
    still find what they patch (`-DBUILD_SHARED_LIBS=OFF` exactly once, a `secp256k1-jni`
    target) and stops if they don't.
 4. It copies the newest entry, replaces versionName, versionCode, commit, the srclib pin,
-   `ndk:` and `sdkmanager "cmake;…"`, and updates `CurrentVersion`/`CurrentVersionCode`. If an
+   `ndk:` and `sdkmanager "cmake;…"`, adds or removes the patch step, and updates
+   `CurrentVersion`/`CurrentVersionCode`. If an
    entry for this versionCode already exists (fdroidbot's copy got merged), it fixes that
    entry in place instead of adding one. Each field must match exactly once, or the script
-   refuses. Because only values change, the result stays `rewritemeta`-canonical.
+   refuses. Because only values and that one unfolded line change, the result stays
+   `rewritemeta`-canonical.
 5. It waits for the `Binaries` APK to be downloadable, then commits to branch
    `metrovault-<versionName>` on the fork (based on upstream master, through GitLab's API with
    no clone) and opens a ready MR, `Update MetroVault to <name> (<code>)`, against
@@ -272,7 +300,7 @@ step depends on it. `FDROIDDATA_FORK` overrides the fork path.
 To see what it would do without touching GitLab (no token needed):
 
 ```bash
-python .github/fdroid_mr.py v4.1.0 --dry-run
+python .github/fdroid_mr.py <tag> --dry-run
 ```
 
 The release CI (`.github/reproducible-build.sh`) reads the same inputs: it clones
@@ -296,8 +324,13 @@ Build-step ordering in fdroiddata is `prebuild` → **scanner** → `build` → 
 build. Source patches (the `foojay` strip, the build-id CMake patch, and the `mavenLocal()`
 injection) go in `prebuild` so the scanner sees fully-patched source; the build commands (CMake
 install + secp256k1 `publishToMavenLocal`) go in `build`, keeping build artifacts out of the
-scan. The scanner also auto-removes `gradle-wrapper.jar` and `gradle-daemon-jvm.properties`
-(informational — F-Droid substitutes its own verified gradle wrapper).
+scan. The scanner also auto-removes `gradle-wrapper.jar` (informational — F-Droid substitutes
+its own verified gradle wrapper).
+
+Up to v4.1.0 the repo also had a `gradle/gradle-daemon-jvm.properties`, which the scanner
+removed too. It made Gradle run on a JetBrains JDK 21, with foojay links to download one, so the
+release CI and F-Droid could build with different JDKs. It is gone (#70): both now use the build
+image's JDK. Don't commit it again if Android Studio or `updateDaemonJvm` recreates it.
 
 The recipe targets every fdroiddata CI job: `rewritemeta`, `lint`, `schema`, `checkupdates`,
 `check app` (the binary scanner — which also drove the `dependenciesInfo` change in the app to
@@ -313,5 +346,6 @@ reproducibility comparison against `Binaries`).
 | MetroVault (this app) | GPL-3.0-or-later | — |
 | ACINQ secp256k1-kmp (wrapper) | Apache-2.0 | Yes |
 | bitcoin-core/secp256k1 (C library) | MIT | Yes |
+| Reorderable (adapted in `DragToReorder.kt`) | Apache-2.0 | Yes |
 | bbqr-kotlin, bcur-kotlin | MIT | Yes |
 | vaultovich (Bitcoin library, fork of ACINQ bitcoin-kmp) | Apache-2.0 | Yes |

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Open an fdroiddata merge request for a release that bumps secp256k1-kmp.
+"""Open an fdroiddata merge request for a release that changes the secp256k1-kmp build.
 
 F-Droid builds secp256k1-kmp's native library from source, through the
 Secp256k1Kmp srclib pinned in each build entry of the app's fdroiddata recipe.
@@ -7,25 +7,28 @@ For an ordinary release fdroidbot copies the newest entry forward, changing
 only versionName, versionCode and commit. When a release moves to another
 secp256k1-kmp version, that copy keeps the old srclib pin (and the old NDK and
 CMake): it builds, but its APK no longer matches the one on the GitHub release,
-so F-Droid refuses to publish it. This script writes the entry the copy should
-have been and opens the merge request for it.
+so F-Droid refuses to publish it. The same happens when a release starts or
+stops applying .github/secp256k1-randomize.patch, which is a prebuild step in
+the recipe. This script writes the entry the copy should have been and opens
+the merge request for it.
 
 Everything it changes is read from a source, never typed in:
 
   versionName, versionCode     app/build.gradle.kts at the tag
   commit                       the commit the tag points to
   Secp256k1Kmp@v<version>      gradle/libs.versions.toml at the tag
-  ndk, sdkmanager "cmake;..."  secp256k1-kmp's jni/android/build.gradle.kts
-                               at that version
+  ndk, sdkmanager "cmake;..."  secp256k1-kmp's gradle/libs.versions.toml
+                               at that version (0.26.0 or later)
+  the randomize patch step     whether the tag has the patch file
 
 The rest of the entry (sudo, prebuild, build) is copied from the newest one,
 after checking that its two source patches still find what they patch. When
-the tag's secp256k1-kmp version is the one the newest entry already pins, the
-script does nothing and leaves the release to fdroidbot.
+the newest entry already pins the tag's secp256k1-kmp version and agrees with
+it on the randomize patch, the script does nothing and leaves the release to fdroidbot.
 
 Usage:
-  python3 .github/fdroid_mr.py v4.1.0            # open the MR if one is needed
-  python3 .github/fdroid_mr.py v4.1.0 --dry-run  # print the change, touch nothing
+  python3 .github/fdroid_mr.py v4.2.0            # open the MR if one is needed
+  python3 .github/fdroid_mr.py v4.2.0 --dry-run  # print the change, touch nothing
 
 Opening the MR needs GITLAB_TOKEN, a GitLab personal access token with the api
 scope whose owner has a fork of fdroid/fdroiddata (FDROIDDATA_FORK, default
@@ -54,6 +57,10 @@ RECIPE_PATH = "metadata/com.gorunjinian.metrovault.yml"
 SRCLIB = "Secp256k1Kmp"
 SECP_RAW = "https://raw.githubusercontent.com/ACINQ/secp256k1-kmp/refs/tags/v{version}/{path}"
 USER_AGENT = "fdroid-mr-script"
+# The release build applies this file to secp256k1-kmp too, and would have failed
+# before this script runs if it no longer fitted. Prebuild runs in app/.
+RANDOMIZE_PATCH = ".github/secp256k1-randomize.patch"
+RANDOMIZE_STEP = f"      - git -C $${SRCLIB}$$ apply < ../{RANDOMIZE_PATCH}"
 
 
 class Fail(Exception):
@@ -67,6 +74,7 @@ class Release:
     version_code: int
     commit: str
     secp_version: str
+    randomize_patch: bool  # the tag has RANDOMIZE_PATCH
 
 
 @dataclass(frozen=True)
@@ -84,6 +92,7 @@ class Update:
     srclib_from: str
     ndk_from: str
     cmake_from: str
+    patch_from: bool  # the entry it was copied from had RANDOMIZE_STEP
     replaced: bool  # True when an entry for this versionCode was already there
 
 
@@ -119,7 +128,8 @@ def read_release(tag: str) -> Release:
     # The recipe's Binaries URL and UpdateCheckMode both assume tag v<versionName>.
     if tag != f"v{name}":
         raise Fail(f"Tag {tag} does not match versionName {name} (expected v{name}).")
-    return Release(tag, name, int(code), commit, secp)
+    patch = bool(git("ls-tree", "--name-only", "--full-tree", commit, RANDOMIZE_PATCH).strip())
+    return Release(tag, name, int(code), commit, secp, patch)
 
 
 def http(method: str, url: str, headers: dict | None = None, body: dict | None = None):
@@ -156,13 +166,15 @@ def read_pins(secp_version: str) -> Pins:
         raise Fail(f"secp256k1-kmp tag v{secp_version} declares version {declared}.")
 
     android = source("jni/android/build.gradle.kts")
-    ndk = one(r'^\s*ndkVersion\s*=\s*"([^"]+)"', android, "ndkVersion in jni/android/build.gradle.kts")
-    cmake = one(
-        r'\bcmake\s*\{[^{}]*?\bversion\s*=\s*"([^"]+)"',
-        android,
-        "cmake version in jni/android/build.gradle.kts",
-        re.S,
-    )
+    for use in ("ndkVersion = libs.versions.android.ndk.get()", "version = libs.versions.android.cmake.get()"):
+        if use not in android:
+            raise Fail(
+                f"secp256k1-kmp v{secp_version}: jni/android/build.gradle.kts no longer has "
+                f"`{use}`, so its version catalog may not hold the NDK and CMake it builds with."
+            )
+    catalog = source("gradle/libs.versions.toml")
+    ndk = one(r'^android-ndk\s*=\s*"([^"]+)"', catalog, "android-ndk in secp256k1-kmp's gradle/libs.versions.toml")
+    cmake = one(r'^android-cmake\s*=\s*"([^"]+)"', catalog, "android-cmake in secp256k1-kmp's gradle/libs.versions.toml")
 
     # The two prebuild patches copied from the newest entry. Each would be a
     # silent no-op if upstream renamed what it keys on, and the APK would then
@@ -252,6 +264,29 @@ def entry_cmake(text: str) -> str:
     return one(r'^      - sdkmanager "cmake;([^"]+)"$', text, 'sdkmanager "cmake;..." in a build entry')
 
 
+def has_randomize_step(text: str) -> bool:
+    return RANDOMIZE_STEP in text.split("\n")
+
+
+def builds_same_library(entry: str, release: Release) -> bool:
+    """Whether a build entry builds secp256k1-kmp the way the release did."""
+    return (
+        entry_srclib(entry) == f"v{release.secp_version}"
+        and has_randomize_step(entry) == release.randomize_patch
+    )
+
+
+def set_randomize_step(entry: str, wanted: bool) -> str:
+    """The entry with RANDOMIZE_STEP ahead of the mavenLocal() step, or without it."""
+    lines = [line for line in entry.split("\n") if line != RANDOMIZE_STEP]
+    if wanted:
+        at = [i for i, line in enumerate(lines) if line.startswith("      - sed -i 's/mavenCentral()/")]
+        if len(at) != 1:
+            raise Fail(f"Expected exactly one mavenCentral() sed line, found {len(at)}; edit the recipe by hand.")
+        lines.insert(at[0], RANDOMIZE_STEP)
+    return "\n".join(lines)
+
+
 def plan(recipe: str, release: Release, pins: Pins) -> Update | None:
     """The recipe with the release's build entry, or None when fdroidbot's copy will do."""
     if pins.secp_version != release.secp_version:
@@ -266,7 +301,7 @@ def plan(recipe: str, release: Release, pins: Pins) -> Update | None:
 
     if release.version_code in codes:
         index = codes.index(release.version_code)
-        if entry_srclib(entries[index].text(lines)) == f"v{release.secp_version}":
+        if builds_same_library(entries[index].text(lines), release):
             return None
         if index != len(entries) - 1:
             raise Fail(
@@ -283,8 +318,7 @@ def plan(recipe: str, release: Release, pins: Pins) -> Update | None:
         )
 
     template = base.text(lines)
-    pinned = entry_srclib(template)
-    if pinned == f"v{release.secp_version}":
+    if builds_same_library(template, release):
         return None
 
     entry = template
@@ -294,6 +328,7 @@ def plan(recipe: str, release: Release, pins: Pins) -> Update | None:
     entry = replace_one(entry, rf"^(      - {SRCLIB}@)(\S+)()$", f"v{pins.secp_version}", "srclib")
     entry = replace_one(entry, r"^(    ndk: )(.*)()$", scalar(pins.ndk), "ndk")
     entry = replace_one(entry, r'^(      - sdkmanager "cmake;)([^"]+)(")$', pins.cmake, "sdkmanager cmake")
+    entry = set_randomize_step(entry, release.randomize_patch)
 
     if replaced:
         lines[base.start : base.end] = entry.split("\n")
@@ -308,9 +343,10 @@ def plan(recipe: str, release: Release, pins: Pins) -> Update | None:
 
     return Update(
         recipe=text,
-        srclib_from=pinned,
+        srclib_from=entry_srclib(template),
         ndk_from=entry_field(template, "ndk"),
         cmake_from=entry_cmake(template),
+        patch_from=has_randomize_step(template),
         replaced=replaced,
     )
 
@@ -334,6 +370,19 @@ def describe(release: Release, pins: Pins, update: Update) -> str:
     def change(label: str, old: str, new: str) -> str:
         return f"- {label} `{old}` → `{new}`" if old != new else f"- {label} `{new}` unchanged"
 
+    if update.srclib_from != f"v{pins.secp_version}":
+        reason = f"moves to secp256k1-kmp v{pins.secp_version}"
+    else:
+        reason = "changes how it builds secp256k1-kmp"
+    patch = ""
+    if release.randomize_patch and not update.patch_from:
+        patch = (
+            f"\n- new `prebuild` step applying the app repo's `{RANDOMIZE_PATCH}`, which randomizes "
+            "the libsecp256k1 context when it is created (side-channel hardening)"
+        )
+    elif update.patch_from and not release.randomize_patch:
+        patch = f"\n- the `prebuild` step applying `{RANDOMIZE_PATCH}` is gone, as the file is"
+
     return f"""## Required
 
 * [x] The app complies with the [inclusion criteria](https://f-droid.org/docs/Inclusion_Policy)
@@ -347,15 +396,15 @@ def describe(release: Release, pins: Pins, update: Update) -> str:
 
 ---------------------
 
-This build entry comes from the app's release workflow rather than the bot's copy-forward, because {release.tag} moves to secp256k1-kmp v{pins.secp_version}, whose native library F-Droid builds from source:
+This build entry comes from the app's release workflow rather than the bot's copy-forward, because {release.tag} {reason}, whose native library F-Droid builds from source:
 
 {change("srclib", f"{SRCLIB}@{update.srclib_from}", f"{SRCLIB}@v{pins.secp_version}")}
 {change("NDK", update.ndk_from, pins.ndk)}
-{change("CMake", update.cmake_from, pins.cmake)}
+{change("CMake", update.cmake_from, pins.cmake)}{patch}
 
-The NDK and CMake versions are the ones secp256k1-kmp pins in `jni/android/build.gradle.kts` at the new tag, and the `prebuild` patches still apply there. The release APK was built in `fdroidserver:buildserver-trixie` from the same srclib, NDK and patches (`.github/reproducible-build.sh` in the app repo), so it should reproduce against `Binaries` as before.
+The NDK and CMake versions are the ones secp256k1-kmp pins in `gradle/libs.versions.toml` at the new tag, and the `prebuild` patches still apply there. The release APK was built in `fdroidserver:buildserver-trixie` from the same srclib, NDK and patches (`.github/reproducible-build.sh` in the app repo), so it should reproduce against `Binaries` as before.
 
-If a `bot: Update Metro Vault to {release.version_code}` MR appears, this one supersedes it: the copied entry would keep the old srclib pin and would not reproduce.
+If a `bot: Update Metro Vault to {release.version_code}` MR appears, this one supersedes it: the copied entry would build the library the old way and would not reproduce.
 """
 
 
@@ -464,7 +513,7 @@ def open_merge_request(release: Release, pins: Pins, update: Update) -> None:
 def main() -> int:
     sys.stdout.reconfigure(errors="replace")
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("tag", help="the release tag, e.g. v4.1.0")
+    parser.add_argument("tag", help="the release tag, e.g. v4.2.0")
     parser.add_argument("--dry-run", action="store_true", help="print the change and touch nothing")
     args = parser.parse_args()
 
@@ -484,7 +533,7 @@ def main() -> int:
         update = plan(recipe, release, pins)
         if update is None:
             print(
-                f"The recipe already pins {SRCLIB}@v{release.secp_version}: nothing to do, "
+                f"The recipe already builds {SRCLIB}@v{release.secp_version} as the release does: nothing to do, "
                 "fdroidbot's copy-forward covers this release."
             )
             return 0
@@ -492,7 +541,8 @@ def main() -> int:
         print(
             f"{'Replacing' if update.replaced else 'Adding'} the build entry for versionCode "
             f"{release.version_code}: {SRCLIB}@{update.srclib_from} -> v{pins.secp_version}, "
-            f"NDK {update.ndk_from} -> {pins.ndk}, CMake {update.cmake_from} -> {pins.cmake}."
+            f"NDK {update.ndk_from} -> {pins.ndk}, CMake {update.cmake_from} -> {pins.cmake}, "
+            f"randomize patch {update.patch_from} -> {release.randomize_patch}."
         )
         sys.stdout.writelines(
             difflib.unified_diff(
