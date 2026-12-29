@@ -9,11 +9,10 @@ import com.gorunjinian.bcur.registry.CryptoCoinInfo
 import com.gorunjinian.bcur.registry.CryptoECKey
 import com.gorunjinian.bcur.registry.CryptoHDKey
 import com.gorunjinian.bcur.registry.CryptoOutput
-import com.gorunjinian.bcur.registry.MultiKey
+import com.gorunjinian.bcur.registry.ScriptExpression
 import com.gorunjinian.bcur.registry.URAccountDescriptor
 import com.gorunjinian.bcur.registry.URHDKey
 import com.gorunjinian.bcur.registry.UROutputDescriptor
-import com.gorunjinian.metrovault.core.logging.AppLog
 import com.gorunjinian.metrovault.core.qr.AssembledQR
 import com.gorunjinian.metrovault.core.qr.OutputFormat
 import com.gorunjinian.metrovault.core.qr.SeedQRUtils
@@ -136,11 +135,14 @@ object ScanPayloadClassifier {
                 "bytes" -> classifyBytes(ur.toBytes(), OutputFormat.UR_MODERN)
                 "crypto-output" -> {
                     val item = cbor(ur)
-                    val output = CryptoOutput.fromCbor(item)
-                    val keys = listOfNotNull(output.hdKey, output.ecKey) +
-                        output.multiKey?.let { it.hdKeys + it.ecKeys }.orEmpty()
-                    privateKeyRecord(keys)?.let { return it }
-                    incompleteMultisigKeys(item, output)?.let { return it }
+                    val output = try {
+                        CryptoOutput.fromCbor(item)
+                    } catch (e: Exception) {
+                        if (isMultisigOutput(item)) return UNREADABLE_MULTISIG else throw e
+                    }
+                    privateKeyRecord(listOfNotNull(output.hdKey, output.ecKey) + output.multiKey?.keys.orEmpty())
+                        ?.let { return it }
+                    if (output.multiKey?.ecKeys.orEmpty().isNotEmpty()) return UNREADABLE_MULTISIG
                     output.multiKey?.let { unusableCosignerKey(it.hdKeys) }?.let { return it }
                     keyWithoutChainCode(listOfNotNull(output.hdKey))?.let { return it }
                     val descriptor = URDescriptors.fromCryptoOutput(output)
@@ -181,8 +183,8 @@ object ScanPayloadClassifier {
                 "crypto-bip39" -> seedFromWords(CryptoBip39.fromCbor(cbor(ur)).words, SeedFormat.UR_BIP39)
                 else -> unsupported("ur:$type QR codes aren't supported.")
             }
-        } catch (_: Throwable) {
-            // bcur's CBOR parser recurses without a depth limit: deep nesting overflows the stack
+        } catch (_: Exception) {
+            // Damaged CBOR, or a record bcur doesn't understand in full
             unsupported("The ur:$type QR code couldn't be decoded.")
         }
     }
@@ -196,38 +198,9 @@ object ScanPayloadClassifier {
         FileType.Cbor -> unsupported("BBQr CBOR payloads aren't supported.")
     }
 
-    /**
-     * A `crypto-output` multisig that the library would read short, or null. bcur-kotlin keeps
-     * only key items tagged as an HD key (303) or an EC key (306), in two separate lists, and
-     * doesn't compare the threshold with the number of keys; the descriptor is built from the HD
-     * keys. A key under any other tag, untagged, or an EC key would leave the wallet without
-     * saying so. So the raw key list of [item] is read too: every item an HD key, all of them
-     * read, and the threshold between 1 and their number. A key that is read but can't be a
-     * cosigner's (no chain code, not a public key) is refused next ([unusableCosignerKey]); one
-     * without an origin, by the multisig import.
-     */
-    private fun incompleteMultisigKeys(item: CborItem, output: CryptoOutput): ScannedPayload.Invalid? {
-        val multiKey = output.multiKey ?: return null
-        val keys = ((item as? CborItem.Map)?.get(MultiKey.KEYS_KEY) as? CborItem.Array)?.items.orEmpty()
-        val allRead = keys.isNotEmpty() &&
-            keys.all { it.tags == listOf(HD_KEY_TAG) } &&
-            multiKey.hdKeys.size == keys.size &&
-            multiKey.ecKeys.isEmpty()
-        if (!allRead) {
-            AppLog.w(TAG) { "crypto-output multisig: ${keys.size} key item(s), ${multiKey.hdKeys.size} read as HD keys" }
-            return unsupported(
-                "This multisig QR code lists keys MetroVault can't read in full, so a cosigner could " +
-                    "drop out of the wallet. Export the setup again as a descriptor or a BSMS record."
-            )
-        }
-        if (multiKey.threshold !in 1..keys.size) {
-            return unsupported(
-                "This multisig QR code's threshold, ${multiKey.threshold}, isn't between 1 and its " +
-                    "number of keys, ${keys.size}."
-            )
-        }
-        return null
-    }
+    /** Whether a `crypto-output` [item] is a multisig by its script tags, also when it can't be decoded. */
+    private fun isMultisigOutput(item: CborItem): Boolean =
+        item.tags.any { it == ScriptExpression.MULTISIG.tagValue.toULong() || it == ScriptExpression.SORTED_MULTISIG.tagValue.toULong() }
 
     /**
      * The refusal for the first HD key in a multisig record's [keys] that can't be a cosigner's, or
@@ -731,13 +704,18 @@ object ScanPayloadClassifier {
 
     private val englishWords: Set<String> by lazy { BIP39Wordlist.getEnglishWordlist().toHashSet() }
 
-    private const val TAG = "ScanPayloadClassifier"
+    /**
+     * A `crypto-output` multisig that bcur can't decode (a key of an unknown kind, a threshold
+     * outside 1..n) or that lists an EC key, which it can but a wallet here can't use. Refused
+     * whole: without one of its keys it would be another wallet.
+     */
+    private val UNREADABLE_MULTISIG = unsupported(
+        "This multisig QR code can't be read in full: one of its keys, its threshold or its script is " +
+            "invalid or not supported. Export the setup again as a descriptor or a BSMS record."
+    )
 
     /** A secp256k1 private key's length in bytes. */
     private const val PRIVATE_KEY_SIZE = 32
-
-    /** The CBOR tag of an HD key (BCR-2020-007 crypto-hdkey) inside a crypto-output. */
-    private const val HD_KEY_TAG = 303UL
     private const val BIP21_SCHEME = "bitcoin:"
 
     /**

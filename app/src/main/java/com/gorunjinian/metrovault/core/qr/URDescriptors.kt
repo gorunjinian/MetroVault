@@ -25,7 +25,8 @@ object URDescriptors {
 
     /**
      * Descriptor for a `crypto-output`: a multisig (`multi` / `sortedmulti`) or a single HD key,
-     * wrapped in its script expressions. Null for an EC-key output or one with no expressions.
+     * wrapped in its script expressions. Null for an EC-key output, a multisig with any EC key
+     * (without it, the descriptor would be another wallet's) or an output with no expressions.
      */
     fun fromCryptoOutput(output: CryptoOutput): String? {
         val expressions = output.scriptExpressions
@@ -35,11 +36,10 @@ object URDescriptors {
         val hdKey = output.hdKey
         val inner = when {
             multiKey != null -> {
-                val hdKeys = multiKey.hdKeys
-                if (hdKeys.isEmpty()) return null
+                if (multiKey.ecKeys.isNotEmpty()) return null
                 val isSorted = expressions.any { it == ScriptExpression.SORTED_MULTISIG }
                 val multiFunc = if (isSorted) "sortedmulti" else "multi"
-                "$multiFunc(${multiKey.threshold},${hdKeys.joinToString(",") { formatMultisigKey(it) }})"
+                "$multiFunc(${multiKey.threshold},${multiKey.hdKeys.joinToString(",") { formatMultisigKey(it) }})"
             }
             hdKey != null -> formatHDKey(hdKey)
             else -> return null

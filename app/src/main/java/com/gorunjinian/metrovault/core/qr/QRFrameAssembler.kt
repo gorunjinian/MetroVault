@@ -155,7 +155,7 @@ class QRFrameAssembler {
     private fun receiveFirst(text: String, byteSegment: ByteArray?): FrameResult {
         if (text.startsWith("ur:", ignoreCase = true)) {
             transport = QRTransport.UR
-            urDecoder = URDecoder()
+            urDecoder = URDecoder(MAX_UR_PARTS)
             val result = receiveUr(text)
             // A malformed first UR frame shouldn't lock the scan into UR mode.
             if (result == FrameResult.Ignored) reset()
@@ -163,7 +163,7 @@ class QRFrameAssembler {
         }
         if (text.startsWith("B$") && isBBQrHeader(text)) {
             transport = QRTransport.BBQR
-            bbqrJoiner = ContinuousJoiner()
+            bbqrJoiner = ContinuousJoiner(MAX_BBQR_BYTES)
             val result = receiveBBQr(text)
             if (result == FrameResult.Ignored) reset()
             return result
@@ -184,19 +184,13 @@ class QRFrameAssembler {
     private fun receiveUr(text: String): FrameResult {
         if (!text.startsWith("ur:", ignoreCase = true)) return FrameResult.Ignored
         val decoder = urDecoder ?: return FrameResult.Ignored
-        // bcur sizes its decoder by the part count the first frame declares, without a limit: one
-        // `ur:bytes/1-2000000000/…` frame would exhaust the memory. bcur checks that the count in
-        // the fragment matches this one, so bounding this one bounds both.
+        // The decoder has the same limit, but only ignores a frame past it. Refused here, the scan
+        // ends and says why.
         if (declaredUrPartCount(text) > MAX_UR_PARTS) {
             return FrameResult.Failed("This BC-UR has too many parts.")
         }
-        // False for a different UR type or a part that added nothing new; throws on bad bytewords.
-        val accepted = try {
-            decoder.receivePart(text)
-        } catch (_: Exception) {
-            false
-        }
-        if (!accepted) return FrameResult.Ignored
+        // False for a damaged frame, another UR type or a part of another message
+        if (!decoder.receivePart(text)) return FrameResult.Ignored
         urFramesAccepted++
 
         val result = decoder.result ?: return FrameResult.Progress(
@@ -229,20 +223,17 @@ class QRFrameAssembler {
                 is ContinuousJoinResult.Complete -> {
                     if (bbqrTotal == 0) bbqrTotal = 1
                     bbqrPartsLeft = 0
-                    // bbqr inflates Z data without a limit; running out of memory doing so ends
-                    // the scan in ScanSession. A result that fits is still refused past the cap.
-                    if (result.joined.data.size > MAX_BBQR_BYTES) {
-                        return FrameResult.Failed("This BBQr is too large.")
-                    }
                     complete(AssembledQR.BBQr(result.joined.fileType, result.joined.data, bbqrTotal))
                 }
             }
         } catch (_: JoinError.DuplicatePartWrongContent) {
             FrameResult.Failed("These BBQr frames contradict each other.")
+        } catch (_: DecodeError.DecompressedTooLarge) {
+            FrameResult.Failed("This BBQr is too large.")
         } catch (_: DecodeError) {
             FrameResult.Failed("The BBQr data couldn't be decoded.")
         } catch (_: Exception) {
-            // A different BBQr (header mismatch) or a malformed part
+            // A different BBQr (its header or part length doesn't match) or a malformed part
             FrameResult.Ignored
         }
     }
@@ -306,7 +297,10 @@ class QRFrameAssembler {
         /** At 100 bytes a part (Sparrow's default) that is 1 MB, more than a camera scans in practice. */
         const val MAX_UR_PARTS = 10_000
 
-        /** A BBQr without compression can't exceed about 3.5 MB (1295 parts of a version-40 QR). */
+        /**
+         * The most a compressed BBQr may inflate to; bbqr stops there. One without compression
+         * can't exceed about 3.5 MB (1295 parts of a version-40 QR).
+         */
         const val MAX_BBQR_BYTES = 4 * 1024 * 1024
 
         /**
