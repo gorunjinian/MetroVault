@@ -32,10 +32,14 @@ git clone --recursive --branch "v$SECP_VERSION" --depth 1 \
 # writes into the fdroiddata recipe. Disable pipefail for the sdkmanager line so
 # `yes` getting SIGPIPE (exit 141) when sdkmanager closes its stdin does not
 # fail the build; sdkmanager's own exit status still gates success.
-NDK_VERSION=$(extract_one 's/^ *ndkVersion = "\([^"]*\)"$/\1/p' \
-  /tmp/secp256k1-kmp/jni/android/build.gradle.kts)
-CMAKE_VERSION=$(extract_one '/cmake {/,/}/s/^ *version = "\([^"]*\)"$/\1/p' \
-  /tmp/secp256k1-kmp/jni/android/build.gradle.kts)
+# Its version catalog holds them since 0.26.0; the greps make sure the JNI build
+# still takes them from there.
+grep -q 'ndkVersion = libs.versions.android.ndk.get()' /tmp/secp256k1-kmp/jni/android/build.gradle.kts
+grep -q 'version = libs.versions.android.cmake.get()' /tmp/secp256k1-kmp/jni/android/build.gradle.kts
+NDK_VERSION=$(extract_one 's/^android-ndk = "\([^"]*\)"$/\1/p' \
+  /tmp/secp256k1-kmp/gradle/libs.versions.toml)
+CMAKE_VERSION=$(extract_one 's/^android-cmake = "\([^"]*\)"$/\1/p' \
+  /tmp/secp256k1-kmp/gradle/libs.versions.toml)
 set +o pipefail
 yes | sdkmanager "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION" >/dev/null
 set -o pipefail
@@ -58,6 +62,10 @@ sed -i 's/-DBUILD_SHARED_LIBS=OFF/-DBUILD_SHARED_LIBS=OFF -DSECP256K1_ECMULT_WIN
 # Fail loudly if upstream ever changes the string the sed keys on: a silent
 # no-op would quietly ship the full-size tables again.
 grep -q 'SECP256K1_ECMULT_GEN_KB=2' /tmp/secp256k1-kmp/native/build.gradle.kts
+# Side-channel hardening (#38): randomize the signing context when it is created,
+# which upstream never does. git apply fails the build if the patch stops fitting.
+# The fdroiddata recipe MUST apply this same file.
+git -C /tmp/secp256k1-kmp apply < .github/secp256k1-randomize.patch
 ( cd /tmp/secp256k1-kmp && gradle :jni:android:publishToMavenLocal )
 
 # Resolve the from-source artifact ahead of Maven Central.

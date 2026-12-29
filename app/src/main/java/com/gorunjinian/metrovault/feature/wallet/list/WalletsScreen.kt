@@ -31,6 +31,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.painterResource
 import com.gorunjinian.metrovault.R
 import com.gorunjinian.metrovault.core.storage.SecureStorage
+import com.gorunjinian.metrovault.core.ui.components.DragToReorderItem
+import com.gorunjinian.metrovault.core.ui.components.dragHandle
+import com.gorunjinian.metrovault.core.ui.components.rememberDragToReorderState
 import com.gorunjinian.metrovault.core.ui.dialogs.DeleteWalletDialogs
 import com.gorunjinian.metrovault.core.ui.dialogs.InfoDialog
 import com.gorunjinian.metrovault.core.ui.dialogs.PassphrasePrompt
@@ -42,8 +45,6 @@ import com.gorunjinian.metrovault.data.model.WalletMetadata
 import com.gorunjinian.metrovault.data.model.WalletProfile
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
-import sh.calvin.reorderable.ReorderableItem
-import sh.calvin.reorderable.rememberReorderableLazyListState
 
 /** Smallest wallet count that shows the "N wallets" line under the last card. */
 private const val WALLET_COUNT_FOOTER_THRESHOLD = 5
@@ -121,22 +122,24 @@ fun WalletsListContent(
     } else {
         // Wallet List with Drag and Drop using LazyColumn for better performance
         val lazyListState = rememberLazyListState()
-        // The padding doubles as the auto-scroll threshold, so dragging a card toward the
-        // floating nav scrolls the list before the card disappears behind it
-        val reorderableState = rememberReorderableLazyListState(
-            lazyListState = lazyListState,
-            scrollThresholdPadding = contentPadding
-        ) { from, to ->
-            val fromIndex = wallets.indexOfFirst { it.id == from.key }
-            val toIndex = wallets.indexOfFirst { it.id == to.key }
-            if (fromIndex != -1 && toIndex != -1) {
-                wallet.swapWallets(fromIndex, toIndex)
-            }
-        }
+        // The list's own padding counts as covered, so dragging a card toward the floating nav
+        // scrolls the list before the card disappears behind it
+        val reorderState = rememberDragToReorderState(
+            listState = lazyListState,
+            onMove = { key, neighbourKey ->
+                val fromIndex = wallets.indexOfFirst { it.id == key }
+                val toIndex = wallets.indexOfFirst { it.id == neighbourKey }
+                // The wallet count under the cards is a neighbour too, but no place for a card
+                val canMove = fromIndex != -1 && toIndex != -1
+                if (canMove) wallet.swapWallets(fromIndex, toIndex)
+                canMove
+            },
+            onDrop = { scope.launch { wallet.saveWalletListOrder() } }
+        )
 
         // Scrolling stays enabled in edit mode: with any number of wallets, cards below the fold
         // must stay reachable to rename or reorder. A drag on the handle is consumed by the
-        // reorderable modifier, so it never fights the list's own scroll gesture.
+        // handle's modifier, so it never fights the list's own scroll gesture.
         LazyColumn(
             state = lazyListState,
             modifier = Modifier.fillMaxSize(),
@@ -147,7 +150,7 @@ fun WalletsListContent(
                 items = wallets,
                 key = { walletItem -> walletItem.id }
             ) { walletItem ->
-                ReorderableItem(reorderableState, key = walletItem.id) { isDragging ->
+                DragToReorderItem(reorderState, key = walletItem.id) { isDragging ->
                     val baseScale = if (isEditMode) 0.97f else 1f
                     val scale by animateFloatAsState(
                         if (isDragging) baseScale * 1.05f else baseScale, label = "dragScale"
@@ -208,11 +211,7 @@ fun WalletsListContent(
                                 }
                             },
                             modifier = if (isEditMode) {
-                                Modifier.draggableHandle(
-                                    onDragStopped = {
-                                        scope.launch { wallet.saveWalletListOrder() }
-                                    }
-                                )
+                                Modifier.dragHandle(reorderState, key = walletItem.id)
                             } else {
                                 Modifier
                             }
@@ -222,7 +221,7 @@ fun WalletsListContent(
             }
 
             // Wallet count under the last card, once the list is long enough that counting the
-            // cards is a chore. Not a ReorderableItem, so cards can't be dragged past it.
+            // cards is a chore. Cards can't be dragged past it: onMove refuses it.
             if (wallets.size >= WALLET_COUNT_FOOTER_THRESHOLD) {
                 item(key = WALLET_COUNT_FOOTER_KEY) {
                     Text(

@@ -155,7 +155,7 @@ Pre-built, signed APKs are on the [Releases](https://github.com/gorunjinian/Metr
 
 ### Option 3: Build from Source
 
-**Prerequisites:** Android Studio 2026.1 or newer (the build uses AGP 9.3), JDK 21 to run Gradle (downloaded automatically if missing; the app itself targets Java 17), and an Android device (API 26+).
+**Prerequisites:** Android Studio 2026.1 or newer (the build uses AGP 9.3), JDK 21 or newer to run Gradle (Gradle uses the one in `JAVA_HOME` or on the `PATH` and never downloads one; Android Studio brings its own; the app itself targets Java 17), and an Android device (API 26+).
 
 ```bash
 git clone https://github.com/gorunjinian/MetroVault.git
@@ -206,6 +206,7 @@ The companion libraries are separate works under their own licenses: the Bitcoin
 - [ACINQ](https://github.com/ACINQ) - For bitcoin-kmp and the secp256k1-kmp bindings that vaultovich builds on
 - [Jetpack Compose](https://developer.android.com/jetpack/compose) - Modern Android UI toolkit
 - [ZXing](https://github.com/zxing/zxing) - QR code generation and scanning
+- [Reorderable](https://github.com/Calvin-LL/Reorderable) by Calvin Liang (Apache License 2.0) - The wallet list's drag-to-reorder is adapted from it
 - The open-source Bitcoin community for BIP standards
 
 ---

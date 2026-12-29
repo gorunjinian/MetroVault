@@ -168,9 +168,6 @@ dependencies {
     // dynamicanimation, recyclerview, transition and viewpager2 — all unused by
     // a Compose-only app. Compose Material 3 (below) is a separate artifact.
 
-    // Reorderable drag-and-drop for LazyColumn
-    implementation(libs.reorderable)
-
     // Jetpack Compose (BOM manages all Compose artifact versions)
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)

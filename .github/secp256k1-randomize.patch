@@ -1,0 +1,21 @@
+diff --git a/jni/c/src/fr_acinq_secp256k1_Secp256k1CFunctions.c b/jni/c/src/fr_acinq_secp256k1_Secp256k1CFunctions.c
+index c75a417..9ef4b9d 100644
+--- a/jni/c/src/fr_acinq_secp256k1_Secp256k1CFunctions.c
++++ b/jni/c/src/fr_acinq_secp256k1_Secp256k1CFunctions.c
+@@ -106,6 +106,16 @@ JNIEXPORT jlong JNICALL Java_fr_acinq_secp256k1_Secp256k1CFunctions_secp256k1_1c
+         /* secp256k1_context_set_illegal_callback needs exclusive access to the context, so it must
+            be done here, before the context is returned and can be shared between threads. */
+         secp256k1_context_set_illegal_callback(ctx, JNI_IllegalArgumentCallback, NULL);
++
++        /* Blinds the multiplications by secret scalars (signing, public key creation) against side
++           channels. Needs exclusive access too. It changes no result: nonces and signatures are the
++           same. arc4random_buf is Android's, seeded by the kernel, and cannot fail. */
++        unsigned char seed32[32];
++        arc4random_buf(seed32, sizeof(seed32));
++        if (!secp256k1_context_randomize(ctx, seed32)) {
++            secp256k1_context_destroy(ctx);
++            return 0;
++        }
+     }
+     return (jlong)ctx;
+ }
