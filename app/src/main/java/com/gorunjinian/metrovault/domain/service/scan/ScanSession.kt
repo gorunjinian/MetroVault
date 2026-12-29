@@ -66,8 +66,8 @@ class ScanSession {
         }
     } catch (e: Throwable) {
         // Nothing should get here, but an exception would end the camera's frame loop for good,
-        // and an OutOfMemoryError or StackOverflowError (an oversized or deeply nested UR, BBQr or
-        // CBOR payload inside bcur or bbqr) would crash the app. Either becomes an unreadable scan.
+        // and an Error would crash the app: bcur and bbqr limit what they read, but a large payload
+        // can still run out of memory on a small phone. Either becomes an unreadable scan.
         AppLog.e(TAG, e) { "Scan failed: ${e::class.simpleName}" }
         unreadable("This QR code couldn't be read.")
     }

@@ -25,6 +25,11 @@ import java.util.Random
  */
 class QRFrameAssemblerTest {
 
+    private companion object {
+        const val BBQR_HEADER_LENGTH = 8
+        const val FOUR_MIB = 4 * 1024 * 1024
+    }
+
     /** Incompressible (BBQr zlib-compresses) and large enough to need several frames everywhere. */
     private val payload = ByteArray(900).also { Random(42).nextBytes(it) }
 
@@ -195,6 +200,50 @@ class QRFrameAssemblerTest {
         assertEquals(FrameResult.Ignored, assembler.receive(other[0]))
     }
 
+    /** A header with no data after it used to count as a part, and a scan could finish without its data. */
+    @Test
+    fun bbqrPartWithNoDataIsNotCounted() {
+        val parts = bbqrParts(FileType.Psbt, payload)
+        val assembler = QRFrameAssembler()
+
+        assertEquals(FrameResult.Ignored, assembler.receive(parts[0].take(BBQR_HEADER_LENGTH)))
+        assertNull("it must not start a scan either", assembler.detectedTransport)
+
+        assertTrue(assembler.receive(parts[0]) is FrameResult.Progress)
+        for (part in parts.drop(1)) {
+            assertEquals(FrameResult.Ignored, assembler.receive(part.take(BBQR_HEADER_LENGTH)))
+        }
+        assertEquals("1/${parts.size} BBQr parts", assembler.progressLabel)
+        assertArrayEquals(payload, assembler.feedUntilComplete(parts.drop(1).asSequence()).asBBQr().data)
+    }
+
+    /** Same header, another part length: a part of another BBQr, which must not be joined into this one. */
+    @Test
+    fun bbqrPartOfAnotherLengthIsIgnored() {
+        val parts = bbqrParts(FileType.Psbt, payload)
+        val assembler = QRFrameAssembler()
+
+        assertTrue(assembler.receive(parts[0]) is FrameResult.Progress)
+        assertEquals(FrameResult.Ignored, assembler.receive(parts[1].dropLast(8)))
+        assertEquals(FrameResult.Ignored, assembler.receive(parts[1] + "AAAAAAAA"))
+        assertEquals("1/${parts.size} BBQr parts", assembler.progressLabel)
+        assertArrayEquals(payload, assembler.feedUntilComplete(parts.drop(1).asSequence()).asBBQr().data)
+    }
+
+    /** Compressed data that stops early used to join to a shorter payload. */
+    @Test
+    fun bbqrWithCutOffDataFails() {
+        val text = (1..200).joinToString(" ") { "line $it" }
+        val part = SplitResult.fromData(text.toByteArray(), FileType.UnicodeText).parts.single()
+        assertTrue("test needs compressed data: ${part.take(BBQR_HEADER_LENGTH)}", part.startsWith("B\$Z"))
+        assertEquals(text, String((QRFrameAssembler().receive(part) as FrameResult.Complete).payload.asBBQr().data))
+
+        val body = part.drop(BBQR_HEADER_LENGTH)
+        val cut = part.take(BBQR_HEADER_LENGTH) + body.take(body.length / 2 / 8 * 8) // whole Base32 groups
+
+        assertEquals(FrameResult.Failed("The BBQr data couldn't be decoded."), QRFrameAssembler().receive(cut))
+    }
+
     @Test
     fun singlePartBBQrCompletesImmediately() {
         val parts = SplitResult.fromData("hello".toByteArray(), FileType.UnicodeText).parts
@@ -247,10 +296,9 @@ class QRFrameAssemblerTest {
     // ==================== Oversized input ====================
 
     /**
-     * bcur sizes its fountain decoder by the part count the first frame declares, with no limit: a
-     * single `ur:bytes/1-2000000000/…` frame makes it build a set of two billion part indexes and run
-     * out of memory, which crashes the app. A frame declaring more than 10,000 parts is refused
-     * before bcur sees it.
+     * A frame can declare any part count, and bcur keeps track of that many parts. It stops at
+     * 10,000 too, but by ignoring the frame, which would leave the user scanning with no answer:
+     * the scan ends with the reason instead.
      */
     @Test
     fun urDeclaringMoreThanTenThousandPartsIsRefused() {
@@ -263,18 +311,28 @@ class QRFrameAssemblerTest {
     }
 
     /**
-     * bbqr inflates `Z` data with no limit. Running out of memory there now ends the scan in
-     * ScanSession; a payload that inflates to more than 4 MiB and still fits is refused here, so it
-     * never reaches the screens that show it. These 5 MiB compress to a few kilobytes.
+     * `Z` data of a few kilobytes can inflate to many megabytes. Past 4 MiB it is refused as too
+     * large, whatever its size: bbqr's own limit is 16 MiB, and one past that used to be reported
+     * as data that can't be decoded.
      */
     @Test
     fun bbqrInflatingPastFourMebibytesIsRefused() {
-        val parts = SplitResult.fromData(ByteArray(5 * 1024 * 1024) { 'a'.code.toByte() }, FileType.UnicodeText).parts
+        for (size in listOf(FOUR_MIB + 1, 17 * 1024 * 1024)) {
+            assertEquals("$size bytes", FrameResult.Failed("This BBQr is too large."), receiveInflatingTo(size))
+        }
+    }
+
+    @Test
+    fun bbqrInflatingToExactlyFourMebibytesIsAccepted() {
+        val result = receiveInflatingTo(FOUR_MIB)
+        assertEquals(FOUR_MIB, (result as FrameResult.Complete).payload.asBBQr().data.size)
+    }
+
+    /** What the last frame of a compressed BBQr of [size] bytes does. */
+    private fun receiveInflatingTo(size: Int): FrameResult {
+        val parts = SplitResult.fromData(ByteArray(size) { 'a'.code.toByte() }, FileType.UnicodeText).parts
         val assembler = QRFrameAssembler()
-
-        val results = parts.map { assembler.receive(it) }
-
-        assertEquals(FrameResult.Failed("This BBQr is too large."), results.last())
+        return parts.map { assembler.receive(it) }.last()
     }
 
     /**

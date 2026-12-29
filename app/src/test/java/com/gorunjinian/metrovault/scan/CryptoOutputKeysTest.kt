@@ -6,6 +6,7 @@ import com.gorunjinian.bcur.registry.CryptoCoinInfo
 import com.gorunjinian.bcur.registry.CryptoECKey
 import com.gorunjinian.bcur.registry.CryptoHDKey
 import com.gorunjinian.bcur.registry.CryptoKeypath
+import com.gorunjinian.bcur.registry.CryptoOutput
 import com.gorunjinian.bcur.registry.ScriptExpression
 import com.gorunjinian.bcur.registry.URCoinInfo
 import com.gorunjinian.bcur.registry.URHDKey
@@ -15,6 +16,7 @@ import com.gorunjinian.bcur.registry.pathcomponent.IndexPathComponent
 import com.gorunjinian.bcur.registry.pathcomponent.PairPathComponent
 import com.gorunjinian.bcur.registry.pathcomponent.WildcardPathComponent
 import com.gorunjinian.metrovault.core.qr.AssembledQR
+import com.gorunjinian.metrovault.core.qr.URDescriptors
 import com.gorunjinian.metrovault.data.model.Result
 import com.gorunjinian.metrovault.domain.service.multisig.MultisigDescriptorParser
 import com.gorunjinian.metrovault.domain.service.scan.InvalidKind
@@ -25,13 +27,14 @@ import com.gorunjinian.vaultovich.DeterministicWallet
 import com.gorunjinian.vaultovich.KeyPath
 import com.gorunjinian.vaultovich.MnemonicCode
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
  * A `ur:crypto-output` multisig becomes a setup only when every key in its list is read: a key
- * the library would skip (an unknown tag, no tag) or keep aside (an EC key), or a threshold
- * outside 1..n, must not leave a smaller wallet than the QR code lists. A key that is read but
+ * of an unknown kind (another tag, no tag), an EC key, or a threshold outside 1..n must not leave
+ * a smaller wallet than the QR code lists, and the refusal says how to go on. A key that is read but
  * can't be a cosigner's is refused for what it lacks, in a `ur:output-descriptor` too.
  */
 class CryptoOutputKeysTest {
@@ -105,13 +108,16 @@ class CryptoOutputKeysTest {
     private val c = Signer("zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong")
 
     /** `wsh(sortedmulti(threshold, keys))` as a crypto-output, its key list written as given. */
-    private fun scan(threshold: Int, keys: List<CborItem>): ScannedPayload {
+    private fun scan(threshold: Int, keys: List<CborItem>): ScannedPayload =
+        ScanPayloadClassifier.classify(AssembledQR.Ur(UR("crypto-output", multisig(threshold, keys).encode()), isMultipart = false))
+
+    private fun multisig(threshold: Int, keys: List<CborItem>): CborItem {
         val multiKey = CborItem.Map()
         multiKey.put(CborItem.UInt(1), CborItem.UInt(threshold))
         multiKey.put(CborItem.UInt(2), CborItem.Array(keys.toMutableList()))
         multiKey.tagged(ScriptExpression.SORTED_MULTISIG.tagValue.toULong())
         multiKey.tagged(ScriptExpression.WITNESS_SCRIPT_HASH.tagValue.toULong())
-        return ScanPayloadClassifier.classify(AssembledQR.Ur(UR("crypto-output", multiKey.encode()), isMultipart = false))
+        return multiKey
     }
 
     /** The multisig import of a scanned setup's text. */
@@ -193,25 +199,46 @@ class CryptoOutputKeysTest {
         assertTrue("$label: $reason", reason.startsWith(because))
     }
 
+    /** Refused with the way out, not only as a code that can't be decoded. */
+    private fun assertUnreadableMultisig(label: String, payload: ScannedPayload) {
+        assertRefusedBecause(label, payload, "This multisig QR code can't be read in full")
+        val reason = (payload as ScannedPayload.Invalid).reason
+        assertTrue("$label: $reason", reason.endsWith("Export the setup again as a descriptor or a BSMS record."))
+    }
+
     @Test
-    fun aKeyTheLibraryWouldSkipIsRefused() {
+    fun aKeyOfAnUnknownKindIsRefused() {
         for ((label, middle) in listOf(
             "tagged 40303" to b.hdKey(tag = 40303UL),
             "tagged 999" to b.hdKey(tag = 999UL),
             "untagged" to b.hdKey(tag = null)
         )) {
-            assertRefused(label, scan(2, listOf(a.hdKey(), middle, c.hdKey())))
+            assertUnreadableMultisig(label, scan(2, listOf(a.hdKey(), middle, c.hdKey())))
         }
     }
 
     @Test
     fun anEcKeyAmongTheHdKeysIsRefused() {
-        assertRefused("EC key in the middle", scan(2, listOf(a.hdKey(), b.ecKey(), c.hdKey())))
+        val keys = listOf(a.hdKey(), b.ecKey(), c.hdKey())
+        assertUnreadableMultisig("EC key in the middle", scan(2, keys))
+
+        // bcur does read it, so the descriptor must not be written from the two HD keys alone
+        val output = CryptoOutput.fromCbor(multisig(2, keys))
+        assertEquals(3, output.multiKey?.keys?.size)
+        assertNull(URDescriptors.fromCryptoOutput(output))
     }
 
     @Test
     fun aThresholdOutsideOneToNIsRefused() {
-        assertRefused("threshold 0", scan(0, listOf(a.hdKey(), b.hdKey(), c.hdKey())))
-        assertRefused("threshold 4 of 3", scan(4, listOf(a.hdKey(), b.hdKey(), c.hdKey())))
+        assertUnreadableMultisig("threshold 0", scan(0, listOf(a.hdKey(), b.hdKey(), c.hdKey())))
+        assertUnreadableMultisig("threshold 4 of 3", scan(4, listOf(a.hdKey(), b.hdKey(), c.hdKey())))
+        assertUnreadableMultisig("no keys", scan(1, emptyList()))
+    }
+
+    @Test
+    fun aSingleKeyOutputThatCantBeDecodedIsNotCalledAMultisig() {
+        val key = a.hdKey(tag = 999UL).tagged(ScriptExpression.WITNESS_PUBLIC_KEY_HASH.tagValue.toULong())
+        val payload = ScanPayloadClassifier.classify(AssembledQR.Ur(UR("crypto-output", key.encode()), isMultipart = false))
+        assertRefusedBecause("wpkh of an unknown key", payload, "The ur:crypto-output QR code couldn't be decoded.")
     }
 }

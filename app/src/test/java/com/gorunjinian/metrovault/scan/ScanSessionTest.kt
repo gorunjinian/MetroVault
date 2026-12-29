@@ -86,10 +86,9 @@ class ScanSessionTest {
     }
 
     /**
-     * bcur's CBOR parser recurses once per nesting level, with no limit, so a deeply nested
-     * crypto-output overflows the stack. The StackOverflowError escaped every `catch (Exception)` on
-     * the way and ended the camera's frame loop, crashing the app; now it is an undecodable scan and
-     * the scanner keeps working.
+     * CBOR nested 200,000 levels deep once overflowed the stack inside bcur, and the
+     * StackOverflowError crashed the app. bcur refuses it now; it must stay an undecodable scan that
+     * leaves the scanner working.
      */
     @Test
     fun deeplyNestedCborIsAnUndecodableScanNotACrash() {
