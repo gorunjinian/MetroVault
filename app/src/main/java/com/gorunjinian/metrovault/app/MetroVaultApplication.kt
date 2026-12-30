@@ -42,16 +42,4 @@ class MetroVaultApplication : Application() {
         // Emergency wipe on app termination
         secureMemoryManager.performEmergencyWipe()
     }
-
-    override fun onLowMemory() {
-        super.onLowMemory()
-        AppLog.w(TAG) { "Low memory condition" }
-        // SecureMemoryManager handles this via ComponentCallbacks2
-    }
-
-    override fun onTrimMemory(level: Int) {
-        super.onTrimMemory(level)
-        AppLog.d(TAG) { "Memory trim requested: level=$level" }
-        // SecureMemoryManager handles this via ComponentCallbacks2
-    }
 }

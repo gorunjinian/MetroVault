@@ -29,38 +29,12 @@ class SecureMemoryManager private constructor(application: Application) : Compon
         System.gc()
     }
 
-    @Suppress("DEPRECATION")
+    /**
+     * The app is out of sight from [ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN] up, so everything
+     * sensitive goes. MainActivity's pause has normally locked the app already.
+     */
     override fun onTrimMemory(level: Int) {
-        when (level) {
-            ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> {
-                // App is about to be killed - perform emergency wipe
-                AppLog.w(TAG) { "TRIM_MEMORY_COMPLETE - performing emergency wipe" }
-                performEmergencyWipe()
-            }
-
-            ComponentCallbacks2.TRIM_MEMORY_MODERATE,
-            ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> {
-                // App is in background but not critical - keep session alive
-                AppLog.d(TAG) { "Memory trim level $level - session remains active" }
-                // Do NOT wipe - we want to keep the session alive when backgrounded
-            }
-
-            ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
-            ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
-            ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> {
-                // App is running but memory is low - keep session alive
-                // User is actively using the app, don't wipe data
-                AppLog.d(TAG) { "Memory trim level $level while running - session remains active" }
-                // Do NOT wipe - app is actively being used
-            }
-
-            ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
-                // UI is hidden (user pressed home or switched apps)
-                // Wipe sensitive data for security - user must re-authenticate when returning
-                AppLog.d(TAG) { "UI hidden - performing security wipe" }
-                performEmergencyWipe()
-            }
-        }
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) performEmergencyWipe()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {

@@ -2,32 +2,9 @@
 # R8 rules for MetroVault.
 #
 # Sizing note: every `-keep ... { *; }` below is a hole in R8's shrinker. Widen
-# one and the whole subtree survives — the blanket Tink keep this file used to
+# one and the whole subtree survives — a blanket keep this file used to
 # carry was worth ~1.2 MB of dex on its own. Keep the rules as narrow as the
 # reflection/JNI they exist to protect.
-
-# =====================================
-# Google Tink (via androidx.security-crypto / EncryptedSharedPreferences)
-# =====================================
-# NO blanket keep here on purpose. security-crypto's own consumer proguard.txt
-# is "Intentionally empty ... this library is safe to shrink", and tink-android
-# ships the one rule it genuinely needs (a `<fields>` keep on shaded-protobuf
-# GeneratedMessageLite subclasses) in META-INF/proguard/protobuf.pro, which AGP
-# applies automatically. Key managers reach Tink's registry through direct
-# AeadConfig/DeterministicAeadConfig.register() calls, so R8 traces them.
-# Keeping com.google.crypto.tink.** dragged in jwt, signature, hybrid, prf,
-# streamingaead, daead and the full proto/protobuf surface — none of it used.
--dontwarn com.google.crypto.tink.**
-
-# javax.annotation classes (referenced by Tink, absent on Android)
--dontwarn javax.annotation.**
--dontwarn javax.annotation.concurrent.**
-
-# =====================================
-# androidx.security-crypto
-# =====================================
-# Also shrink-safe per its own (empty) consumer rules; no keep needed.
--dontwarn androidx.security.crypto.**
 
 # =====================================
 # ZXing (QR generation + scanner decoder configuration)

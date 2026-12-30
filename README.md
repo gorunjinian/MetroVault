@@ -51,7 +51,7 @@
 | **Air-Gapped Operation** | No internet permission at all: everything moves by QR code, or by PSBT files if you turn the feature on. Made for a phone kept in airplane mode |
 | **Dual-Layer Encryption** | AES-256-GCM with PBKDF2 (600k iterations) + Android Keystore |
 | **Biometric Authentication** | Hardware-backed fingerprint (or strong face) unlock with crypto binding |
-| **Plausible Deniability** | Separate main and decoy wallets behind different passwords. Both storage files are padded to the same size and layout, and every password check takes the same time, so neither file sizes nor timing give the setup away ([limits](./docs/SECURITY.md#what-the-files-reveal)) |
+| **Plausible Deniability** | Separate main and decoy wallets behind different passwords. Everything is in one encrypted file of a fixed size, and every password check takes the same time, so neither the file nor timing gives the setup away ([limits](./docs/SECURITY.md#what-the-files-reveal)) |
 | **Duress Unlock** | Optional password or fingerprint that wipes all app data at unlock and opens a throwaway wallet so the screen looks normal |
 | **Brute-Force Protection** | Growing delays between attempts and a 24-hour lockout after 20; changing the device clock can't skip it |
 | **Automatic Wipe** | Optional: wipe all app data after 4 failed unlock attempts |
@@ -130,7 +130,7 @@ It reads single codes and animated BC-UR (v1/v2), BBQr and `p1/n` codes, and wor
 | **UI Framework** | Jetpack Compose (Material 3) |
 | **Architecture** | MVVM with Clean Architecture |
 | **Cryptography** | [vaultovich](https://github.com/gorunjinian/vaultovich) — Kotlin Bitcoin library (BIP-32, BIP-39, BIP-48, BIP-137, BIP-174, BIP-322, BIP-340/341/342, BIP-352, BIP-370, BIP-371, BIP-374, BIP-380) + secp256k1-kmp JNI binding |
-| **Storage** | EncryptedSharedPreferences (Android Keystore) |
+| **Storage** | One AES-256-GCM encrypted file under an Android Keystore key, with no storage library |
 | **QR Codes** | ZXing + [bcur-kotlin](https://github.com/gorunjinian/bcur-kotlin) & [bbqr-kotlin](https://github.com/gorunjinian/bbqr-kotlin) (Kotlin ports for BC-UR and BBQr animated multi-frame QR) |
 | **Biometrics** | AndroidX Biometric Library (BIOMETRIC_STRONG) |
 | **Min SDK** | Android 8.0 (API 26) |

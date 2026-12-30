@@ -18,8 +18,8 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Opening a wallet derives its keys on a background thread, and the lock or a return to Home can
- * unload every wallet meanwhile. Keys loaded after that must not stay in memory. The load itself
- * needs android.util.Base64, a stub in unit tests, so the step that keeps its result is tested.
+ * unload every wallet meanwhile. Keys loaded after that must not stay in memory. The step that
+ * keeps the result is tested, since only there can the test choose when the lock comes.
  */
 class WalletRepositoryLateLoadTest {
 

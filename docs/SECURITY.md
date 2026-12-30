@@ -193,33 +193,66 @@ All wallet secrets are encrypted using **AES-256-GCM**:
 - **Authenticity**: Any tampering is detected (via auth tag)
 - **No Padding Oracle**: Block cipher modes like CBC are not used
 
-### Layer 2: Android EncryptedSharedPreferences (Platform Level)
+### Layer 2: Storage File under a Keystore Key (Platform Level)
 
-Both vaults (wallets, keys, password records) and the settings are stored in
-`EncryptedSharedPreferences`. Two small files are plain SharedPreferences: the
-biometric slot, whose contents are already a Keystore-encrypted ciphertext (see
+Both vaults (wallets, keys, password records) and the settings are stored in one
+encrypted file, `no_backup/storage.bin` (`AppStorage`). Two small files are plain
+SharedPreferences: the biometric slot, whose contents are already a
+Keystore-encrypted ciphertext (see
 [What the Stored Slot Reveals](#what-the-stored-slot-reveals)), and the rate
 limiter's attempt count and lockout deadlines.
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│              EncryptedSharedPreferences                         │
+│                       storage.bin                               │
 ├─────────────────────────────────────────────────────────────────┤
-│  Key Encryption:    AES-256-SIV (Synthetic IV mode)             │
-│  Value Encryption:  AES-256-GCM                                 │
-│  Key Storage:       Tink keysets kept in the same file,         │
-│                     encrypted by an Android Keystore master key │
+│  Contents:          AES-256-GCM under a random data key,        │
+│                     padded to 256 KB, or twice that, and so on  │
+│  Data key:          AES-256-GCM under an Android Keystore key   │
 │                     (hardware-backed where the device has it)   │
 │                                                                 │
 │  Benefits:                                                      │
-│  • The master key never leaves the Keystore; with hardware      │
-│    backing it can't be extracted, so a copy of the files        │
+│  • The Keystore key never leaves the Keystore; with hardware    │
+│    backing it can't be extracted, so a copy of the file         │
 │    taken off the device can't be decrypted                      │
 │  • On the device, code running as the app (or as root) can      │
 │    still use the key, which is why wallet secrets also carry    │
 │    Layer 1                                                      │
 └─────────────────────────────────────────────────────────────────┘
 ```
+
+- **Platform APIs only**: the Android Keystore and `javax.crypto`. No library
+  stands between the app and its storage
+- **Saves are whole**: every save writes a complete new file, waits until it is
+  on disk, moves it into place in one step and reads it back. A crash or a full
+  disk leaves the previous file, and the app reports that the save failed
+- **The Keystore key** asks for no fingerprint or screen lock, which would tie
+  it to settings the user may change and could make it unusable
+
+#### Storage That Can't Be Opened
+
+If the Keystore doesn't give the key or the file can't be read, the app says so
+and offers only to try again. It deletes nothing, and it never takes this for an
+app that isn't set up yet, so neither setup nor the
+[safety net](#duress-password-and-biometric-duress-wipe) can run over existing
+wallets.
+
+#### Updating from 4.1.0 or Older
+
+Those releases used three `EncryptedSharedPreferences` files, from a library
+Google has since deprecated. The first start after the update moves them to the
+new file. That needs no password, since only this outer layer changes:
+
+1. The old files are decrypted and written to the new file, which is then read
+   back and compared entry by entry. If anything fails, the old files are
+   untouched and the next start tries again
+2. The old files are deleted at the next start, or right after the first change
+   if that comes sooner. From that change on, only the new file counts
+3. The new file can also be opened with the old Keystore key until a later start
+   has shown that the new key works. The old key is then deleted
+
+An entry the old release could no longer decrypt itself is left out. An app that
+has been updated can't go back to an older release and keep its data.
 
 ### Dual-Layer Security Diagram
 
@@ -240,9 +273,9 @@ limiter's attempt count and lockout deadlines.
                               │
                               ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│         Layer 2: EncryptedSharedPreferences                     │
+│         Layer 2: Storage file (AppStorage)                      │
 │                                                                 │
-│  ciphertext ──► AES-256-GCM (Keystore-wrapped key) ──► blob     │
+│  ciphertext ──► AES-256-GCM (Keystore-wrapped key) ──► file     │
 │                                                                 │
 │  Protection: Hardware-backed, survives app restart              │
 └─────────────────────────────────────────────────────────────────┘
@@ -279,7 +312,7 @@ Wallet data is split into two categories with different security levels:
 │  • Creation Timestamp                                           │
 │  • Accounts, multisig setup, key IDs, Silent Payments pubkeys   │
 │                                                                 │
-│  Storage: Plain JSON within EncryptedSharedPreferences          │
+│  Storage: Plain JSON within the storage file                    │
 │  Encryption: Single layer (platform only)                       │
 └─────────────────────────────────────────────────────────────────┘
 ```
@@ -308,7 +341,7 @@ Wallet data is split into two categories with different security levels:
 │  using PBKDF2 (mnemonic + passphrase). This seed cannot be      │
 │  reversed to recover the original passphrase.                   │
 │                                                                 │
-│  Storage: Session-key encrypted, in EncryptedSharedPreferences  │
+│  Storage: Session-key encrypted, in the storage file            │
 │  Encryption: Dual layer (session key + platform)                │
 └─────────────────────────────────────────────────────────────────┘
 ```
@@ -895,7 +928,7 @@ Behavior:
   learn whether a duress password exists. A collision would otherwise wipe the
   device on a legitimate unlock.
 - **Storage**: only a verifier is stored (same PBKDF2 → HKDF record format as
-  the vault passwords, in the main vault file). Nothing is encrypted under it,
+  the vault passwords, with the main vault's data). Nothing is encrypted under it,
   so changing it needs no old-password step and it is removable from settings.
 - **Cost and timing**: every unlock attempt, locked out or not, derives the
   typed password against all three records (main, decoy and duress). A record
@@ -929,18 +962,22 @@ safety net) calls the same routine, which clears and then deletes:
 - Decoy vault data (wallets, keys, password record)
 - Biometric ciphertexts and their Android Keystore wrapping keys
 - User preferences, including biometric and wipe settings
+- The Android Keystore key the storage file needs, and the one older releases used
 - Rate-limiter state and the in-memory session key
 - Every file under the app's `shared_prefs/`, `files/`, `cache/` and
   `no_backup/` directories, including SharedPreferences' `.bak` backups
 
-Each store is first cleared through its live SharedPreferences instance with a
-synchronous commit, so memory and disk agree before the files are removed.
-The files are deleted directly rather than through
-`Context.deleteSharedPreferences`, because that call evicts Android's
-process-wide cached instance and any storage object created afterwards would
-hold a second, independent in-memory copy of the same file whose writes
-silently clobber each other. Keeping the cached instances alive preserves one
-authoritative copy per file; a later write simply recreates the file from it.
+The storage's Keystore keys are deleted first: without them, whatever remains of
+the file, or any copy of it, can't be decrypted. A marker file says that a wipe is
+under way and is deleted last. If the app is killed in between, or part of the
+wipe fails, the next start reads nothing, finishes the wipe and only then shows
+setup.
+
+The two plain preference files are cleared through their live instances and then
+deleted directly rather than through `Context.deleteSharedPreferences`, because
+that call evicts Android's process-wide cached instance, and an object created
+afterwards would hold a second in-memory copy of the same file whose writes
+silently clobber the first one's.
 
 ---
 
@@ -969,7 +1006,7 @@ MetroVault supports a **decoy password** feature for plausible deniability under
 
 ### Technical Implementation
 
-- **Separate Storage**: Main and decoy data stored in different EncryptedSharedPreferences files
+- **Separate Storage**: Main and decoy data are kept in separate parts of the storage file, and a session reads and writes only its own vault's wallets
 - **Independent Keys**: Each password derives its own session key
 - **No Cross-References**: Decoy mode has no access to main wallet data
 - **Same wallet screens, different Security screen**: wallets look and work
@@ -989,55 +1026,22 @@ MetroVault supports a **decoy password** feature for plausible deniability under
 
 ### What the Files Reveal
 
-EncryptedSharedPreferences hides each entry's name and value, but not their
-lengths, and it writes one XML element per entry. Left alone, an unused decoy
-file would hold only the library's two keyset entries, while a set-up one adds
-the password record and a few entries per wallet. A duress verifier would be
-one more entry in the main file, with a name length no other entry has.
+Both vaults, the duress verifier and the settings are in one file, encrypted as a
+whole and rewritten as a whole with every save. So the file doesn't show how many
+entries it holds, how long they are, or which vault they belong to, and a copy of
+it looks the same whether a decoy password, a duress password, both or neither
+are set.
 
-Both vault files are therefore padded to the same shape. For each entry shape
-(the lengths of its encrypted name and value), both files hold the largest
-count found in either file, or in a fixed baseline of three password records
-(main, decoy and duress). A file missing some gets filler entries of exactly
-that shape. So both files have the same number of entries with the same
-lengths, and the same size apart from the library's own two keyset entries,
-whose lengths vary by a few bytes with random key IDs and reveal nothing. The
-number of password-record-shaped entries is the same whether a decoy
-password, a duress password, both or neither are set.
-
-- **Keystore layer only**: fillers carry no session encryption, so either file
-  can be re-padded without the other vault's password
-- **Fillers stay put**: a pass adds or removes only the fillers a change in
-  shape calls for, so two copies of the files differ only in the heartbeat
-  filler (below) and where a vault was written in between, which takes its
-  password. Replacing every filler on
-  every pass would undo the padding, because a launch pads with no password
-  at all: copies taken before and after one would show the unchanged entries
-  to be the real ones
-- **After every write, and at launch**: a write to either vault queues one
-  background pass. A pass also runs at every launch, which is how files written
-  by earlier releases get padded. Each pass gives one heartbeat filler in each
-  file a new value, so both files are rewritten together, their modification
-  times move together, and neither shows which vault was used last
-- **Never touches real data**: a pass only adds and removes entries whose names
-  carry the filler prefix, and the rest of the app never sees them. It holds
-  the same lock as the wipe, is skipped while nothing is set up or a duress
-  session is open, and a failed pass is simply redone by the next one
-- **Settings file**: the two "open the only wallet" settings, one per vault,
-  are the same length once encrypted and no other setting is. They are always
-  written together, so the file holds neither or both, and two of them no
-  longer show that both kinds of session changed the setting
-- **File names**: `metrovault_decoy_prefs.xml` says which file is the decoy
-  vault's, but both files exist from the first launch and are padded alike
-  once a main password is set, so the name doesn't say whether a decoy
-  password is. Renaming the files would hide nothing, since the names are in
-  the public source
-- **Limits**: two copies of the files between which a vault was written show
-  which entries that write changed, and in which file. Someone who knows the
-  app's key names can still infer some structure from the entries' lengths,
-  for example that both vaults hold wallets. Hiding that completely needs
-  fixed-size storage slots, which is planned together with the move off
-  EncryptedSharedPreferences
+- **Size**: the contents are padded to 256 KB, enough for over a hundred ordinary
+  wallets, then to 512 KB, and so on. Only the rough total of a very large
+  collection shows
+- **Two copies**: each save encrypts everything anew, so comparing two copies
+  shows only that something was saved in between, not what or in which vault. The
+  file's modification time likewise only tells when the last save was
+- **Limits**: the biometric slot is a separate file, which shows that fingerprint
+  unlock is set up, but not for which password (see
+  [What the Stored Slot Reveals](#what-the-stored-slot-reveals)). The files of
+  releases up to 4.1.0 hid less, and copies made of them earlier still do
 
 ### Coercion Scenario
 
@@ -1439,7 +1443,7 @@ MetroVault implements multiple layers of security to protect your Bitcoin:
 | **Rate Limiting** | Exponential backoff on both wall and monotonic clocks |
 | **Optional Wipe** | Opt-in destruction of all data after 4 consecutive failed logins |
 | **Duress Unlock** | Optional password or fingerprint that wipes all data at unlock and opens a throwaway wallet in its place |
-| **Plausible Deniability** | Decoy password protects against coercion; padded vault files and same-cost password checks don't show whether a decoy or duress password is set |
+| **Plausible Deniability** | Decoy password protects against coercion; a single padded storage file and same-cost password checks don't show whether a decoy or duress password is set |
 | **UI Hardening** | Screenshot/autofill/clipboard protection |
 | **PSBT Files** | Off by default; Android's own picker with no new permission; PSBTs only, read once within bounds |
 

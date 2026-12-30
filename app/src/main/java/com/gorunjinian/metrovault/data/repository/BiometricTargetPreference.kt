@@ -1,20 +1,15 @@
 package com.gorunjinian.metrovault.data.repository
 
 import android.content.SharedPreferences
-import androidx.core.content.edit
 import com.gorunjinian.metrovault.core.crypto.BiometricPasswordManager.Companion.TARGET_DECOY
 import com.gorunjinian.metrovault.core.crypto.BiometricPasswordManager.Companion.TARGET_DURESS
 import com.gorunjinian.metrovault.core.crypto.BiometricPasswordManager.Companion.TARGET_MAIN
 import com.gorunjinian.metrovault.core.crypto.BiometricPasswordManager.Companion.TARGET_NONE
 
 /**
- * How the biometric target is persisted in the encrypted settings file.
- *
- * Older releases stored the target name itself. EncryptedSharedPreferences
- * hides a value but not its length, so "decoy" and "duress" encrypted to a
- * longer entry than "main" and "none". That was enough to tell from the file
- * that a decoy or duress setup exists. The target is now an Int code, whose
- * encrypted entry is the same size for every target.
+ * How the biometric target is persisted in the settings: as an Int code since
+ * 4.1.0, and by its name before. An imported name is still read, and replaced
+ * at the next change.
  */
 internal object BiometricTargetPreference {
 
@@ -28,9 +23,8 @@ internal object BiometricTargetPreference {
     /**
      * The persisted target, [TARGET_NONE] when unset or unrecognized.
      *
-     * A string still present was written by an older release after any code
-     * (only [migrate] removes it, and it writes the code in the same commit),
-     * so it wins.
+     * A name still present was written by an older release after any code
+     * ([write] removes it), so it wins.
      */
     fun read(prefs: SharedPreferences): String {
         val legacy = prefs.getString(KEY_LEGACY, null)
@@ -56,18 +50,4 @@ internal object BiometricTargetPreference {
      */
     fun commitEnabled(prefs: SharedPreferences, enabledKey: String, target: String): Boolean =
         prefs.edit().putBoolean(enabledKey, true).also { write(it, target) }.commit()
-
-    /**
-     * Replaces an older release's string with the code for the same target, in
-     * one commit. Writes nothing when there is no string, so a fresh install
-     * stays empty.
-     *
-     * @return true if it wrote
-     */
-    fun migrate(prefs: SharedPreferences): Boolean {
-        if (!prefs.contains(KEY_LEGACY)) return false
-        val target = read(prefs)
-        prefs.edit(commit = true) { write(this, target) }
-        return true
-    }
 }

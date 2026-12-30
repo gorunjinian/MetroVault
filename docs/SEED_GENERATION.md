@@ -328,7 +328,7 @@ Wallet data is split into two categories:
 │  • accounts, multisig config, silent-payment PUBLIC keys,       │
 │    address-list preferences                                     │
 │                                                                 │
-│  Storage: Plain JSON in EncryptedSharedPreferences              │
+│  Storage: Plain JSON in the encrypted storage file              │
 │  Encryption: Single layer (platform only)                       │
 └─────────────────────────────────────────────────────────────────┘
 
@@ -342,7 +342,7 @@ Wallet data is split into two categories:
 │  • fingerprint: "a1b2c3d4"                                      │
 │  • label: "My Main Seed"                                        │
 │                                                                 │
-│  Storage: Session-key encrypted in EncryptedSharedPreferences   │
+│  Storage: Session-key encrypted in the storage file             │
 │  Encryption: Dual layer (session key + platform)                │
 └─────────────────────────────────────────────────────────────────┘
 ```

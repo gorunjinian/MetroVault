@@ -19,33 +19,20 @@ class BiometricTargetPreferenceTest {
     }
 
     @Test
-    fun `a fresh file reads none and stays empty`() {
-        val prefs = InMemorySharedPreferences()
-        assertEquals(TARGET_NONE, BiometricTargetPreference.read(prefs))
-        assertFalse(BiometricTargetPreference.migrate(prefs))
-        assertTrue(prefs.all.isEmpty())
+    fun `unset reads as none`() {
+        assertEquals(TARGET_NONE, BiometricTargetPreference.read(InMemorySharedPreferences()))
     }
 
     @Test
-    fun `an older release's target is kept through the migration`() {
-        for (target in everyTarget) {
-            val prefs = olderFile(target)
-            assertEquals(target, BiometricTargetPreference.read(prefs))
-
-            assertTrue(BiometricTargetPreference.migrate(prefs))
-            assertEquals(setOf(BiometricTargetPreference.KEY_CODE), prefs.all.keys)
-            assertEquals(target, BiometricTargetPreference.read(prefs))
-            assertFalse(BiometricTargetPreference.migrate(prefs))
-        }
+    fun `the target an older release stored is read`() {
+        for (target in everyTarget) assertEquals(target, BiometricTargetPreference.read(olderFile(target)))
     }
 
     @Test
-    fun `every target is stored as an Int`() {
-        // Same type, so the same encrypted size: nothing in the file tells them apart
+    fun `every target reads back as written`() {
         for (target in everyTarget) {
             val prefs = InMemorySharedPreferences()
             prefs.edit().also { BiometricTargetPreference.write(it, target) }.commit()
-            assertTrue(prefs.all.getValue(BiometricTargetPreference.KEY_CODE) is Int)
             assertEquals(target, BiometricTargetPreference.read(prefs))
         }
     }
@@ -75,8 +62,6 @@ class BiometricTargetPreferenceTest {
         prefs.edit().also { BiometricTargetPreference.write(it, "decoy") }.commit()
         prefs.edit().putString(BiometricTargetPreference.KEY_LEGACY, TARGET_MAIN).commit()
 
-        assertEquals(TARGET_MAIN, BiometricTargetPreference.read(prefs))
-        BiometricTargetPreference.migrate(prefs)
         assertEquals(TARGET_MAIN, BiometricTargetPreference.read(prefs))
     }
 
