@@ -93,7 +93,7 @@ internal object FingerprintSettings {
     }
 
     /** The target an older release stored in the clear, or null. A name was written after any code. */
-    private fun plainTarget(settings: Map<String, *>): String? {
+    fun plainTarget(settings: Map<String, *>): String? {
         val name = settings[KEY_PLAIN_TARGET_NAME] as? String
         return if (name != null) name.takeIf { it in LEGACY_NAMES } else targetCodes[settings[KEY_PLAIN_TARGET_CODE]]
     }

@@ -1023,6 +1023,9 @@ class SecureStorage internal constructor(
      * Keeps the fingerprint setup in step with a [vault] being saved: a slot that opens it follows
      * it to its new key, or goes when the password it holds has changed. A target still in the
      * settings goes out of them if it can.
+     *
+     * An older release's slot can still wait in its own file, if moving it failed at this launch.
+     * Without the target the next one couldn't move it ([takeOverFingerprintSlot]).
      */
     private fun StorageEdit.updateFingerprint(
         vault: Vault,
@@ -1034,7 +1037,12 @@ class SecureStorage internal constructor(
     ) {
         val slot = FingerprintSettings.read(settings)
         if (slot == null) {
-            FingerprintSettings.dropPlainTarget(settings)
+            val opensThis = FingerprintSettings.plainTarget(settings) == vault.fingerprintTarget
+            when {
+                !PreferenceFiles(context).exists(BiometricPasswordManager.PREFS_NAME) ->
+                    FingerprintSettings.dropPlainTarget(settings)
+                opensThis && !samePassword -> FingerprintSettings.remove(settings)
+            }
             return
         }
         val opensThis = if (slot.plainTarget != null) {
@@ -1151,13 +1159,23 @@ class SecureStorage internal constructor(
     /**
      * Moves the fingerprint slot of releases up to 4.1.0 from its own file into the storage, and
      * deletes the Keystore keys that no slot needs any more. Run at startup, before any screen
-     * reads the slot. Safe to stop anywhere and to repeat: the old file goes last.
+     * reads the slot. Safe to stop anywhere and to repeat: the old file goes last. Until it is
+     * gone, the slot counts as waiting to be moved ([updateFingerprint]).
+     *
+     * @throws java.io.IOException when the old file can't be read now
      */
     fun takeOverFingerprintSlot() {
-        val oldFile = context.getSharedPreferences(BiometricPasswordManager.PREFS_NAME, Context.MODE_PRIVATE).all
-        if (oldFile.isEmpty() || !storage.edit { FingerprintSettings.takeOver(oldFile, settings) }) return
+        val files = PreferenceFiles(context)
+        if (!files.exists(BiometricPasswordManager.PREFS_NAME)) return
+        val oldFile = try {
+            files.read(BiometricPasswordManager.PREFS_NAME)
+        } catch (e: DamagedFileException) {
+            AppLog.w(TAG) { "The old fingerprint setup is lost: ${e.message}" }
+            emptyMap<String, Any>()
+        }
+        if (!storage.edit { FingerprintSettings.takeOver(oldFile, settings) }) return
         BiometricPasswordManager(context).deleteUnusedKeys(FingerprintSettings.read(storage.settings.all))
-        context.deleteSharedPreferences(BiometricPasswordManager.PREFS_NAME)
+        files.delete(BiometricPasswordManager.PREFS_NAME)
     }
 
     // ============================================================================

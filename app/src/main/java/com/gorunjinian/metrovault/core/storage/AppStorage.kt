@@ -48,11 +48,13 @@ class StorageUnavailableException(val problem: Problem, cause: Throwable) :
  * password needed since only the outer layer changes. No step can lose data, wherever it stops:
  * 1. The old files are read, written to the new file as an untouched import, and the new file is
  *    read back and compared. Until that is done the old files are all there is, and the next
- *    launch starts over.
- * 2. The old files stay until the first change or the next launch. A change marks the new file as
- *    no longer an untouched import, in the same write, and so as the only one that counts: from
- *    then on it is never replaced by the old files, even when it can't be opened. The old files
- *    are deleted right after it.
+ *    launch starts over. A file that can't be read stops the import. Only one that is damaged for
+ *    good may be left out ([LegacyStorage.read]).
+ * 2. The old files stay until the first change or the next launch. If they differ from the new
+ *    file by then, they are imported again, unless something it holds has gone missing from them.
+ *    A change marks the new file as no longer an untouched import, in the same write, and so as
+ *    the only one that counts: from then on it is never replaced by the old files, even when it
+ *    can't be opened. The old files are deleted right after it.
  * 3. The data key is encrypted by the old Keystore key as well as the new one, until a later
  *    launch has opened the file with the new one. A key that didn't survive a restart then costs
  *    nothing.
@@ -207,12 +209,18 @@ internal class AppStorage(
             throw StorageUnavailableException(problem, e)
         }
 
-        if (current != null && current.sameEntriesAs(old)) {
+        if (current != null && current.sameEntriesAs(old.contents)) {
             AppLog.d(TAG) { "The new storage holds the same as the old files" }
             retireLegacy()
             return
         }
-        import(old)
+        if (current != null && old.incomplete.any { current[it].isNotEmpty() }) {
+            // The old files have been damaged since. The import still has what they lost
+            AppLog.w(TAG) { "The old files hold less than was imported: ${old.incomplete}" }
+            legacyRemains = true
+            return
+        }
+        import(old.contents)
     }
 
     /** What the file says of itself without being opened. No if it can't even be read. */

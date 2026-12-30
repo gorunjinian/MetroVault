@@ -446,6 +446,69 @@ class AppStorageTest {
     }
 
     @Test
+    fun `an old file that can't be read for a while costs nothing`() {
+        for (file in listOf(Phone.MAIN_FILE, Phone.DECOY_FILE, Phone.SETTINGS_FILE)) {
+            // At the import: it waits, since a file left out would be deleted with the others
+            val phone = oldRelease()
+            val before = LinkedHashMap(phone.legacyFiles)
+            phone.unreadable += file
+            val storage = phone.launch()
+            assertUnavailable(Problem.UNREADABLE, storage)
+            assertEquals(before, phone.legacyFiles)
+            assertNull(phone.storedBytes())
+            phone.unreadable.clear()
+            storage.assertHolds(message = "$file, trying again")
+
+            // At the launch after it: the import was complete
+            phone.unreadable += file
+            phone.launch().run {
+                assertHolds(message = "$file, next launch")
+                assertTrue(save("new", "wallet"))
+            }
+            phone.unreadable.clear()
+            phone.launch().assertHolds(main + ("new" to "wallet"), message = "$file, launch after")
+            assertTrue(phone.legacyFiles.isEmpty())
+        }
+    }
+
+    @Test
+    fun `a complete import is never replaced by old files that have lost something since`() {
+        val lost = TinkFile(Phone.MAIN_FILE).apply { put("lost", "x") }.raw(null).filterKeys { !it.startsWith("__androidx") }
+        val losses = listOf<Phone.() -> Unit>(
+            { damaged += Phone.DECOY_FILE },
+            { damaged += Phone.SETTINGS_FILE },
+            { legacyFiles.remove(Phone.DECOY_FILE) },
+            { legacyFiles.remove(Phone.SETTINGS_FILE) },
+            { // One entry can't be decrypted any more, the password record can
+                val file = TinkFile(Phone.MAIN_FILE).apply { putAll(main - "wallet_key_1") }.raw(::wrapKeyset)
+                legacyFiles[Phone.MAIN_FILE] = file + lost
+            }
+        )
+        for ((index, lose) in losses.withIndex()) {
+            val phone = oldRelease()
+            phone.launch().open()
+            phone.lose()
+            phone.launch().run {
+                assertHolds(message = "loss $index")
+                assertTrue(save("new", "wallet"))
+            }
+            repeat(2) { phone.launch().assertHolds(main + ("new" to "wallet"), message = "loss $index, launch $it") }
+            assertTrue(phone.legacyFiles.isEmpty())
+        }
+    }
+
+    @Test
+    fun `old files that hold more by the next launch are imported again`() {
+        val phone = oldRelease()
+        val complete = phone.legacyFiles.getValue(Phone.DECOY_FILE)
+        phone.legacyFiles.remove(Phone.DECOY_FILE)
+        phone.launch().assertHolds(decoy = emptyMap())
+        phone.legacyFiles[Phone.DECOY_FILE] = complete
+        repeat(3) { phone.launch().assertHolds() }
+        assertTrue(phone.legacyFiles.isEmpty())
+    }
+
+    @Test
     fun `an old key that can't be deleted never keeps the app from starting`() {
         for (failure in keystoreFailures) {
             val phone = oldRelease()

@@ -12,6 +12,7 @@ import com.google.crypto.tink.aead.PredefinedAeadParameters
 import com.google.crypto.tink.daead.DeterministicAeadConfig
 import com.google.crypto.tink.daead.PredefinedDeterministicAeadParameters
 import com.gorunjinian.metrovault.core.storage.AppStorage
+import com.gorunjinian.metrovault.core.storage.DamagedFileException
 import com.gorunjinian.metrovault.core.storage.LegacyFiles
 import com.gorunjinian.metrovault.core.storage.LegacyPreferencesDecoder
 import com.gorunjinian.metrovault.core.storage.LegacyStorage
@@ -64,8 +65,9 @@ internal class Phone : AutoCloseable {
     var writesGoWrong = false
     var undeletable = HashSet<String>()
 
-    /** An older release's files that Android finds damaged. */
+    /** An older release's files whose contents are damaged, and those that can't be read for a while. */
     val damaged = HashSet<String>()
+    val unreadable = HashSet<String>()
 
     fun crashBefore(step: Int) {
         steps = 0
@@ -153,7 +155,8 @@ internal class Phone : AutoCloseable {
         override fun exists(name: String) = name in legacyFiles
 
         override fun read(name: String): Map<String, *> {
-            if (name in damaged) throw IOException("The preference file can't be read")
+            if (name in unreadable) throw IOException("I/O error")
+            if (name in damaged) throw DamagedFileException("The preference file is damaged")
             return legacyFiles.getValue(name)
         }
 

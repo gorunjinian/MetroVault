@@ -26,6 +26,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.io.IOException
 import java.util.Base64
 
 /**
@@ -652,6 +654,92 @@ class SealedVaultsTest {
                 assertTrue(oldFingerprintFile.all.isEmpty())
             }
         )
+    }
+
+    /** An older release's fingerprint setup for [target], which can't be moved at the first launch. */
+    private fun failToMoveOldFingerprint(target: Int, failure: Phone.() -> Unit) {
+        installOldRelease(
+            OldVault(MAIN, 700), OldVault(DECOY), OldVault(DURESS),
+            mapOf("biometrics_enabled" to true, "biometric_target_code" to target)
+        )
+        oldFingerprintFile.edit().putString("encrypted_pass", "ct").putString("iv", "iv").putInt("slot_version", 2).commit()
+        launch()
+        app.open()
+        phone.failure()
+        try {
+            storage.takeOverFingerprintSlot()
+        } catch (_: IOException) {
+            // As SettingsViewModel does: the app goes on without the fingerprint
+        }
+        phone.diskFull = false
+        assertNull(FingerprintSettings.read(app.settings.all))
+        assertTrue(slotFile.exists())
+    }
+
+    private val slotFile get() = context.preferenceFile("biometric_prefs")
+
+    @Test
+    fun `an old slot that can't be moved at one launch is moved at the next, whatever is unlocked meanwhile`() {
+        val failures = listOf<Phone.() -> Unit>(
+            { diskFull = true },
+            { // The file can't be read: here because a directory is in its place
+                context.failToLoad("biometric_prefs")
+                slotFile.renameTo(File(slotFile.path + ".aside"))
+                slotFile.mkdir()
+            }
+        )
+        for ([code, target] in listOf(1 to TARGET_MAIN, 2 to TARGET_DECOY, 3 to TARGET_DURESS)) for (failure in failures) {
+            failToMoveOldFingerprint(code, failure)
+            for ((password, isDecoy) in listOf(MAIN to false, DECOY to true)) {
+                assertTrue(storage.verifyPassword(password).success)
+                assertHolds(isDecoy, *if (isDecoy) arrayOf("d") else arrayOf("z", "a"))
+                assertEquals("nothing to open yet", TARGET_NONE, storage.fingerprintTarget(isDecoy))
+                sessions.clearSession()
+            }
+            File(slotFile.path + ".aside").let { if (it.exists()) { slotFile.delete(); it.renameTo(slotFile) } }
+
+            launch()
+            storage.takeOverFingerprintSlot()
+            assertEquals("ct", FingerprintSettings.read(app.settings.all)!!.ciphertext)
+            assertFalse(slotFile.exists())
+            assertTrue(storage.verifyPassword(MAIN).success)
+            assertEquals(target, storage.fingerprintTarget(false))
+            clearDisk()
+        }
+    }
+
+    @Test
+    fun `a slot still waiting to be moved doesn't outlive the password it holds`() {
+        for ([code, changesDecoy, stays] in listOf(
+            Triple(1, false, false), Triple(1, true, true), Triple(2, true, false), Triple(3, false, true)
+        )) {
+            failToMoveOldFingerprint(code) { diskFull = true }
+            assertTrue(storage.verifyPassword(MAIN).success)
+            val change = if (changesDecoy) storage.changeDecoyPassword(DECOY, "new one") else storage.changeMainPassword(MAIN, "new one")
+            assertEquals(true to null, change)
+
+            launch()
+            storage.takeOverFingerprintSlot()
+            assertEquals("target $code, decoy $changesDecoy", stays, FingerprintSettings.read(app.settings.all) != null)
+            assertEquals(stays, app.settings.getBoolean("biometrics_enabled", false))
+            assertFalse(slotFile.exists())
+            clearDisk()
+        }
+    }
+
+    @Test
+    fun `an old slot file that holds nothing, or is damaged, goes with its target`() {
+        for (content in listOf(RamContext.PREFERENCE_XML_HEADER + "<map />", RamContext.PREFERENCE_XML_HEADER + "<map>\n    <string na", "")) {
+            installOldRelease(OldVault(MAIN), settings = mapOf("biometrics_enabled" to true, "biometric_target_code" to 1))
+            context.failToLoad("biometric_prefs")
+            slotFile.run { parentFile!!.mkdirs(); writeText(content) }
+            launch()
+            storage.takeOverFingerprintSlot()
+            assertFalse(slotFile.exists())
+            assertTrue(storage.verifyPassword(MAIN).success)
+            assertFalse(plainTargetStored())
+            clearDisk()
+        }
     }
 
     // ==================== Duress ====================

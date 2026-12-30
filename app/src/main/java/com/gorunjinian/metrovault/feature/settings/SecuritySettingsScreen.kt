@@ -163,10 +163,14 @@ fun SecuritySettingsScreen(
         // Check if biometric key is still valid (may have been invalidated by new fingerprint enrollment)
         refreshFingerprint()
         if (userPreferencesRepository.biometricsEnabled.value) {
-            val keyValid = withContext(Dispatchers.IO) { biometricPasswordManager.isKeyValid() }
+            // Without a slot there is no key to check. An older release's may still wait to be
+            // moved into the settings, and disabling would delete it
+            val keyInvalidated = withContext(Dispatchers.IO) {
+                biometricPasswordManager.hasSlot() && !biometricPasswordManager.isKeyValid()
+            }
             // Key was invalidated (e.g., new fingerprint enrolled)
             // Automatically disable biometrics and clean up
-            if (!keyValid) disableFingerprint()
+            if (keyInvalidated) disableFingerprint()
         }
     }
 

@@ -251,15 +251,18 @@ new file. That needs no password, since only this outer layer changes:
    untouched and the next start tries again
 2. The old files are deleted at the next start, or right after the first change
    if that comes sooner. From that change on, only the new file counts: it says
-   so in the clear, so even if it can't be opened the old files never replace it
+   so in the clear, so even if it can't be opened the old files never replace it.
+   Nor do they before that change, if they have lost something the new file holds
 3. The new file can also be opened with the old Keystore key until a later start
    has shown that the new key works. The old key is then deleted
 
 An entry the old release could no longer decrypt itself is left out. The same goes
-for a damaged decoy or settings file, so that it can't keep the main vault from
-opening. If the main vault's file can't be read, or the Keystore fails, nothing is
-imported and nothing deleted. An app that has been updated can't go back to an
-older release and keep its data.
+for a decoy or settings file whose contents are damaged, so that it can't keep the
+main vault from opening. A file that can't be read at all is another matter, since
+that can pass: whichever file it is, the app then says that the storage can't be
+opened, as it does if the main vault's file is damaged or the Keystore fails. Nothing
+is imported and nothing deleted until it can. An app that has been updated can't go
+back to an older release and keep its data.
 
 Those releases encrypted only the seeds under the password (Layer 1). Everything else
 gets it at the first unlock of each vault after the update, since that takes the
@@ -805,8 +808,10 @@ resting on the sensor would wipe everything. Setting that up turns the option of
 Releases up to 4.1.0 kept the slot in a file of its own (`biometric_prefs`), and its
 target as a code in the settings, written after the slot. The first launch after the
 update moves the slot into the settings and then deletes the file and the Keystore
-keys no slot needs. Biometric unlock keeps working throughout. The target goes out of
-the settings once it is certain:
+keys no slot needs. Biometric unlock keeps working throughout. If the slot can't be
+moved, on a full disk for one, biometric unlock is not offered until a later launch has
+moved it, and the target stays in the settings until then. The target goes out of the
+settings once it is certain:
 
 - For a main or decoy slot, at the first unlock with that fingerprint. A setup cut
   short between the old release's two writes can have left the two disagreeing, and

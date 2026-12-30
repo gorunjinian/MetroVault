@@ -15,6 +15,7 @@ import com.gorunjinian.metrovault.core.crypto.FingerprintSettings
 import com.gorunjinian.metrovault.core.crypto.KeyDerivation
 import com.gorunjinian.metrovault.core.storage.AndroidStorageKeys
 import com.gorunjinian.metrovault.core.storage.AppStorage
+import com.gorunjinian.metrovault.core.storage.DamagedFileException
 import com.gorunjinian.metrovault.core.storage.LegacyStorage
 import com.gorunjinian.metrovault.core.storage.PasswordHash
 import com.gorunjinian.metrovault.core.storage.PreferenceFiles
@@ -22,6 +23,7 @@ import com.gorunjinian.metrovault.core.storage.SecureStorage
 import com.gorunjinian.metrovault.core.storage.StorageFile
 import com.gorunjinian.metrovault.core.storage.StorageKey
 import com.gorunjinian.metrovault.core.storage.StorageUnavailableException
+import com.gorunjinian.metrovault.core.storage.parsePreferences
 import com.gorunjinian.metrovault.data.model.WalletMetadata
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -148,6 +150,40 @@ class StorageOnDeviceTest {
         file.writeBytes(bytes.copyOf(bytes.size / 2))
         assertThrows(StorageUnavailableException::class.java) { launch().open() }
         assertArrayEquals(bytes.copyOf(bytes.size / 2), file.readBytes())
+    }
+
+    @Test
+    fun anOldFileThatFailedToLoadIsReadOnceItCanBe() {
+        for (name in LegacyStorage.FILES.values) {
+            installOldRelease()
+            val file = File(preferences, "$name.xml")
+            val bytes = file.readBytes()
+            context.deleteSharedPreferences(name)
+            assertTrue(file.mkdir()) // reading it fails, and Android keeps an empty map for it
+            val storage = launch()
+            repeat(2) { assertThrows(name, StorageUnavailableException::class.java) { storage.open() } }
+            assertFalse(File(context.noBackupFilesDir, StorageFile.FILE_NAME).exists())
+
+            assertTrue(file.delete())
+            file.writeBytes(bytes)
+            storage.assertHoldsEverything() // "Try again", in the same process
+            clean()
+        }
+    }
+
+    @Test
+    fun aPreferenceFileIsReadAsAndroidReadsItOrNotAtAll() {
+        installOldRelease()
+        context.getSharedPreferences("biometric_prefs", Context.MODE_PRIVATE).edit()
+            .putString("encrypted_pass", "a&b<c>\"d\"\nü").putInt("slot_version", 2).commit()
+        for (name in LegacyStorage.FILES.values + "biometric_prefs") {
+            val bytes = File(preferences, "$name.xml").readBytes()
+            assertEquals(context.getSharedPreferences(name, Context.MODE_PRIVATE).all, parsePreferences(bytes))
+            val end = String(bytes, Charsets.ISO_8859_1).indexOf("</map>") + "</map>".length
+            for (cut in (0 until end).filter { it < 150 || it > end - 150 || it % 499 == 0 }) {
+                assertThrows("$name cut at $cut", DamagedFileException::class.java) { parsePreferences(bytes.copyOf(cut)) }
+            }
+        }
     }
 
     @Test
