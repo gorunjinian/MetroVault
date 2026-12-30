@@ -23,7 +23,9 @@ import com.gorunjinian.metrovault.core.ui.dialogs.PasswordGatedWarningDialog
 import com.gorunjinian.metrovault.data.model.WalletKeys
 import com.gorunjinian.metrovault.data.model.WalletMetadata
 import com.gorunjinian.metrovault.domain.Wallet
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Screen for viewing and managing all saved wallet keys.
@@ -278,7 +280,8 @@ fun WalletKeysScreen(
                         val key = keyToRename!!
                         val updatedKey = key.copy(label = renameValue.trim())
                         scope.launch {
-                            secureStorage.saveWalletKey(updatedKey, wallet.isDecoyMode)
+                            val isDecoy = wallet.isDecoyMode
+                            withContext(Dispatchers.IO) { secureStorage.saveWalletKey(updatedKey, isDecoy) }
                             loadKeys()
                             keyToRename = null
                         }
@@ -547,11 +550,11 @@ fun WalletKeysScreen(
                             multisigConfig = updatedConfig,
                             masterFingerprint = masterFingerprint
                         )
-                        secureStorage.updateWalletMetadata(updatedMetadata, isDecoy)
+                        withContext(Dispatchers.IO) { secureStorage.updateWalletMetadata(updatedMetadata, isDecoy) }
                     }
 
-                    // Now delete the key (should be unreferenced or force delete)
-                    secureStorage.deleteWalletKey(key.keyId, isDecoy)
+                    // Now delete the key; one a wallet still references is kept
+                    withContext(Dispatchers.IO) { secureStorage.deleteWalletKey(key.keyId, isDecoy) }
 
                     // Refresh wallet list
                     wallet.refreshWallets()

@@ -2,14 +2,15 @@
 
 package com.gorunjinian.metrovault.core.storage
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
-import android.util.Base64
 import androidx.compose.runtime.Stable
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Base64
 import androidx.core.content.edit
 import com.gorunjinian.metrovault.BuildConfig
 import com.gorunjinian.metrovault.core.crypto.BiometricPasswordManager
@@ -252,9 +253,9 @@ class SecureStorage(private val context: Context) {
         return !hasMainPassword() && try {
             val (record, masterKey) = createPasswordRecord(password)
             masterKey.fill(0)
-            mainPrefs.edit { putString(KEY_PASSWORD_HASH, record.toStorageString()) }
-            AppLog.d(TAG) { "Password set" }
-            true
+            val saved = mainPrefs.save { putString(KEY_PASSWORD_HASH, record.toStorageString()) }
+            if (saved) AppLog.d(TAG) { "Password set" }
+            saved
         } catch (e: Exception) {
             AppLog.e(TAG, e) { "Failed to set password: ${e.message}" }
             false
@@ -278,7 +279,9 @@ class SecureStorage(private val context: Context) {
         return try {
             val (record, masterKey) = createPasswordRecord(password)
             masterKey.fill(0)
-            decoyPrefs.edit { putString(KEY_DECOY_PASSWORD_HASH, record.toStorageString()) }
+            if (!decoyPrefs.save { putString(KEY_DECOY_PASSWORD_HASH, record.toStorageString()) }) {
+                return false to "Failed to save decoy password"
+            }
             AppLog.d(TAG) { "Password set" }
             true to null
         } catch (e: Exception) {
@@ -307,7 +310,9 @@ class SecureStorage(private val context: Context) {
         return try {
             val (record, masterKey) = createPasswordRecord(password)
             masterKey.fill(0)
-            mainPrefs.edit { putString(KEY_DURESS_PASSWORD_HASH, record.toStorageString()) }
+            if (!mainPrefs.save { putString(KEY_DURESS_PASSWORD_HASH, record.toStorageString()) }) {
+                return false to "Failed to save duress password"
+            }
             AppLog.d(TAG) { "Duress password set" }
             true to null
         } catch (e: Exception) {
@@ -321,14 +326,26 @@ class SecureStorage(private val context: Context) {
      */
     fun removeDuressPassword(): Boolean {
         return try {
-            mainPrefs.edit { remove(KEY_DURESS_PASSWORD_HASH) }
-            AppLog.d(TAG) { "Duress password removed" }
-            true
+            val removed = mainPrefs.save { remove(KEY_DURESS_PASSWORD_HASH) }
+            if (removed) AppLog.d(TAG) { "Duress password removed" }
+            removed
         } catch (e: Exception) {
             AppLog.e(TAG, e) { "Failed to remove duress password: ${e.message}" }
             false
         }
     }
+
+    /**
+     * Writes [changes] in one commit and waits for the disk. Returns whether they got there, so
+     * nothing is reported saved that a crash or a full disk would lose.
+     */
+    @SuppressLint("UseKtx") // the KTX edit {} drops commit()'s result
+    private fun SharedPreferences.save(changes: SharedPreferences.Editor.() -> Unit): Boolean =
+        edit().apply(changes).commit()
+
+    private fun encodeBase64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
+
+    private fun decodeBase64(text: String): ByteArray = Base64.getDecoder().decode(text)
 
     fun hasMainPassword(): Boolean = mainPrefs.contains(KEY_PASSWORD_HASH)
 
@@ -362,8 +379,9 @@ class SecureStorage(private val context: Context) {
         val upgraded = PasswordHash(
             KeyDerivation.deriveVerifier(masterKey), stored.salt, stored.iterations
         )
-        prefs.edit { putString(key, upgraded.toStorageString()) }
-        AppLog.d(TAG) { "Upgraded password record to verifier format" }
+        if (prefs.save { putString(key, upgraded.toStorageString()) }) {
+            AppLog.d(TAG) { "Upgraded password record to verifier format" }
+        }
     }
 
     /**
@@ -692,7 +710,7 @@ class SecureStorage(private val context: Context) {
 
                 totalBlobs++
                 val plaintext = try {
-                    KeyDerivation.decryptAesGcm(Base64.decode(value, Base64.NO_WRAP), oldEncKey)
+                    KeyDerivation.decryptAesGcm(decodeBase64(value), oldEncKey)
                 } catch (_: Exception) {
                     null
                 }
@@ -705,9 +723,7 @@ class SecureStorage(private val context: Context) {
                     continue
                 }
                 try {
-                    reEncrypted[prefKey] = Base64.encodeToString(
-                        KeyDerivation.encryptAesGcm(plaintext, newEncKey), Base64.NO_WRAP
-                    )
+                    reEncrypted[prefKey] = encodeBase64(KeyDerivation.encryptAesGcm(plaintext, newEncKey))
                 } finally {
                     plaintext.fill(0)
                 }
@@ -758,10 +774,13 @@ class SecureStorage(private val context: Context) {
     fun saveWalletMetadata(metadata: WalletMetadata, isDecoy: Boolean): Boolean {
         return try {
             val prefs = if (isDecoy) decoyPrefs else mainPrefs
-            prefs.edit { putString("wallet_meta_${metadata.id}", metadata.toJson()) }
-            updateWalletIndex(metadata.id, isDecoy)
-            AppLog.d(TAG) { "Saved wallet metadata" }
-            true
+            // The wallet and its place in the index in one write: neither is of use alone
+            val saved = prefs.save {
+                putString("wallet_meta_${metadata.id}", metadata.toJson())
+                putStringSet(KEY_WALLET_IDS, getWalletIds(isDecoy) + metadata.id)
+            }
+            if (saved) AppLog.d(TAG) { "Saved wallet metadata" }
+            saved
         } catch (e: Exception) {
             AppLog.e(TAG, e) { "Failed to save metadata: ${e.message}" }
             false
@@ -845,10 +864,10 @@ class SecureStorage(private val context: Context) {
             val prefs = if (isDecoy) decoyPrefs else mainPrefs
             plaintext = secrets.toJson().toByteArray()
             val encrypted = sessionKeyManager.encrypt(plaintext)
-            val encoded = Base64.encodeToString(encrypted, Base64.NO_WRAP)
-            prefs.edit { putString("wallet_secrets_$walletId", encoded) }
-            AppLog.d(TAG) { "Saved wallet secrets" }
-            true
+            val encoded = encodeBase64(encrypted)
+            val saved = prefs.save { putString("$PREFIX_WALLET_SECRETS$walletId", encoded) }
+            if (saved) AppLog.d(TAG) { "Saved wallet secrets" }
+            saved
         } catch (e: Exception) {
             AppLog.e(TAG, e) { "Failed to save secrets: ${e.message}" }
             false
@@ -872,7 +891,7 @@ class SecureStorage(private val context: Context) {
         return try {
             val prefs = if (isDecoy) decoyPrefs else mainPrefs
             val encoded = prefs.getString("wallet_secrets_$walletId", null) ?: return null
-            val encrypted = Base64.decode(encoded, Base64.NO_WRAP)
+            val encrypted = decodeBase64(encoded)
             val decrypted = sessionKeyManager.decrypt(encrypted)
             val json = String(decrypted)
             val secrets = WalletSecrets.fromJson(json, expectedFingerprint)
@@ -897,8 +916,9 @@ class SecureStorage(private val context: Context) {
      */
     private fun deleteWalletSecrets(walletId: String, isDecoy: Boolean) {
         val prefs = if (isDecoy) decoyPrefs else mainPrefs
-        prefs.edit { remove("wallet_secrets_$walletId") }
-        AppLog.d(TAG) { "Deleted old wallet secrets" }
+        if (prefs.save { remove("$PREFIX_WALLET_SECRETS$walletId") }) {
+            AppLog.d(TAG) { "Deleted old wallet secrets" }
+        }
     }
 
     // ============================================================================
@@ -916,11 +936,14 @@ class SecureStorage(private val context: Context) {
             val prefs = if (isDecoy) decoyPrefs else mainPrefs
             plaintext = key.toJson().toByteArray()
             val encrypted = sessionKeyManager.encrypt(plaintext)
-            val encoded = Base64.encodeToString(encrypted, Base64.NO_WRAP)
-            prefs.edit { putString("wallet_key_${key.keyId}", encoded) }
-            updateKeyIndex(key.keyId, isDecoy)
-            AppLog.d(TAG) { "Saved wallet key" }
-            true
+            val encoded = encodeBase64(encrypted)
+            // The key and its place in the index in one write: neither is of use alone
+            val saved = prefs.save {
+                putString("$PREFIX_WALLET_KEY${key.keyId}", encoded)
+                putStringSet(KEY_KEY_IDS, getKeyIds(isDecoy) + key.keyId)
+            }
+            if (saved) AppLog.d(TAG) { "Saved wallet key" }
+            saved
         } catch (e: Exception) {
             AppLog.e(TAG, e) { "Failed to save wallet key: ${e.message}" }
             false
@@ -938,7 +961,7 @@ class SecureStorage(private val context: Context) {
         return try {
             val prefs = if (isDecoy) decoyPrefs else mainPrefs
             val encoded = prefs.getString("wallet_key_$keyId", null) ?: return null
-            val encrypted = Base64.decode(encoded, Base64.NO_WRAP)
+            val encrypted = decodeBase64(encoded)
             val decrypted = sessionKeyManager.decrypt(encrypted)
             val json = String(decrypted)
             WalletKeys.fromJson(json)
@@ -977,15 +1000,12 @@ class SecureStorage(private val context: Context) {
 
         return try {
             val prefs = if (isDecoy) decoyPrefs else mainPrefs
-            prefs.edit { remove("wallet_key_$keyId") }
-
-            // Update key index
-            val currentIds = getKeyIds(isDecoy).toMutableSet()
-            currentIds.remove(keyId)
-            prefs.edit { putStringSet(KEY_KEY_IDS, currentIds) }
-
-            AppLog.d(TAG) { "Deleted wallet key" }
-            true
+            val deleted = prefs.save {
+                remove("$PREFIX_WALLET_KEY$keyId")
+                putStringSet(KEY_KEY_IDS, getKeyIds(isDecoy) - keyId)
+            }
+            if (deleted) AppLog.d(TAG) { "Deleted wallet key" }
+            deleted
         } catch (e: Exception) {
             AppLog.e(TAG, e) { "Failed to delete wallet key: ${e.message}" }
             false
@@ -1003,13 +1023,6 @@ class SecureStorage(private val context: Context) {
     private fun getKeyIds(isDecoy: Boolean): Set<String> {
         val prefs = if (isDecoy) decoyPrefs else mainPrefs
         return prefs.getStringSet(KEY_KEY_IDS, emptySet()) ?: emptySet()
-    }
-
-    private fun updateKeyIndex(keyId: String, isDecoy: Boolean) {
-        val prefs = if (isDecoy) decoyPrefs else mainPrefs
-        val currentIds = getKeyIds(isDecoy).toMutableSet()
-        currentIds.add(keyId)
-        prefs.edit { putStringSet(KEY_KEY_IDS, currentIds) }
     }
 
     /**
@@ -1109,18 +1122,10 @@ class SecureStorage(private val context: Context) {
         return prefs.getStringSet(KEY_WALLET_IDS, emptySet()) ?: emptySet()
     }
 
-    private fun updateWalletIndex(walletId: String, isDecoy: Boolean) {
-        val prefs = if (isDecoy) decoyPrefs else mainPrefs
-        val currentIds = getWalletIds(isDecoy).toMutableSet()
-        currentIds.add(walletId)
-        prefs.edit { putStringSet(KEY_WALLET_IDS, currentIds) }
-    }
-
     fun saveWalletOrder(orderedIds: List<String>, isDecoy: Boolean): Boolean {
         return try {
             val prefs = if (isDecoy) decoyPrefs else mainPrefs
-            prefs.edit { putString(KEY_WALLET_ORDER, JSONArray(orderedIds).toString()) }
-            true
+            prefs.save { putString(KEY_WALLET_ORDER, JSONArray(orderedIds).toString()) }
         } catch (e: Exception) {
             AppLog.e(TAG, e) { "Failed to save wallet order: ${e.message}" }
             false
@@ -1150,25 +1155,16 @@ class SecureStorage(private val context: Context) {
         return try {
             val prefs = if (isDecoy) decoyPrefs else mainPrefs
 
-            prefs.edit {
+            val order = loadWalletOrder(isDecoy)
+
+            val deleted = prefs.save {
                 remove("wallet_meta_$walletId")
-                remove("wallet_secrets_$walletId")
+                remove("$PREFIX_WALLET_SECRETS$walletId")
+                putStringSet(KEY_WALLET_IDS, getWalletIds(isDecoy) - walletId)
+                if (order != null) putString(KEY_WALLET_ORDER, JSONArray(order - walletId).toString())
             }
-
-            // Update index
-            val currentIds = getWalletIds(isDecoy).toMutableSet()
-            currentIds.remove(walletId)
-            prefs.edit { putStringSet(KEY_WALLET_IDS, currentIds) }
-
-            // Update order
-            val currentOrder = loadWalletOrder(isDecoy)?.toMutableList()
-            if (currentOrder != null) {
-                currentOrder.remove(walletId)
-                saveWalletOrder(currentOrder, isDecoy)
-            }
-
-            AppLog.d(TAG) { "Deleted wallet" }
-            true
+            if (deleted) AppLog.d(TAG) { "Deleted wallet" }
+            deleted
         } catch (e: Exception) {
             AppLog.e(TAG, e) { "Failed to delete wallet: ${e.message}" }
             false
@@ -1182,12 +1178,19 @@ class SecureStorage(private val context: Context) {
     /**
      * Runs migration if needed. Call after login to ensure data is in new format.
      * Migration is idempotent - safe to call multiple times.
+     *
+     * Releases up to 4.1.0 marked the vault migrated even when a wallet had been
+     * skipped, which left that wallet without a key and never tried again. So a
+     * wallet still holding old secrets is migrated whatever the version says, and
+     * the vault is marked only once none is left.
+     *
+     * @return true when no wallet is left to migrate
      */
     fun runMigrationIfNeeded(isDecoy: Boolean): Boolean {
         val prefs = if (isDecoy) decoyPrefs else mainPrefs
         val currentVersion = prefs.getInt(KEY_MIGRATION_VERSION, 1)
 
-        if (currentVersion >= CURRENT_MIGRATION_VERSION) {
+        if (currentVersion >= CURRENT_MIGRATION_VERSION && !hasUnmigratedSecrets(isDecoy)) {
             return true  // Already migrated
         }
 
@@ -1197,14 +1200,26 @@ class SecureStorage(private val context: Context) {
             // v1 -> v2: WalletSecrets to WalletKeys migration
             migrateWalletSecretsToKeys(isDecoy)
 
+            if (hasUnmigratedSecrets(isDecoy)) {
+                AppLog.w(TAG) { "Some wallets were not migrated - trying again at the next login" }
+                return false
+            }
+
             // Update version
-            prefs.edit { putInt(KEY_MIGRATION_VERSION, CURRENT_MIGRATION_VERSION) }
-            AppLog.d(TAG) { "Migration complete to v$CURRENT_MIGRATION_VERSION" }
-            true
+            val marked = currentVersion >= CURRENT_MIGRATION_VERSION ||
+                prefs.save { putInt(KEY_MIGRATION_VERSION, CURRENT_MIGRATION_VERSION) }
+            if (marked) AppLog.d(TAG) { "Migration complete to v$CURRENT_MIGRATION_VERSION" }
+            marked
         } catch (e: Exception) {
             AppLog.e(TAG, e) { "Migration failed: ${e.message}" }
             false
         }
+    }
+
+    /** Whether a listed wallet still holds its seed in the format of releases before 3.5.0. */
+    private fun hasUnmigratedSecrets(isDecoy: Boolean): Boolean {
+        val prefs = if (isDecoy) decoyPrefs else mainPrefs
+        return getWalletIds(isDecoy).any { prefs.contains("$PREFIX_WALLET_SECRETS$it") }
     }
 
     /**
@@ -1229,7 +1244,6 @@ class SecureStorage(private val context: Context) {
         val prefs = if (isDecoy) decoyPrefs else mainPrefs
         val walletIds = getWalletIds(isDecoy)
         val fingerprintToKeyId = mutableMapOf<String, String>()
-        var keyCounter = 1
         var migratedCount = 0
         var cleanedUpCount = 0
 
@@ -1274,8 +1288,14 @@ class SecureStorage(private val context: Context) {
                 // Use metadata fingerprint
                 val fingerprint = metadata.masterFingerprint.lowercase()
 
-                // Check if we already have a key with this fingerprint (deduplication)
+                // Check if we already have a key with this fingerprint (deduplication): one made
+                // in this run, or one the vault already holds for exactly this seed, as when a
+                // wallet skipped by an earlier run is tried again
                 val existingKeyId = fingerprintToKeyId[fingerprint]
+                    ?: loadAllWalletKeys(isDecoy).find {
+                        it.fingerprint.equals(fingerprint, ignoreCase = true) &&
+                            it.mnemonic == secrets.mnemonic && it.bip39Seed == secrets.bip39Seed
+                    }?.keyId
                 val keyId: String
 
                 if (existingKeyId != null) {
@@ -1303,15 +1323,12 @@ class SecureStorage(private val context: Context) {
                 } else {
                     // Create new WalletKey
                     keyId = java.util.UUID.randomUUID().toString()
-                    val label = "Key $keyCounter"
-                    keyCounter++
-
                     val walletKeys = WalletKeys(
                         keyId = keyId,
                         mnemonic = secrets.mnemonic,
                         bip39Seed = secrets.bip39Seed,
                         fingerprint = fingerprint,
-                        label = label
+                        label = getNextKeyLabel(isDecoy)
                     )
 
                     // Step 1: Save the new WalletKey

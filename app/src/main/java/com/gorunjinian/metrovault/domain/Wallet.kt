@@ -425,7 +425,7 @@ class   Wallet(context: Context) : WalletPassphrases, MultisigImportWallet {
      * `false` if the metadata write failed.
      */
     private suspend fun persistAndReload(updated: WalletMetadata): Boolean {
-        if (!secureStorage.updateWalletMetadata(updated, isDecoyMode)) return false
+        if (!withContext(Dispatchers.IO) { secureStorage.updateWalletMetadata(updated, isDecoyMode) }) return false
         walletList.replace(updated)
         unloadWallet(updated.id)
         val reloaded = openWallet(updated.id)

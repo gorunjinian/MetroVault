@@ -200,11 +200,11 @@ class WalletRepository(
             val metadata = secureStorage.loadWalletMetadata(walletId, getIsDecoyMode())
             val keyIds = metadata?.keyIds ?: emptyList()
 
+            // Delete wallet (metadata and secrets). If that didn't reach the disk the wallet is
+            // still there, so it stays listed and keeps its keys
             unloadWallet(walletId)
+            if (!secureStorage.deleteWallet(walletId, getIsDecoyMode())) return@withContext false
             walletList.remove(walletId)
-
-            // Delete wallet (metadata and secrets)
-            val deleted = secureStorage.deleteWallet(walletId, getIsDecoyMode())
 
             // Delete keys no wallet references any more. A key still in use drops a passphrase
             // that was saved for the deleted wallet alone
@@ -215,7 +215,7 @@ class WalletRepository(
             }
 
             AppLog.d(TAG) { "Wallet deleted" }
-            deleted
+            true
         } catch (e: Exception) {
             AppLog.e(TAG, e) { "Failed to delete wallet: ${e.message}" }
             false
