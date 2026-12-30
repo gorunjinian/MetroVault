@@ -1,5 +1,6 @@
 package com.gorunjinian.metrovault.core.storage
 
+import android.annotation.SuppressLint
 import java.io.IOException
 import java.nio.BufferUnderflowException
 import java.nio.ByteBuffer
@@ -263,6 +264,7 @@ internal object LegacyPreferencesDecoder {
     }
 
     /** AES-CMAC (RFC 4493), which Android offers under no name that every version knows. */
+    @SuppressLint("GetInstance") // CMAC is defined on single AES blocks, which is what ECB gives
     private class AesCmac(key: SecretKeySpec) {
         private val aes = Cipher.getInstance("AES/ECB/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key) }
         private val wholeBlockKey = double(aes.doFinal(ByteArray(BLOCK)))

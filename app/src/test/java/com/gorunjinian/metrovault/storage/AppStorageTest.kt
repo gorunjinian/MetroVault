@@ -224,6 +224,15 @@ class AppStorageTest {
         File(directory, "storage.bin").writeBytes(storedBytes()!!.also(change))
 
     @Test
+    fun `an unexpected failure is reported like any other`() {
+        for (phone in listOf(phone().apply { launch().save("a", "b") }, oldRelease())) {
+            phone.keystoreFailure = { IllegalStateException() }
+            phone.brokenKeys += StorageKey.entries
+            assertUnavailable(Problem.UNREADABLE, phone.launch())
+        }
+    }
+
+    @Test
     fun `trying again works once the Keystore does`() {
         val phone = phone()
         phone.launch().save("a", "b")

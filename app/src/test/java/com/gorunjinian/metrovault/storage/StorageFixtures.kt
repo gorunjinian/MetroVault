@@ -43,7 +43,9 @@ internal class Crash : Error("crash")
  */
 internal class Phone : AutoCloseable {
 
-    val directory: File = Files.createTempDirectory("metrovault-storage").toFile()
+    /** The app's data directory, and in it the one the storage file is in. */
+    val dataDirectory: File = Files.createTempDirectory("metrovault-storage").toFile()
+    val directory = File(dataDirectory, "no_backup").apply { mkdirs() }
     val keystore = HashMap<StorageKey, ByteArray>()
     val legacyFiles = LinkedHashMap<String, Map<String, Any>>()
 
@@ -53,6 +55,7 @@ internal class Phone : AutoCloseable {
 
     /** Keys the Keystore fails to use, and what else goes wrong. */
     val brokenKeys = HashSet<StorageKey>()
+    var keystoreFailure: () -> Exception = { InvalidKeyException("Keystore is broken") }
     var diskFull = false
     var undeletable = HashSet<String>()
 
@@ -102,7 +105,7 @@ internal class Phone : AutoCloseable {
 
     val keys = object : StorageKeys {
         private fun cipher(mode: Int, key: StorageKey, iv: ByteArray, associatedData: ByteArray): Cipher {
-            if (key in brokenKeys) throw InvalidKeyException("Keystore is broken")
+            if (key in brokenKeys) throw keystoreFailure()
             val secret = keystore[key] ?: throw InvalidKeyException("No $key key")
             return Cipher.getInstance("AES/GCM/NoPadding").apply {
                 init(mode, SecretKeySpec(secret, "AES"), GCMParameterSpec(128, iv))
@@ -161,7 +164,7 @@ internal class Phone : AutoCloseable {
     fun wrappedWith(): Set<StorageKey> = SealedStorage.parse(storedBytes()!!).wrappedKeys.keys
 
     override fun close() {
-        directory.deleteRecursively()
+        dataDirectory.deleteRecursively()
     }
 
     companion object {

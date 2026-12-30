@@ -86,6 +86,7 @@ internal class AppStorage(
     private var importedNow = false
 
     /** Whether [contents] is ahead of the disk. */
+    @Volatile
     private var unsaved = false
 
     /** Whether an older release's files are still there, to be deleted after the next save. */
@@ -107,14 +108,21 @@ internal class AppStorage(
         if (opened) return
         synchronized(lock) {
             if (opened) return
-            if (file.isWipeMarked()) {
-                // A wipe was cut short. What it left must not be read again; SecureStorage does the rest
-                destroy()
-            } else if (legacy.exists()) {
-                openWithLegacyFiles()
-            } else if (file.exists()) {
-                openFile()
-                retireLegacy()
+            try {
+                if (file.isWipeMarked()) {
+                    // A wipe was cut short. What it left must not be read again; SecureStorage does the rest
+                    destroy()
+                } else if (legacy.exists()) {
+                    openWithLegacyFiles()
+                } else if (file.exists()) {
+                    openFile()
+                    retireLegacy()
+                }
+            } catch (e: StorageUnavailableException) {
+                throw e
+            } catch (e: RuntimeException) {
+                // Nothing here should throw one, but if a phone does, the app must say so, not crash
+                throw StorageUnavailableException(StorageUnavailableException.Problem.UNREADABLE, e)
             }
             opened = true
         }
@@ -308,6 +316,7 @@ internal class AppStorage(
 
     /** Writes changes made with `apply()` that aren't on disk yet, and waits for the disk. */
     fun flush() {
+        if (!unsaved) return // without waiting for a slow open() or wipe
         synchronized(lock) {
             if (unsaved) save(contents)
         }

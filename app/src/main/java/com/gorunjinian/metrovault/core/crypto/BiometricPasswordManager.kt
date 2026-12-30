@@ -170,8 +170,11 @@ class BiometricPasswordManager(context: Context) {
         deleteAllKeys()
     }
 
-    /** Deletes every biometric key, including the per-target keys of older releases. */
-    fun deleteAllKeys() = deleteKeys(ALL_KEY_ALIASES)
+    /**
+     * Deletes every biometric key, including the per-target keys of older releases. Returns
+     * whether all are gone.
+     */
+    fun deleteAllKeys(): Boolean = deleteKeys(ALL_KEY_ALIASES)
 
     /**
      * Moves the slot an older release left to the neutral names (see
@@ -282,21 +285,24 @@ class BiometricPasswordManager(context: Context) {
 
     private fun loadKeyStore(): KeyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
 
-    private fun deleteKeys(aliases: Collection<String>) {
-        if (aliases.isEmpty()) return
+    private fun deleteKeys(aliases: Collection<String>): Boolean {
+        if (aliases.isEmpty()) return true
         val keyStore = try {
             loadKeyStore()
         } catch (e: Exception) {
             AppLog.e(TAG, e) { "Failed to open the keystore: ${e.message}" }
-            return
+            return false
         }
+        var allGone = true
         // One failure must not keep the other keys alive
         for (alias in aliases) {
             try {
                 if (keyStore.containsAlias(alias)) keyStore.deleteEntry(alias)
             } catch (e: Exception) {
                 AppLog.e(TAG, e) { "Failed to delete a biometric key: ${e.message}" }
+                allGone = false
             }
         }
+        return allGone
     }
 }

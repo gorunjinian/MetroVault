@@ -1,40 +1,24 @@
-@file:Suppress("DEPRECATION")
-
 package com.gorunjinian.metrovault.data.repository
 
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.Stable
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import androidx.core.content.edit
 import com.gorunjinian.metrovault.core.crypto.BiometricPasswordManager
+import com.gorunjinian.metrovault.core.storage.AppStorage
 import com.gorunjinian.metrovault.data.model.QuickShortcut
 
 /**
  * Repository for user preferences.
  * Marked as @Stable for Compose: identity doesn't change, prevents unnecessary recomposition.
- * 
- * Note: EncryptedSharedPreferences is deprecated but still functional.
- * Migration to DataStore + Tink is planned for a future release.
  */
 @Stable
 class UserPreferencesRepository(context: Context) {
 
-    private val masterKey = MasterKey.Builder(context)
-        .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-        .build()
-
-    private val prefs: SharedPreferences = EncryptedSharedPreferences.create(
-        context,
-        PREFS_NAME,
-        masterKey,
-        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-    )
+    private val prefs: SharedPreferences = AppStorage.get(context).settings
 
     // Every preference flow registers its re-reader here so [reload] can
     // refresh all of them without the class having to list its defaults twice.
@@ -277,8 +261,6 @@ class UserPreferencesRepository(context: Context) {
     }
 
     companion object {
-        /** EncryptedSharedPreferences file name; the security wipe clears it by name. */
-        internal const val PREFS_NAME = "metrovault_settings"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_BIOMETRICS_ENABLED = "biometrics_enabled"
         private const val KEY_WIPE_ON_FAILED_ATTEMPTS = "wipe_on_failed_attempts"

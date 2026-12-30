@@ -1,18 +1,13 @@
-@file:Suppress("DEPRECATION")
-
 package com.gorunjinian.metrovault.core.storage
 
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.Stable
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import androidx.core.content.edit
-import com.gorunjinian.metrovault.BuildConfig
 import com.gorunjinian.metrovault.core.crypto.BiometricPasswordManager
 import com.gorunjinian.metrovault.core.crypto.KeyDerivation
 import com.gorunjinian.metrovault.core.crypto.LoginAttemptManager
@@ -22,11 +17,8 @@ import com.gorunjinian.metrovault.data.model.CosignerInfo
 import com.gorunjinian.metrovault.data.model.WalletKeys
 import com.gorunjinian.metrovault.data.model.WalletMetadata
 import com.gorunjinian.metrovault.data.model.WalletSecrets
-import com.gorunjinian.metrovault.data.repository.UserPreferencesRepository
 import org.json.JSONArray
 import java.io.File
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Secure password record with per-user salt.
@@ -115,12 +107,12 @@ data class PasswordVerification(
  *   record) + one-way HKDF verifier stored on disk — the stored verifier
  *   cannot be used to derive the wallet encryption key
  * - Wallet data: Encrypted with session key (derived via HKDF at login)
- * - Storage: EncryptedSharedPreferences (Android Keystore backed)
+ * - Storage: [AppStorage], one file encrypted under an Android Keystore key
  *
  * Security:
- * - Two encryption layers: Session key (AES-GCM) + EncryptedSharedPreferences
+ * - Two encryption layers: Session key (AES-GCM) + [AppStorage]
  * - No repeated PBKDF2 - session key used for all operations
- * - Metadata stored as plain JSON (within EncryptedSharedPreferences)
+ * - Metadata stored as plain JSON (within [AppStorage])
  * - Secrets encrypted with session key before storage
  *
  * Performance:
@@ -128,25 +120,19 @@ data class PasswordVerification(
  * - All other operations: <5ms (just AES-GCM)
  *
  * Marked as @Stable for Compose: identity doesn't change, prevents unnecessary recomposition.
- *
- * Note: EncryptedSharedPreferences is deprecated but still functional and secure.
- * The recommended migration path is DataStore + Tink, but there's no urgent security risk
- * as the seed data is additionally encrypted with PBKDF2-derived session keys.
- *
- * TODO: Migrate to DataStore + Tink when Google provides clearer guidance.
  */
-
 @Stable
-@Suppress("DEPRECATION")
-class SecureStorage(private val context: Context) {
+class SecureStorage internal constructor(private val context: Context, appStorage: () -> AppStorage) {
+
+    constructor(context: Context) : this(context, { AppStorage.get(context) })
+
+    private val storage by lazy(appStorage)
 
     private val sessionKeyManager = SessionKeyManager.getInstance()
     private val loginAttemptManager = LoginAttemptManager(context)
 
     companion object {
         private const val TAG = "SecureStorage"
-        private const val PREFS_NAME = "metrovault_secure_prefs"
-        private const val DECOY_PREFS_NAME = "metrovault_decoy_prefs"
         internal const val KEY_PASSWORD_HASH = "password_hash"
         private const val KEY_DECOY_PASSWORD_HASH = "decoy_password_hash"
         // Lives in the main vault file: it is a verifier only, nothing is
@@ -158,10 +144,9 @@ class SecureStorage(private val context: Context) {
         // changes passwords: a decoy session must never see it (#91).
         private const val PASSWORD_UNAVAILABLE = "This password is unavailable — choose a different one"
 
-        // EncryptedSharedPreferences keeps its Tink keysets in the same file
-        // under keys with this prefix; they are present on a fresh install and
-        // survive clear(), so they never count as user data.
-        private const val ESP_RESERVED_KEY_PREFIX = "__androidx_security_crypto_encrypted_prefs"
+        // Kept outside AppStorage, as ordinary preference files
+        private val PLAIN_FILES = listOf(BiometricPasswordManager.PREFS_NAME, LoginAttemptManager.PREFS_NAME)
+
         private const val KEY_WALLET_IDS = "wallet_ids"
         private const val KEY_WALLET_ORDER = "wallet_order"
         private const val KEY_KEY_IDS = "wallet_key_ids"       // Index of all WalletKeys IDs
@@ -176,61 +161,17 @@ class SecureStorage(private val context: Context) {
         // Storage prefixes for blobs encrypted with the session key
         private const val PREFIX_WALLET_KEY = "wallet_key_"
         private const val PREFIX_WALLET_SECRETS = "wallet_secrets_"
-
-        // Padding runs one pass at a time across every SecureStorage instance,
-        // and never while a wipe is in progress (see padVaultFiles)
-        private val PADDING_LOCK = Any()
-        private val paddingExecutor = Executors.newSingleThreadExecutor { task ->
-            Thread(task, "vault-padding").apply { isDaemon = true }
-        }
-        private val paddingQueued = AtomicBoolean(false)
-    }
-
-    private val masterKey by lazy {
-        MasterKey.Builder(context)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build()
-    }
-
-    private val persistentMainPrefs: SharedPreferences by lazy {
-        EncryptedSharedPreferences.create(
-            context,
-            PREFS_NAME,
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
-    }
-
-    private val persistentDecoyPrefs: SharedPreferences by lazy {
-        EncryptedSharedPreferences.create(
-            context,
-            DECOY_PREFS_NAME,
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
-    }
-
-    // The encrypted files with their padding fillers hidden, re-padded after
-    // every write (see padVaultFiles)
-    private val paddedMainPrefs: SharedPreferences by lazy {
-        PaddedPreferences(persistentMainPrefs, ::schedulePadding)
-    }
-
-    private val paddedDecoyPrefs: SharedPreferences by lazy {
-        PaddedPreferences(persistentDecoyPrefs, ::schedulePadding)
     }
 
     // Every vault read and write goes through these. During a duress session
     // they resolve to RAM-only stores so the fake session never touches disk;
-    // otherwise to the encrypted files. Only the wipe, the startup safety net
-    // and padding address the persistent files directly.
+    // otherwise to the encrypted storage. Only the wipe and the startup safety
+    // net address the storage directly.
     private val mainPrefs: SharedPreferences
-        get() = if (DuressSession.isActive) DuressSession.mainPrefs else paddedMainPrefs
+        get() = if (DuressSession.isActive) DuressSession.mainPrefs else storage.main
 
     private val decoyPrefs: SharedPreferences
-        get() = if (DuressSession.isActive) DuressSession.decoyPrefs else paddedDecoyPrefs
+        get() = if (DuressSession.isActive) DuressSession.decoyPrefs else storage.decoy
 
     // ============================================================================
     // PASSWORD MANAGEMENT
@@ -764,12 +705,12 @@ class SecureStorage(private val context: Context) {
     }
 
     // ============================================================================
-    // WALLET METADATA (Plain JSON in EncryptedSharedPreferences)
+    // WALLET METADATA (Plain JSON in AppStorage)
     // ============================================================================
 
     /**
      * Saves wallet metadata.
-     * Stored as plain JSON - already protected by EncryptedSharedPreferences.
+     * Stored as plain JSON - already protected by [AppStorage].
      */
     fun saveWalletMetadata(metadata: WalletMetadata, isDecoy: Boolean): Boolean {
         return try {
@@ -855,6 +796,7 @@ class SecureStorage(private val context: Context) {
     /**
      * @deprecated Use WalletKeys instead. This is only for migration support.
      */
+    @Suppress("DEPRECATION")
     @Deprecated("Use WalletKeys instead - kept for migration only")
     fun saveWalletSecrets(walletId: String, secrets: WalletSecrets, isDecoy: Boolean): Boolean {
         check(sessionKeyManager.isSessionActive.value) { "Session not active" }
@@ -1393,93 +1335,6 @@ class SecureStorage(private val context: Context) {
     }
 
     // ============================================================================
-    // FILE PADDING
-    // ============================================================================
-
-    /**
-     * Gives the main and decoy vault files the same shape (see [VaultPadding]).
-     * Fillers already of a needed shape stay; only the heartbeat filler changes
-     * on every pass, in both files, so their modification times move together
-     * and neither shows which vault was written last.
-     *
-     * Runs after every vault write ([schedulePadding]) and once at startup,
-     * which is also how files written by older releases get padded. It only
-     * ever writes or removes fillers; real entries are never touched. It is
-     * skipped while nothing is provisioned (setup, or a wipe under way) and
-     * during a duress session, whose files were just destroyed. It holds the
-     * same lock as [wipeAllData], so a pass can't recreate files a wipe deletes.
-     * A failed pass changes nothing that matters: the next write or launch
-     * pads again.
-     */
-    fun padVaultFiles() {
-        synchronized(PADDING_LOCK) {
-            if (DuressSession.isActive) return
-            try {
-                // Open both files first, even with nothing to pad. The startup
-                // pass runs before any screen, so a missing file's keysets
-                // are created here, by one thread, rather than by a later
-                // pass racing another thread to create them (two keysets
-                // written at once leave one writer's entries unreadable).
-                val main = persistentMainPrefs
-                val decoy = persistentDecoyPrefs
-                if (!main.contains(KEY_PASSWORD_HASH)) return
-
-                val plan = VaultPadding.plan(main.all, decoy.all, paddingBaseline())
-                VaultPadding.apply(main, plan.main)
-                VaultPadding.apply(decoy, plan.decoy)
-                if (BuildConfig.DEBUG) checkPadding()
-            } catch (e: Exception) {
-                AppLog.e(TAG, e) { "Padding the vault files failed: ${e.message}" }
-            }
-        }
-    }
-
-    /**
-     * Queues a padding pass after a vault write. A burst of writes shares one
-     * pass. A write made during a pass queues another, so the files always end
-     * up padded.
-     */
-    private fun schedulePadding() {
-        if (!paddingQueued.compareAndSet(false, true)) return
-        paddingExecutor.execute {
-            paddingQueued.set(false)
-            padVaultFiles()
-        }
-    }
-
-    /**
-     * Shapes both files carry whatever is set up: the main password record and
-     * two more of the same length, for the decoy password and the duress
-     * verifier. With these, the number of record-shaped entries never shows
-     * whether either is set.
-     */
-    private fun paddingBaseline(): List<VaultPadding.Shape> {
-        val record = PasswordHash(ByteArray(32), ByteArray(32), PBKDF2_ITERATIONS).toStorageString()
-        return listOf(KEY_PASSWORD_HASH, KEY_DECOY_PASSWORD_HASH, KEY_DURESS_PASSWORD_HASH)
-            .map { VaultPadding.shapeOf(it, record) }
-    }
-
-    /**
-     * Debug builds only: compares the two files as they are on disk, to catch a
-     * length formula in [VaultPadding] that no longer matches the library. The
-     * library's own keyset entries are left out: their lengths vary a little
-     * with random key IDs, independently of anything stored.
-     */
-    private fun checkPadding() {
-        fun rawShapes(fileName: String) = context.getSharedPreferences(fileName, Context.MODE_PRIVATE).all
-            .filterKeys { !it.startsWith(ESP_RESERVED_KEY_PREFIX) }
-            .map { (name, value) -> name.length to (value as? String)?.length }
-            .groupingBy { it }
-            .eachCount()
-
-        if (rawShapes(PREFS_NAME) == rawShapes(DECOY_PREFS_NAME)) {
-            AppLog.d(TAG) { "Vault files padded to the same shape" }
-        } else {
-            AppLog.w(TAG) { "Vault files differ in shape after padding" }
-        }
-    }
-
-    // ============================================================================
     // DURESS SESSION
     // ============================================================================
 
@@ -1495,7 +1350,7 @@ class SecureStorage(private val context: Context) {
      * throwaway wallet.
      */
     fun enterDuressSession() {
-        val duressRecord = persistentMainPrefs.getString(KEY_DURESS_PASSWORD_HASH, null)
+        val duressRecord = storage.main.getString(KEY_DURESS_PASSWORD_HASH, null)
 
         wipeAllData()
         // Read after the wipe, which clears the session itself. So a lock
@@ -1520,32 +1375,26 @@ class SecureStorage(private val context: Context) {
 
     /**
      * Safety net, run at startup and whenever a session ends. With no main
-     * password on disk nothing else on disk can be legitimate: decoy and
-     * duress passwords are only ever set from a provisioned main vault.
-     * Anything found is residue, either of a wipe cut short by a process kill
-     * or of a duress session's disk writes (settings toggles, biometric
-     * material), and is destroyed before setup can run. A genuinely fresh
-     * install has no residue and is left untouched.
+     * password stored nothing else can be legitimate: decoy and duress
+     * passwords are only ever set from a provisioned main vault. Anything
+     * found is residue, either of a wipe cut short by a process kill or of a
+     * duress session's disk writes (settings toggles, biometric material), and
+     * is destroyed before setup can run. A genuinely fresh install has no
+     * residue and is left untouched.
      *
      * @return true if a wipe ran
+     * @throws StorageUnavailableException when the storage can't be opened. That
+     *   is not the same as no password, and wipes nothing.
      */
     fun wipeResidueIfUnprovisioned(): Boolean {
-        if (hasMainPassword()) return false
-
-        val files = listOf(
-            PREFS_NAME,
-            DECOY_PREFS_NAME,
-            UserPreferencesRepository.PREFS_NAME,
-            BiometricPasswordManager.PREFS_NAME,
-            LoginAttemptManager.PREFS_NAME
-        )
-        // Raw (undecrypted) view: the cached instance the encrypted wrapper
-        // sits on, so this never creates a second keyset.
-        val hasResidue = files.any { name ->
-            context.getSharedPreferences(name, Context.MODE_PRIVATE).all.keys
-                .any { !it.startsWith(ESP_RESERVED_KEY_PREFIX) }
+        storage.open()
+        if (!storage.wipeInterrupted) {
+            if (hasMainPassword()) return false
+            val hasResidue = storage.hasData() || PLAIN_FILES.any { name ->
+                context.getSharedPreferences(name, Context.MODE_PRIVATE).all.isNotEmpty()
+            }
+            if (!hasResidue) return false
         }
-        if (!hasResidue) return false
 
         AppLog.w(TAG) { "No main password but residual data found - wiping" }
         wipeAllData()
@@ -1567,129 +1416,69 @@ class SecureStorage(private val context: Context) {
      *
      * WARNING: This is irreversible! All wallet data will be permanently deleted.
      *
-     * Clears:
-     * - Main vault data (wallets, password hash, duress password hash)
-     * - Decoy vault data (wallets, password hash)
-     * - Biometric password storage and its Android Keystore keys
-     * - User preferences (including biometric settings)
-     * - Login attempts
-     * - Session keys
-     * - Every file under shared_prefs/, files/, cache/ and no_backup/
-     *
-     * Ordering matters: each store is first cleared through its live
-     * SharedPreferences instance with a synchronous commit, so memory and disk
-     * agree, and only then are the files removed. The files are deleted
-     * directly rather than via Context.deleteSharedPreferences, because that
-     * call evicts Android's process-wide cached instance: any SecureStorage or
-     * UserPreferencesRepository created afterwards would get a second,
-     * independent in-memory copy of the same file, and the two copies' writes
-     * would silently clobber each other. Leaving the cached instances alive
-     * keeps exactly one authoritative copy per file; a later write simply
-     * recreates the file from it.
+     * [AppStorage.wipe] destroys the vaults and settings, with the Keystore
+     * keys they need, and then this clears the rest: the fingerprint setup and
+     * its Keystore keys, the login attempts, and every file in the app's data
+     * directories. A wipe cut short, or with a part that failed, is finished
+     * at the next launch ([wipeResidueIfUnprovisioned]).
      */
     fun wipeAllData() {
-        synchronized(PADDING_LOCK) {
-            AppLog.w(TAG) { "SECURITY WIPE: Wiping all application data" }
-
-            // Any fake session is over too; its RAM stores go with it
-            DuressSession.end()
-
-            try {
-                // Clear all main vault data
-                persistentMainPrefs.edit(commit = true) { clear() }
-                AppLog.d(TAG) { "Main vault data wiped" }
-
-                // Clear all decoy vault data
-                persistentDecoyPrefs.edit(commit = true) { clear() }
-                AppLog.d(TAG) { "Decoy vault data wiped" }
-
-                // Clear biometric password storage
-                try {
-                    context.getSharedPreferences(BiometricPasswordManager.PREFS_NAME, Context.MODE_PRIVATE)
-                        .edit(commit = true) { clear() }
-                    AppLog.d(TAG) { "Biometric passwords wiped" }
-                } catch (e: Exception) {
-                    AppLog.e(TAG) { "Error clearing biometric prefs: ${e.message}" }
-                }
-
-                // Delete biometric keys from Android Keystore (the encrypted
-                // passwords are gone, so the wrapping keys must not linger)
-                try {
-                    BiometricPasswordManager(context).deleteAllKeys()
-                    AppLog.d(TAG) { "Biometric keystore keys deleted" }
-                } catch (e: Exception) {
-                    AppLog.e(TAG) { "Error deleting biometric keystore keys: ${e.message}" }
-                }
-
-                // Clear user preferences (biometric enabled state, etc.). This goes
-                // through the same cached SharedPreferences instance every
-                // UserPreferencesRepository wraps, so their in-memory maps are
-                // cleared too (their StateFlows are refreshed by the caller).
-                try {
-                    val userPrefs = EncryptedSharedPreferences.create(
-                        context,
-                        UserPreferencesRepository.PREFS_NAME,
-                        masterKey,
-                        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-                    )
-                    userPrefs.edit(commit = true) { clear() }
-                    AppLog.d(TAG) { "User preferences wiped" }
-                } catch (e: Exception) {
-                    AppLog.e(TAG) { "Error clearing user prefs: ${e.message}" }
-                }
-
-                // Reset login attempts
-                loginAttemptManager.resetAttempts()
-                AppLog.d(TAG) { "Login attempts reset" }
-
-                // Remove the (now empty) files from disk
-                deleteDataFiles()
-
-                // Clear session
-                sessionKeyManager.clearSession()
-                AppLog.d(TAG) { "Session cleared" }
-
-                AppLog.w(TAG) { "SECURITY WIPE: Complete - all data has been permanently deleted" }
-            } catch (e: Exception) {
-                AppLog.e(TAG, e) { "Error during security wipe: ${e.message}" }
-                // Even if there's an error, try to clear as much as possible
-                try {
-                    persistentMainPrefs.edit(commit = true) { clear() }
-                    persistentDecoyPrefs.edit(commit = true) { clear() }
-                    context.getSharedPreferences(BiometricPasswordManager.PREFS_NAME, Context.MODE_PRIVATE)
-                        .edit(commit = true) { clear() }
-                    deleteDataFiles()
-                } catch (_: Exception) { }
-                sessionKeyManager.clearSession()
-            }
+        AppLog.w(TAG) { "SECURITY WIPE: Wiping all application data" }
+        // Any fake session is over too; its RAM stores go with it
+        DuressSession.end()
+        try {
+            storage.wipe(::wipeOtherData)
+            AppLog.w(TAG) { "SECURITY WIPE: Complete - all data has been permanently deleted" }
+        } catch (e: Exception) {
+            AppLog.e(TAG, e) { "Security wipe incomplete: ${e.message}" }
+        } finally {
+            sessionKeyManager.clearSession()
         }
     }
 
+    /** Clears what is kept outside [AppStorage]. Does all of it, then reports the first failure. */
+    private fun wipeOtherData() {
+        val parts = listOf(
+            // Through the live instances, so that memory and disk agree
+            { check(context.getSharedPreferences(BiometricPasswordManager.PREFS_NAME, Context.MODE_PRIVATE).save { clear() }) },
+            { loginAttemptManager.resetAttempts() },
+            // The encrypted password is gone, so its key must not linger
+            { check(BiometricPasswordManager(context).deleteAllKeys()) },
+            { check(deleteDataFiles()) }
+        )
+        val failures = parts.mapNotNull { part -> runCatching(part).exceptionOrNull() }
+        failures.firstOrNull()?.let { throw it }
+    }
+
     /**
-     * Deletes everything inside the app's private data directories - every
+     * Deletes everything inside the app's private data directories: every
      * shared-preferences file (including SharedPreferences' `.bak` backups)
-     * plus the files, cache and no-backup directories. The directories
-     * themselves are kept; Android recreates their contents on demand.
+     * plus the files, cache and no-backup directories, all but the marker of
+     * the wipe under way. The directories themselves are kept; Android
+     * recreates their contents on demand.
+     *
+     * The preference files are deleted directly rather than via
+     * Context.deleteSharedPreferences, because that call evicts Android's
+     * process-wide cached instance: a manager created afterwards would get a
+     * second, independent in-memory copy of the same file, and the two copies'
+     * writes would silently clobber each other.
+     *
+     * @return whether all of it is gone
      */
-    private fun deleteDataFiles() {
+    private fun deleteDataFiles(): Boolean {
         val directories = listOf(
             File(context.dataDir, "shared_prefs"),
             context.filesDir,
             context.cacheDir,
             context.noBackupFilesDir
         )
+        var allGone = true
         for (dir in directories) {
-            val entries = try {
-                dir.listFiles() ?: continue
-            } catch (_: Exception) {
-                continue
-            }
-            var deleted = 0
-            for (entry in entries) {
-                if (entry.deleteRecursively()) deleted++
-            }
+            val entries = dir.listFiles().orEmpty().filter { it.name != StorageFile.WIPE_MARKER }
+            val deleted = entries.count { it.deleteRecursively() }
             AppLog.d(TAG) { "Deleted $deleted/${entries.size} entries under ${dir.name}" }
+            if (deleted < entries.size) allGone = false
         }
+        return allGone
     }
 }
