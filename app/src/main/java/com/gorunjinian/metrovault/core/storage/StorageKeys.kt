@@ -3,11 +3,9 @@ package com.gorunjinian.metrovault.core.storage
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import com.gorunjinian.metrovault.core.logging.AppLog
-import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.InvalidKeyException
 import java.security.KeyStore
-import java.security.ProviderException
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -107,6 +105,9 @@ internal object AndroidStorageKeys : StorageKeys {
      * Runs [operation] again after a Keystore failure, which is often temporary (the service can
      * be busy or still starting). A wrong key or altered data fails the same way every time and
      * is reported at once.
+     *
+     * The Keystore of some phones also throws exceptions its documentation doesn't mention. They
+     * are failures like any other, and leave here as the one kind callers know.
      */
     private fun <T> retrying(operation: () -> T): T {
         var attempt = 1
@@ -116,7 +117,6 @@ internal object AndroidStorageKeys : StorageKeys {
             } catch (e: AEADBadTagException) {
                 throw e
             } catch (e: Exception) {
-                if (e !is GeneralSecurityException && e !is ProviderException && e !is IOException) throw e
                 AppLog.w(TAG) { "Keystore operation failed (attempt $attempt): ${e.message}" }
                 if (attempt == ATTEMPTS) {
                     throw e as? GeneralSecurityException ?: GeneralSecurityException("Keystore failure", e)

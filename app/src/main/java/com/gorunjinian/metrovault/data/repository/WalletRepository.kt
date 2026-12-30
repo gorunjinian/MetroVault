@@ -190,27 +190,36 @@ class WalletRepository(
         activeWalletId?.let { walletStates[it] }
 
     /**
+     * Runs a [change] to the open vault off the main thread. Which vault that is gets decided
+     * once, before it starts: a lock in the middle resets the mode to main.
+     */
+    private suspend fun inThisVault(change: suspend (isDecoy: Boolean) -> Boolean): Boolean {
+        val isDecoy = getIsDecoyMode()
+        return withContext(Dispatchers.IO) { change(isDecoy) }
+    }
+
+    /**
      * Deletes a wallet and its associated keys from storage.
      * Unloads the wallet from memory first.
      * Cleans up keys that are no longer referenced by any wallet.
      */
-    suspend fun deleteWallet(walletId: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun deleteWallet(walletId: String): Boolean = inThisVault { isDecoy ->
         try {
             // Get metadata before deletion to check keyIds
-            val metadata = secureStorage.loadWalletMetadata(walletId, getIsDecoyMode())
+            val metadata = secureStorage.loadWalletMetadata(walletId, isDecoy)
             val keyIds = metadata?.keyIds ?: emptyList()
 
             // Delete wallet (metadata and secrets). If that didn't reach the disk the wallet is
             // still there, so it stays listed and keeps its keys
             unloadWallet(walletId)
-            if (!secureStorage.deleteWallet(walletId, getIsDecoyMode())) return@withContext false
+            if (!secureStorage.deleteWallet(walletId, isDecoy)) return@inThisVault false
             walletList.remove(walletId)
 
             // Delete keys no wallet references any more. A key still in use drops a passphrase
             // that was saved for the deleted wallet alone
             for (keyId in keyIds) {
-                if (!secureStorage.deleteKeyIfUnreferenced(keyId, getIsDecoyMode())) {
-                    passphraseManager.dropUnneededPassphrase(keyId, getIsDecoyMode())
+                if (!secureStorage.deleteKeyIfUnreferenced(keyId, isDecoy)) {
+                    passphraseManager.dropUnneededPassphrase(keyId, isDecoy)
                 }
             }
 
@@ -227,12 +236,12 @@ class WalletRepository(
      * Updates both storage and in-memory state.
      */
     suspend fun renameWallet(walletId: String, newName: String): Boolean =
-        withContext(Dispatchers.IO) {
+        inThisVault { isDecoy ->
             try {
-                val metadata = walletList.find(walletId) ?: return@withContext false
+                val metadata = walletList.find(walletId) ?: return@inThisVault false
 
                 val updated = metadata.copy(name = newName)
-                if (secureStorage.updateWalletMetadata(updated, getIsDecoyMode())) {
+                if (secureStorage.updateWalletMetadata(updated, isDecoy)) {
                     walletList.replace(updated)
                     walletStates[walletId]?.rename(newName)
                     AppLog.d(TAG) { "Wallet renamed" }
@@ -258,10 +267,10 @@ class WalletRepository(
      * Persists the current wallet order to storage.
      * Call after swapping wallets to save the new order.
      */
-    suspend fun saveWalletListOrder(): Boolean = withContext(Dispatchers.IO) {
+    suspend fun saveWalletListOrder(): Boolean = inThisVault { isDecoy ->
         try {
             val orderedIds = walletList.current.map { it.id }
-            val success = secureStorage.saveWalletOrder(orderedIds, getIsDecoyMode())
+            val success = secureStorage.saveWalletOrder(orderedIds, isDecoy)
             if (success) AppLog.d(TAG) { "Wallet order saved" }
             success
         } catch (e: Exception) {

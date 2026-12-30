@@ -16,6 +16,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.io.IOException
+import java.security.KeyStoreException
 
 /**
  * [AppStorage] on a [Phone]: saving, taking over from older releases, and wiping, with the process
@@ -99,11 +100,14 @@ class AppStorageTest {
         val phone = phone()
         val storage = phone.launch()
         assertTrue(storage.save("a", "1"))
-        phone.diskFull = true
-        assertFalse(storage.save("a", "2"))
-        assertEquals("1", storage.main.getString("a", null))
-
-        phone.diskFull = false
+        val failures = listOf<(Boolean) -> Unit>({ phone.diskFull = it }, { phone.writesGoWrong = it })
+        for (fails in failures) {
+            fails(true)
+            assertFalse(storage.save("a", "2"))
+            assertEquals("1", storage.main.getString("a", null))
+            fails(false)
+            assertEquals("the next launch agrees", "1", phone.launch().main.getString("a", null))
+        }
         assertTrue(storage.save("b", "3"))
         phone.launch().assertHolds(mapOf("a" to "1", "b" to "3"), emptyMap(), emptyMap())
     }
@@ -304,15 +308,51 @@ class AppStorageTest {
 
     @Test
     fun `old files that can't be deleted never undo a later change`() {
-        val phone = oldRelease()
-        phone.undeletable += Phone.MAIN_FILE
-        phone.launch().run { open(); assertTrue(save("new", "wallet")) }
-        assertTrue(phone.legacyFiles.isNotEmpty())
+        for (file in listOf(Phone.MAIN_FILE, Phone.DECOY_FILE, Phone.SETTINGS_FILE)) {
+            val phone = oldRelease()
+            phone.undeletable += file
+            phone.launch().run { open(); assertTrue(save("new", "wallet")) }
+            assertTrue(phone.legacyFiles.isNotEmpty())
 
-        phone.launch().assertHolds(main + ("new" to "wallet"))
-        phone.undeletable.clear()
-        phone.launch().assertHolds(main + ("new" to "wallet"))
-        assertTrue(phone.legacyFiles.isEmpty())
+            phone.launch().assertHolds(main + ("new" to "wallet"))
+            phone.undeletable.clear()
+            phone.launch().assertHolds(main + ("new" to "wallet"))
+            assertTrue(phone.legacyFiles.isEmpty())
+        }
+    }
+
+    @Test
+    fun `an old file that can't be deleted costs neither the decoy vault nor the settings`() {
+        for (file in listOf(Phone.MAIN_FILE, Phone.DECOY_FILE, Phone.SETTINGS_FILE)) {
+            val phone = oldRelease()
+            phone.undeletable += file
+            repeat(4) { phone.launch().assertHolds(message = "$file, launch $it") }
+            phone.undeletable.clear()
+            repeat(2) { phone.launch().assertHolds() }
+            assertTrue(phone.legacyFiles.isEmpty())
+        }
+    }
+
+    @Test
+    fun `a changed file that can't be opened for a while isn't replaced by the old ones`() {
+        // Failing and working again are the same step here
+        val failures = listOf<(Phone) -> Unit>(
+            { it.fileUnreadable = !it.fileUnreadable },
+            { it.damage { bytes -> bytes[bytes.size / 2] = (bytes[bytes.size / 2].toInt() xor 1).toByte() } }
+        )
+        for (failOrRecover in failures) {
+            val phone = oldRelease()
+            phone.undeletable += Phone.MAIN_FILE
+            phone.launch().run { open(); assertTrue(save("new", "wallet")) }
+
+            failOrRecover(phone)
+            val before = phone.storedBytes()
+            assertUnavailable(Problem.UNREADABLE, phone.launch())
+            assertArrayEquals(before, phone.storedBytes())
+
+            failOrRecover(phone)
+            phone.launch().assertHolds(main + ("new" to "wallet"))
+        }
     }
 
     @Test
@@ -367,6 +407,58 @@ class AppStorageTest {
         withoutRecord.legacyFiles[Phone.MAIN_FILE] = withoutRecord.legacyFiles.getValue(Phone.MAIN_FILE) + lost
         assertUnavailable(Problem.UNREADABLE, withoutRecord.launch())
     }
+
+    @Test
+    fun `a damaged decoy or settings file doesn't keep the main vault from opening`() {
+        val nameKeyset = "__androidx_security_crypto_encrypted_prefs_key_keyset__"
+        val damages = listOf<Phone.(String) -> Unit>(
+            // Two threads made the keysets at once: the entries need the one that was overwritten
+            { file ->
+                val entries = legacyFiles.getValue(file).filterKeys { !it.startsWith("__androidx") }
+                legacyFiles[file] = entries + TinkFile(file).raw(::wrapKeyset)
+            },
+            { file -> legacyFiles[file] = legacyFiles.getValue(file) - nameKeyset },
+            { file -> legacyFiles[file] = legacyFiles.getValue(file) + (nameKeyset to "not hex") },
+            { file ->
+                val keyset = legacyFiles.getValue(file).getValue(nameKeyset) as String
+                val altered = StringBuilder(keyset).also { it[60] = if (it[60] == '0') '1' else '0' }.toString()
+                legacyFiles[file] = legacyFiles.getValue(file) + (nameKeyset to altered)
+            },
+            { file -> damaged += file }
+        )
+        for ((index, damage) in damages.withIndex()) {
+            for (file in listOf(Phone.DECOY_FILE, Phone.SETTINGS_FILE)) {
+                val phone = oldRelease().apply { damage(file) }
+                repeat(3) {
+                    phone.launch().assertHolds(
+                        decoy = if (file == Phone.DECOY_FILE) emptyMap() else decoy,
+                        settings = if (file == Phone.SETTINGS_FILE) emptyMap() else settings,
+                        message = "damage $index, $file, launch $it"
+                    )
+                }
+                assertTrue(phone.legacyFiles.isEmpty())
+            }
+            val phone = oldRelease().apply { damage(Phone.MAIN_FILE) }
+            val before = LinkedHashMap(phone.legacyFiles)
+            assertThrows("damage $index", StorageUnavailableException::class.java) { phone.launch().open() }
+            assertEquals(before, phone.legacyFiles)
+        }
+    }
+
+    @Test
+    fun `an old key that can't be deleted never keeps the app from starting`() {
+        for (failure in keystoreFailures) {
+            val phone = oldRelease()
+            phone.keyDeletionFailure = failure
+            repeat(3) { phone.launch().assertHolds() }
+            phone.keyDeletionFailure = null
+            phone.launch().assertHolds()
+            assertEquals(setOf(StorageKey.OWN), phone.keystore.keys)
+        }
+    }
+
+    // What a Keystore documents, and what some phones' throw as well
+    private val keystoreFailures = listOf<() -> Exception>({ KeyStoreException("busy") }, { IllegalStateException("busy") })
 
     @Test
     fun `an old release that was never set up leaves nothing`() {
@@ -470,6 +562,56 @@ class AppStorageTest {
         storage.wipe { }
         assertFalse(storage.hasData())
         assertNull(phone.storedBytes())
+    }
+
+    @Test
+    fun `a wipe destroys the data whatever the Keystore does, and goes on until the keys are gone`() {
+        for (failure in keystoreFailures) for (imported in listOf(true, false)) {
+            val phone = oldRelease()
+            if (imported) repeat(2) { phone.launch().open() }
+            val storage = phone.launch().apply { open() }
+            phone.keyDeletionFailure = failure
+            var restRan = false
+            storage.wipe { restRan = true }
+
+            assertTrue(restRan)
+            assertFalse(storage.hasData())
+            assertNull(phone.storedBytes())
+            assertTrue(phone.legacyFiles.isEmpty())
+            assertTrue("the next launch finishes it", phone.launch().run { !hasData() && wipeInterrupted })
+
+            phone.keyDeletionFailure = null
+            phone.launch().run { open(); wipe { }; assertFalse(wipeInterrupted) }
+            assertTrue(phone.keystore.isEmpty())
+        }
+    }
+
+    @Test
+    fun `what is saved after a wipe never brings the wiped data back`() {
+        val phone = phone()
+        val storage = phone.launch()
+        storage.save("password_hash", "old")
+        val copy = phone.storedBytes()!!
+        phone.keyDeletionFailure = { IllegalStateException("busy") }
+        storage.wipe { }
+        phone.keyDeletionFailure = null
+
+        assertTrue(storage.settings.edit().putString("theme_mode", "dark").commit())
+        phone.launch().assertHolds(emptyMap(), emptyMap(), mapOf("theme_mode" to "dark"))
+        // The key that outlived the wipe is gone as well, and with it any copy of the file
+        File(phone.directory, "storage.bin").writeBytes(copy)
+        assertUnavailable(Problem.KEYSTORE, phone.launch())
+    }
+
+    @Test
+    fun `a failed save doesn't end an unfinished wipe`() {
+        val phone = phone()
+        val storage = phone.launch()
+        storage.save("a", "b")
+        assertThrows(IllegalStateException::class.java) { storage.wipe { throw IllegalStateException() } }
+        phone.writesGoWrong = true
+        assertFalse(storage.save("password_hash", "new"))
+        assertTrue(phone.launch().wipeInterrupted)
     }
 
     @Test

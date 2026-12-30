@@ -1,9 +1,13 @@
 package com.gorunjinian.metrovault.storage
 
 import android.content.Context
+import com.gorunjinian.metrovault.core.crypto.SessionKeyManager
 import com.gorunjinian.metrovault.core.storage.SecureStorage
 import com.gorunjinian.metrovault.core.storage.StorageKey
 import com.gorunjinian.metrovault.core.storage.StorageUnavailableException
+import com.gorunjinian.metrovault.data.model.DerivationPaths
+import com.gorunjinian.metrovault.data.model.WalletKeys
+import com.gorunjinian.metrovault.data.model.WalletMetadata
 import com.gorunjinian.metrovault.feature.auth.storageProblemMessage
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -12,6 +16,8 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 
 /**
  * What [SecureStorage] wipes at startup, and above all what it doesn't. The JVM has no Android
@@ -116,6 +122,60 @@ class SecureStorageWipeTest {
         }
         assertFalse(storage.hasMainPassword())
         assertFalse(launch().hasDecoyPassword())
+    }
+
+    @Test
+    fun `a duress unlock destroys the vaults even when the Keystore fails in an unknown way`() {
+        val storage = launch()
+        assertTrue(storage.setMainPassword("main password"))
+        assertTrue(storage.setDuressPassword("duress password").first)
+        phone.keyDeletionFailure = { IllegalStateException("busy") }
+        storage.enterDuressSession()
+        try {
+            assertEquals(null, phone.storedBytes())
+        } finally {
+            storage.clearSession()
+        }
+        assertFalse(storage.hasMainPassword())
+        assertFalse(storage.verifyPassword("main password").success)
+        assertFalse(launch().hasMainPassword())
+    }
+
+    @Test
+    fun `wallets and keys saved or deleted at the same moment all count`() {
+        val app = phone.launch()
+        val storages = List(2) { SecureStorage(context, { app }) } // the app has several as well
+        val sessions = SessionKeyManager.getInstance()
+        sessions.initializeSessionWithMasterKey(ByteArray(32) { 0x5A }, sessions.currentGeneration())
+        val pool = Executors.newFixedThreadPool(2)
+        fun atOnce(change: (SecureStorage, String) -> Boolean) = pool
+            .invokeAll(listOf("a", "b").mapIndexed { i, id -> Callable { change(storages[i], id) } })
+            .forEach { assertTrue(it.get()) }
+        fun wallet(id: String) = WalletMetadata(id, id, DerivationPaths.NATIVE_SEGWIT, "00000000", false, 1L)
+        try {
+            repeat(5) {
+                atOnce { storage, id ->
+                    storage.saveWalletMetadata(wallet(id), false) &&
+                        storage.saveWalletKey(WalletKeys(id, "words", "seed", "00000000"), false)
+                }
+                assertEquals(setOf("a", "b"), storages[0].getWalletIds(false))
+                assertEquals(setOf("a", "b"), storages[0].loadAllWalletKeys(false).map { it.keyId }.toSet())
+
+                atOnce { storage, id -> storage.deleteWallet(id, false) && storage.deleteWalletKey(id, false) }
+                assertEquals(emptySet<String>(), storages[0].getWalletIds(false))
+                assertEquals(emptyList<WalletKeys>(), storages[0].loadAllWalletKeys(false))
+            }
+        } finally {
+            pool.shutdown()
+            sessions.clearSession()
+        }
+    }
+
+    @Test
+    fun `a key saved after the lock is reported as not saved`() {
+        SessionKeyManager.getInstance().clearSession()
+        assertFalse(launch().saveWalletKey(WalletKeys("a", "words", "seed", "00000000"), false))
+        assertEquals(null, phone.storedBytes())
     }
 
     @Test

@@ -56,8 +56,16 @@ internal class Phone : AutoCloseable {
     /** Keys the Keystore fails to use, and what else goes wrong. */
     val brokenKeys = HashSet<StorageKey>()
     var keystoreFailure: () -> Exception = { InvalidKeyException("Keystore is broken") }
+    var keyDeletionFailure: (() -> Exception)? = null
     var diskFull = false
+
+    /** The storage file can't be read for a while, or what is written comes back altered. */
+    var fileUnreadable = false
+    var writesGoWrong = false
     var undeletable = HashSet<String>()
+
+    /** An older release's files that Android finds damaged. */
+    val damaged = HashSet<String>()
 
     fun crashBefore(step: Int) {
         steps = 0
@@ -84,6 +92,14 @@ internal class Phone : AutoCloseable {
             step(whenDying = { File(directory, UNFINISHED_NAME).writeBytes(storage.toBytes().copyOf(1000)) })
             super.write(storage)
             step()
+        }
+
+        override fun readBack(written: File): ByteArray =
+            super.readBack(written).also { if (writesGoWrong) it[it.size / 2]++ }
+
+        override fun read(): SealedStorage {
+            if (fileUnreadable) throw IOException("I/O error")
+            return super.read()
         }
 
         override fun delete(): Boolean {
@@ -128,6 +144,7 @@ internal class Phone : AutoCloseable {
 
         override fun delete(key: StorageKey) {
             step()
+            keyDeletionFailure?.let { throw it() }
             keystore.remove(key)
         }
     }
@@ -135,7 +152,10 @@ internal class Phone : AutoCloseable {
     private val files = object : LegacyFiles {
         override fun exists(name: String) = name in legacyFiles
 
-        override fun read(name: String): Map<String, *> = legacyFiles.getValue(name)
+        override fun read(name: String): Map<String, *> {
+            if (name in damaged) throw IOException("The preference file can't be read")
+            return legacyFiles.getValue(name)
+        }
 
         override fun delete(name: String): Boolean {
             step()
@@ -179,7 +199,7 @@ internal class Phone : AutoCloseable {
 /**
  * An EncryptedSharedPreferences file as security-crypto 1.1.0 writes it, encrypted by Tink
  * itself. That class needs an Android Keystore, so its few lines of framing are repeated here;
- * the instrumented LegacyImportTest reads files the class itself wrote.
+ * the instrumented StorageOnDeviceTest reads files the class itself wrote.
  */
 internal class TinkFile(private val name: String) {
 

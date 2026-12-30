@@ -7,6 +7,7 @@ import androidx.compose.runtime.Stable
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.UUID
 import androidx.core.content.edit
 import com.gorunjinian.metrovault.core.crypto.BiometricPasswordManager
 import com.gorunjinian.metrovault.core.crypto.KeyDerivation
@@ -38,8 +39,8 @@ data class PasswordHash(
     val version: Int = VERSION_VERIFIER
 ) {
     fun toStorageString(): String {
-        val saltB64 = java.util.Base64.getEncoder().encodeToString(salt)
-        val hashB64 = java.util.Base64.getEncoder().encodeToString(hash)
+        val saltB64 = Base64.getEncoder().encodeToString(salt)
+        val hashB64 = Base64.getEncoder().encodeToString(hash)
         return "$saltB64:$hashB64:$iterations:$version"
     }
 
@@ -51,8 +52,8 @@ data class PasswordHash(
             val parts = str.split(":")
             require(parts.size == 3 || parts.size == 4) { "Invalid password hash format" }
             return PasswordHash(
-                salt = java.util.Base64.getDecoder().decode(parts[0]),
-                hash = java.util.Base64.getDecoder().decode(parts[1]),
+                salt = Base64.getDecoder().decode(parts[0]),
+                hash = Base64.getDecoder().decode(parts[1]),
                 iterations = parts[2].toInt(),
                 version = if (parts.size == 4) parts[3].toInt() else VERSION_LEGACY
             )
@@ -158,6 +159,10 @@ class SecureStorage internal constructor(private val context: Context, appStorag
         // the next password change (which re-encrypts everything anyway).
         private const val PBKDF2_ITERATIONS = 600_000
 
+        // Held while a list of wallets or keys is read, changed and saved, so that two changes at
+        // once don't drop each other's. For all instances: they share one storage
+        private val INDEX_LOCK = Any()
+
         // Storage prefixes for blobs encrypted with the session key
         private const val PREFIX_WALLET_KEY = "wallet_key_"
         private const val PREFIX_WALLET_SECRETS = "wallet_secrets_"
@@ -192,7 +197,7 @@ class SecureStorage internal constructor(private val context: Context, appStorag
      */
     fun setMainPassword(password: String): Boolean {
         return !hasMainPassword() && try {
-            val (record, masterKey) = createPasswordRecord(password)
+            val [record, masterKey] = createPasswordRecord(password)
             masterKey.fill(0)
             val saved = mainPrefs.save { putString(KEY_PASSWORD_HASH, record.toStorageString()) }
             if (saved) AppLog.d(TAG) { "Password set" }
@@ -218,7 +223,7 @@ class SecureStorage internal constructor(private val context: Context, appStorag
         }
 
         return try {
-            val (record, masterKey) = createPasswordRecord(password)
+            val [record, masterKey] = createPasswordRecord(password)
             masterKey.fill(0)
             if (!decoyPrefs.save { putString(KEY_DECOY_PASSWORD_HASH, record.toStorageString()) }) {
                 return false to "Failed to save decoy password"
@@ -249,7 +254,7 @@ class SecureStorage internal constructor(private val context: Context, appStorag
         }
 
         return try {
-            val (record, masterKey) = createPasswordRecord(password)
+            val [record, masterKey] = createPasswordRecord(password)
             masterKey.fill(0)
             if (!mainPrefs.save { putString(KEY_DURESS_PASSWORD_HASH, record.toStorageString()) }) {
                 return false to "Failed to save duress password"
@@ -387,7 +392,7 @@ class SecureStorage internal constructor(private val context: Context, appStorag
                 Triple(false, mainRecord, matches.main),
                 Triple(true, decoyRecord, matches.decoy)
             )
-            for ((isDecoy, record, masterKey) in vaults) {
+            for ([isDecoy, record, masterKey] in vaults) {
                 if (record == null || masterKey == null) continue
                 val prefs = if (isDecoy) decoyPrefs else mainPrefs
                 val key = if (isDecoy) KEY_DECOY_PASSWORD_HASH else KEY_PASSWORD_HASH
@@ -451,8 +456,8 @@ class SecureStorage internal constructor(private val context: Context, appStorag
         )
         try {
             val keys = listOf(matches.main, matches.decoy, matches.duress)
-            for ((index, masterKey) in keys.withIndex()) {
-                val (prefs, key, record) = records[index]
+            for ([index, masterKey] in keys.withIndex()) {
+                val [prefs, key, record] = records[index]
                 if (record != null && masterKey != null) upgradeLegacyRecord(prefs, key, record, masterKey)
             }
             return RecordMatch(
@@ -575,7 +580,7 @@ class SecureStorage internal constructor(private val context: Context, appStorag
         return try {
             // A real change derives the old key again before the new one
             KeyDerivation.pbkdf2(oldPassword, sessionKeyManager.generateSalt(), PBKDF2_ITERATIONS).fill(0)
-            val (record, masterKey) = createPasswordRecord(newPassword)
+            val [record, masterKey] = createPasswordRecord(newPassword)
             masterKey.fill(0)
             DuressSession.decoyPrefs.edit { putString(KEY_DECOY_PASSWORD_HASH, record.toStorageString()) }
             DuressSession.passwordRecordStored()
@@ -642,7 +647,7 @@ class SecureStorage internal constructor(private val context: Context, appStorag
             val reEncrypted = mutableMapOf<String, String>()
             var totalBlobs = 0
             var unreadableBlobs = 0
-            for ((prefKey, value) in prefs.all) {
+            for ([prefKey, value] in prefs.all) {
                 if (value !is String) continue  // also skips the "wallet_key_ids" StringSet index
                 if (prefKey == KEY_KEY_IDS) continue
                 val isKeyBlob = prefKey.startsWith(PREFIX_WALLET_KEY)
@@ -679,7 +684,7 @@ class SecureStorage internal constructor(private val context: Context, appStorag
 
             // PHASE 4: Atomic write - all or nothing
             val editor = prefs.edit().putString(passwordKey, newRecord.toStorageString())
-            reEncrypted.forEach { (prefKey, encrypted) -> editor.putString(prefKey, encrypted) }
+            reEncrypted.forEach { [prefKey, encrypted] -> editor.putString(prefKey, encrypted) }
             if (!editor.commit()) {
                 AppLog.e(TAG) { "SharedPreferences commit failed during password change" }
                 return false
@@ -716,9 +721,11 @@ class SecureStorage internal constructor(private val context: Context, appStorag
         return try {
             val prefs = if (isDecoy) decoyPrefs else mainPrefs
             // The wallet and its place in the index in one write: neither is of use alone
-            val saved = prefs.save {
-                putString("wallet_meta_${metadata.id}", metadata.toJson())
-                putStringSet(KEY_WALLET_IDS, getWalletIds(isDecoy) + metadata.id)
+            val saved = synchronized(INDEX_LOCK) {
+                prefs.save {
+                    putString("wallet_meta_${metadata.id}", metadata.toJson())
+                    putStringSet(KEY_WALLET_IDS, getWalletIds(isDecoy) + metadata.id)
+                }
             }
             if (saved) AppLog.d(TAG) { "Saved wallet metadata" }
             saved
@@ -868,21 +875,23 @@ class SecureStorage internal constructor(private val context: Context, appStorag
     // ============================================================================
 
     /**
-     * Saves a wallet key to the key store.
+     * Saves a wallet key to the key store. Returns false when that failed, also because the
+     * session has ended: a lock can come at any time.
      */
     fun saveWalletKey(key: WalletKeys, isDecoy: Boolean): Boolean {
-        check(sessionKeyManager.isSessionActive.value) { "Session not active" }
-
         var plaintext: ByteArray? = null
         return try {
+            check(sessionKeyManager.isSessionActive.value) { "Session not active" }
             val prefs = if (isDecoy) decoyPrefs else mainPrefs
             plaintext = key.toJson().toByteArray()
             val encrypted = sessionKeyManager.encrypt(plaintext)
             val encoded = encodeBase64(encrypted)
             // The key and its place in the index in one write: neither is of use alone
-            val saved = prefs.save {
-                putString("$PREFIX_WALLET_KEY${key.keyId}", encoded)
-                putStringSet(KEY_KEY_IDS, getKeyIds(isDecoy) + key.keyId)
+            val saved = synchronized(INDEX_LOCK) {
+                prefs.save {
+                    putString("$PREFIX_WALLET_KEY${key.keyId}", encoded)
+                    putStringSet(KEY_KEY_IDS, getKeyIds(isDecoy) + key.keyId)
+                }
             }
             if (saved) AppLog.d(TAG) { "Saved wallet key" }
             saved
@@ -933,14 +942,14 @@ class SecureStorage internal constructor(private val context: Context, appStorag
      * Deletes a wallet key (only if no wallets reference it).
      * @return true if deleted, false if still referenced or error
      */
-    fun deleteWalletKey(keyId: String, isDecoy: Boolean): Boolean {
+    fun deleteWalletKey(keyId: String, isDecoy: Boolean): Boolean = synchronized(INDEX_LOCK) {
         val references = getWalletsReferencingKey(keyId, isDecoy)
         if (references.isNotEmpty()) {
             AppLog.w(TAG) { "Cannot delete key: still referenced by ${references.size} wallet(s)" }
             return false
         }
 
-        return try {
+        try {
             val prefs = if (isDecoy) decoyPrefs else mainPrefs
             val deleted = prefs.save {
                 remove("$PREFIX_WALLET_KEY$keyId")
@@ -1093,8 +1102,8 @@ class SecureStorage internal constructor(private val context: Context, appStorag
     /**
      * Deletes a wallet (metadata, secrets, and index entry).
      */
-    fun deleteWallet(walletId: String, isDecoy: Boolean): Boolean {
-        return try {
+    fun deleteWallet(walletId: String, isDecoy: Boolean): Boolean = synchronized(INDEX_LOCK) {
+        try {
             val prefs = if (isDecoy) decoyPrefs else mainPrefs
 
             val order = loadWalletOrder(isDecoy)
@@ -1264,7 +1273,7 @@ class SecureStorage internal constructor(private val context: Context, appStorag
                     AppLog.d(TAG) { "Reusing existing key" }
                 } else {
                     // Create new WalletKey
-                    keyId = java.util.UUID.randomUUID().toString()
+                    keyId = UUID.randomUUID().toString()
                     val walletKeys = WalletKeys(
                         keyId = keyId,
                         mnemonic = secrets.mnemonic,

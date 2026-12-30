@@ -4,6 +4,7 @@ import android.content.Context
 import com.gorunjinian.metrovault.core.logging.AppLog
 import java.io.File
 import java.io.IOException
+import javax.crypto.AEADBadTagException
 
 /** The preference files of releases up to 4.1.0, still encrypted. Tests use files in memory. */
 internal interface LegacyFiles {
@@ -71,22 +72,30 @@ internal class LegacyStorage(private val files: LegacyFiles, private val keys: S
     /**
      * Reads all three files.
      *
-     * An entry that can't be decrypted while the rest of its file can was already lost to the
-     * release that wrote it, so it is left out. Anything that could mean the file is being read
-     * wrongly fails instead.
+     * What the release that wrote it could no longer read either is left out: single entries, and
+     * a damaged decoy or settings file. Two threads creating a file's keysets at once, for one,
+     * left all entries of one of them unreadable. The main vault's file must be readable though,
+     * password record included. It comes first, and shows that the Keystore and this reader work.
      *
-     * @throws IOException or GeneralSecurityException when a file can't be read
+     * @throws IOException or GeneralSecurityException when the main vault's file can't be read, or
+     *   the Keystore fails
      */
     fun read(): StorageContents {
         var contents = StorageContents()
         for ((section, name) in FILES) {
             if (!files.exists(name)) continue
-            val decoded = LegacyPreferencesDecoder.decode(name, files.read(name)) { encrypted ->
-                keys.decrypt(StorageKey.LEGACY, encrypted, ByteArray(0))
+            val decoded = try {
+                LegacyPreferencesDecoder.decode(name, files.read(name)) { encrypted ->
+                    keys.decrypt(StorageKey.LEGACY, encrypted, ByteArray(0))
+                }
+            } catch (e: Exception) {
+                val damaged = e is IOException || e is AEADBadTagException
+                if (section == StorageSection.MAIN || !damaged) throw e
+                AppLog.w(TAG) { "The file of $section is damaged: ${e.message}" }
+                continue
             }
             if (decoded.unreadable > 0) {
                 AppLog.w(TAG) { "${decoded.unreadable} entries of $section can't be decrypted" }
-                if (decoded.entries.isEmpty()) throw IOException("No entry of $section can be decrypted")
                 // Without its password record the vault would pass for one never set up, and be wiped
                 if (section == StorageSection.MAIN && SecureStorage.KEY_PASSWORD_HASH !in decoded.entries) {
                     throw IOException("The main password record may be among the entries that can't be decrypted")
@@ -97,8 +106,15 @@ internal class LegacyStorage(private val files: LegacyFiles, private val keys: S
         return contents
     }
 
-    /** Deletes the files, the main vault's first (see [exists]). Returns whether all are gone. */
-    fun delete(): Boolean = FILES.values.map { files.delete(it) }.all { it }
+    /**
+     * Deletes the files, the main vault's first (see [exists]), and stops at one that can't be
+     * deleted: the main vault's file without the others would pass for all there is to import.
+     * Returns whether all are gone.
+     */
+    fun delete(): Boolean = FILES.values.all { files.delete(it) }
+
+    /** Deletes every file it can. Returns whether all are gone. */
+    fun wipe(): Boolean = FILES.values.map { files.delete(it) }.all { it }
 
     companion object {
         private const val TAG = "LegacyStorage"

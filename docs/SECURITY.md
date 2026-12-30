@@ -224,7 +224,7 @@ limiter's attempt count and lockout deadlines.
 - **Platform APIs only**: the Android Keystore and `javax.crypto`. No library
   stands between the app and its storage
 - **Saves are whole**: every save writes a complete new file, waits until it is
-  on disk, moves it into place in one step and reads it back. A crash or a full
+  on disk, reads it back and moves it into place in one step. A crash or a full
   disk leaves the previous file, and the app reports that the save failed
 - **The Keystore key** asks for no fingerprint or screen lock, which would tie
   it to settings the user may change and could make it unusable
@@ -247,12 +247,16 @@ new file. That needs no password, since only this outer layer changes:
    back and compared entry by entry. If anything fails, the old files are
    untouched and the next start tries again
 2. The old files are deleted at the next start, or right after the first change
-   if that comes sooner. From that change on, only the new file counts
+   if that comes sooner. From that change on, only the new file counts: it says
+   so in the clear, so even if it can't be opened the old files never replace it
 3. The new file can also be opened with the old Keystore key until a later start
    has shown that the new key works. The old key is then deleted
 
-An entry the old release could no longer decrypt itself is left out. An app that
-has been updated can't go back to an older release and keep its data.
+An entry the old release could no longer decrypt itself is left out. The same goes
+for a damaged decoy or settings file, so that it can't keep the main vault from
+opening. If the main vault's file can't be read, or the Keystore fails, nothing is
+imported and nothing deleted. An app that has been updated can't go back to an
+older release and keep its data.
 
 ### Dual-Layer Security Diagram
 
@@ -970,8 +974,11 @@ safety net) calls the same routine, which clears and then deletes:
 The storage's Keystore keys are deleted first: without them, whatever remains of
 the file, or any copy of it, can't be decrypted. A marker file says that a wipe is
 under way and is deleted last. If the app is killed in between, or part of the
-wipe fails, the next start reads nothing, finishes the wipe and only then shows
-setup.
+wipe fails, a Keystore key that can't be deleted included, the next start reads
+nothing, tries the rest again and only then shows setup. Whatever the Keystore
+does, the vaults are gone from memory and their file is deleted, so nothing saved
+later can bring them back. The first save after a wipe ends it, and makes a new
+Keystore key.
 
 The two plain preference files are cleared through their live instances and then
 deleted directly rather than through `Context.deleteSharedPreferences`, because

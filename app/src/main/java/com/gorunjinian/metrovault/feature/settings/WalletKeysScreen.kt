@@ -16,6 +16,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.gorunjinian.metrovault.R
+import com.gorunjinian.metrovault.core.crypto.SessionKeyManager
 import com.gorunjinian.metrovault.core.storage.SecureStorage
 import com.gorunjinian.metrovault.core.ui.components.MetroTopBar
 import com.gorunjinian.metrovault.core.ui.dialogs.VerifyPasswordDialog
@@ -68,8 +69,10 @@ fun WalletKeysScreen(
     var isDeleting by remember { mutableStateOf(false) }
     var deletionImpact by remember { mutableStateOf(KeyDeletionImpact()) }
 
-    // Load keys on composition
+    // Load keys on composition, and after a change. A lock can come while that is saved: the keys
+    // can't be read then, and this screen is about to go
     fun loadKeys() {
+        if (!SessionKeyManager.getInstance().isSessionActive.value) return
         keys = secureStorage.loadAllWalletKeys(wallet.isDecoyMode)
     }
 

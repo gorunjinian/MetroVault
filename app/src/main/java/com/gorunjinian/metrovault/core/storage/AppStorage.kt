@@ -50,8 +50,9 @@ class StorageUnavailableException(val problem: Problem, cause: Throwable) :
  *    read back and compared. Until that is done the old files are all there is, and the next
  *    launch starts over.
  * 2. The old files stay until the first change or the next launch. A change marks the new file as
- *    no longer an untouched import, in the same write, and so as the only one that counts. The
- *    old files are deleted right after it.
+ *    no longer an untouched import, in the same write, and so as the only one that counts: from
+ *    then on it is never replaced by the old files, even when it can't be opened. The old files
+ *    are deleted right after it.
  * 3. The data key is encrypted by the old Keystore key as well as the new one, until a later
  *    launch has opened the file with the new one. A key that didn't survive a restart then costs
  *    nothing.
@@ -176,6 +177,8 @@ internal class AppStorage(
             openFile()
             contents
         } catch (e: StorageUnavailableException) {
+            // The old files may only replace it while they hold the same
+            if (!isUntouchedImport()) throw e
             AppLog.w(TAG) { "The new storage can't be opened, importing again: ${e.message}" }
             null
         }
@@ -210,6 +213,13 @@ internal class AppStorage(
             return
         }
         import(old)
+    }
+
+    /** What the file says of itself without being opened. No if it can't even be read. */
+    private fun isUntouchedImport(): Boolean = try {
+        file.read().untouchedImport
+    } catch (_: IOException) {
+        false
     }
 
     private fun import(old: StorageContents) {
@@ -261,18 +271,19 @@ internal class AppStorage(
     /**
      * Deletes what is left of an older release, now that a launch after the import has opened the
      * new file: the old files, then the old Keystore key if the app's own key did the opening.
-     * Whatever fails is tried again at the next launch.
+     * Whatever fails is tried again at the next launch, and never keeps this one from starting:
+     * the storage is open.
      */
     private fun retireLegacy() {
         if (importedNow) {
             legacyRemains = legacy.exists()
             return
         }
-        if (legacy.exists() || legacy.hasLeftovers()) {
-            legacyRemains = !legacy.delete()
-            if (legacyRemains) return
-        }
         try {
+            if (legacy.exists() || legacy.hasLeftovers()) {
+                legacyRemains = !legacy.delete()
+                if (legacyRemains) return
+            }
             if (!openedWithOwnKey) {
                 // The app's own key is gone or broken, and the old one saved the day: make a new one
                 val key = dataKey ?: return
@@ -288,8 +299,7 @@ internal class AppStorage(
             }
             keys.delete(StorageKey.LEGACY)
         } catch (e: Exception) {
-            if (e !is IOException && e !is GeneralSecurityException) throw e
-            AppLog.w(TAG) { "The old Keystore key stays for now: ${e.message}" }
+            AppLog.w(TAG) { "The older release's traces stay for now: ${e.message}" }
         }
     }
 
@@ -324,12 +334,15 @@ internal class AppStorage(
 
     /** Puts [next] on disk and then in memory. On failure both stay as they were. */
     private fun save(next: StorageContents): Boolean {
+        val wipeMarked = file.isWipeMarked()
         try {
             // From here on there is data again, which an old wipe marker must not take with it
             if (!file.unmarkWipe()) throw IOException("The wipe marker can't be removed")
 
             val key = dataKey ?: newDataKey()
             if (wrappedKeys.isEmpty()) {
+                // Nothing is stored. If a wipe couldn't delete the key, new data gets another one
+                attempt("A wiped storage's key can't be deleted") { keys.delete(StorageKey.OWN) }
                 wrappedKeys = mapOf(StorageKey.OWN to keys.encrypt(StorageKey.OWN, key, SealedStorage.WRAP_CONTEXT))
             }
             dataKey = key
@@ -337,6 +350,8 @@ internal class AppStorage(
         } catch (e: Exception) {
             if (e !is IOException && e !is GeneralSecurityException) throw e
             AppLog.e(TAG, e) { "Saving failed: ${e.message}" }
+            // Nothing new is stored, so the wipe still has to be finished
+            if (wipeMarked) attempt("No wipe marker") { file.markWipe() }
             return false
         }
         contents = next
@@ -355,37 +370,41 @@ internal class AppStorage(
      * files are unreadable.
      *
      * A marker is on disk meanwhile. If the process dies before the end, the next [open] finds it,
-     * reads nothing and has the wipe finished, so wiped data never comes back. Works on storage
-     * that can't be opened too.
+     * reads nothing and has the wipe finished, so wiped data never comes back. The same goes for
+     * a Keystore key or file that can't be deleted now. Works on storage that can't be opened too.
      */
     fun wipe(rest: () -> Unit) {
         synchronized(lock) {
-            try {
-                file.markWipe()
-            } catch (e: IOException) {
-                // A full disk, for example. The wipe goes on without it
-                AppLog.e(TAG) { "No wipe marker: ${e.message}" }
-            }
-            destroy()
+            // Can fail on a full disk, for example. The wipe goes on without it
+            attempt("No wipe marker") { file.markWipe() }
+            val keysGone = destroy()
             opened = true
             rest()
-            // If a file couldn't be deleted, the marker stays: it keeps the file from being read,
-            // and the next save, which replaces the file, removes it
-            if (!file.exists() && !legacy.exists() && !legacy.hasLeftovers()) file.unmarkWipe()
+            // If something couldn't be deleted, the marker stays: it keeps a file from being read
+            // and has the next launch try again. The next save, which replaces the file, removes it
+            if (keysGone && !file.exists() && !legacy.exists() && !legacy.hasLeftovers()) file.unmarkWipe()
         }
     }
 
-    private fun destroy() {
-        for (key in StorageKey.entries) {
-            try {
-                keys.delete(key)
-            } catch (e: GeneralSecurityException) {
-                AppLog.e(TAG) { "The $key key can't be deleted: ${e.message}" }
-            }
-        }
-        if (!file.delete()) AppLog.e(TAG) { "The storage file can't be deleted" }
-        if (!legacy.delete()) AppLog.e(TAG) { "An older release's files can't be deleted" }
+    /** Returns whether the Keystore keys are gone. */
+    private fun destroy(): Boolean {
+        // From memory first: whatever fails below, the data can't be used or saved again
         forget()
+        val keysGone = StorageKey.entries.map { key ->
+            attempt("The $key key can't be deleted") { keys.delete(key) }
+        }.all { it }
+        attempt("The storage file can't be deleted") { if (!file.delete()) throw IOException("Still there") }
+        attempt("An older release's files can't be deleted") { if (!legacy.wipe()) throw IOException("Still there") }
+        return keysGone
+    }
+
+    /** Runs [step], and whatever it throws, lets what comes after it run too. Returns whether it worked. */
+    private fun attempt(failure: String, step: () -> Unit): Boolean = try {
+        step()
+        true
+    } catch (e: Exception) {
+        AppLog.e(TAG) { "$failure: ${e.message}" }
+        false
     }
 
     private fun forget() {
