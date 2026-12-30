@@ -23,6 +23,7 @@ junit = "4.13.2"
 junit-ext = "1.3.0"
 espresso = "3.7.0"
 json = "20260814"
+tink = "1.24.0"
 
 [libraries]
 # Core Android
@@ -74,6 +75,8 @@ junit-ext = { group = "androidx.test.ext", name = "junit", version.ref = "junit-
 espresso-core = { group = "androidx.test.espresso", name = "espresso-core", version.ref = "espresso" }
 # Real org.json for JVM unit tests; the android.jar one is a stub that returns defaults.
 json = { group = "org.json", name = "json", version.ref = "json" }
+# Tests only: writes files as releases up to 4.1.0 did, to check that the app still reads them.
+tink = { group = "com.google.crypto.tink", name = "tink-android", version.ref = "tink" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

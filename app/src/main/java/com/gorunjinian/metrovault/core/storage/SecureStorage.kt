@@ -147,7 +147,7 @@ class SecureStorage(private val context: Context) {
         private const val TAG = "SecureStorage"
         private const val PREFS_NAME = "metrovault_secure_prefs"
         private const val DECOY_PREFS_NAME = "metrovault_decoy_prefs"
-        private const val KEY_PASSWORD_HASH = "password_hash"
+        internal const val KEY_PASSWORD_HASH = "password_hash"
         private const val KEY_DECOY_PASSWORD_HASH = "decoy_password_hash"
         // Lives in the main vault file: it is a verifier only, nothing is
         // encrypted under it, and it is wiped together with everything else.
