@@ -97,6 +97,28 @@ class SecureStorageWipeTest {
     }
 
     @Test
+    fun `a duress unlock destroys the vaults and its session leaves nothing on disk`() {
+        val storage = launch()
+        assertTrue(storage.setMainPassword("main password"))
+        assertTrue(storage.setDuressPassword("duress password").first)
+        assertTrue(phone.launch().main.contains("password_hash"))
+        assertTrue(storage.verifyPassword("duress password").isDuress)
+
+        storage.enterDuressSession()
+        try {
+            assertTrue(phone.keystore.isEmpty())
+            assertFalse(phone.launch().hasData())
+            assertTrue("the password just typed still works", storage.verifyPassword("duress password").success)
+            assertFalse(storage.verifyPassword("main password").success)
+            assertEquals(null, phone.storedBytes())
+        } finally {
+            storage.clearSession()
+        }
+        assertFalse(storage.hasMainPassword())
+        assertFalse(launch().hasDecoyPassword())
+    }
+
+    @Test
     fun `every storage problem has its own message`() {
         val messages = StorageUnavailableException.Problem.entries.map(::storageProblemMessage)
         assertEquals(messages.size, messages.distinct().size)
