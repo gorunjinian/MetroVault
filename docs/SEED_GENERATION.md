@@ -316,7 +316,7 @@ Wallet data is split into two categories:
 ```
 ┌─────────────────────────────────────────────────────────────────┐
 │                     WalletMetadata                              │
-│                   (Non-sensitive, display only)                 │
+│                         (Display only)                          │
 ├─────────────────────────────────────────────────────────────────┤
 │  • id: UUID                                                     │
 │  • name: "My Wallet"                                            │
@@ -328,8 +328,8 @@ Wallet data is split into two categories:
 │  • accounts, multisig config, silent-payment PUBLIC keys,       │
 │    address-list preferences                                     │
 │                                                                 │
-│  Storage: Plain JSON in the encrypted storage file              │
-│  Encryption: Single layer (platform only)                       │
+│  Storage: JSON in the sealed vault                              │
+│  Encryption: Dual layer (session key + platform)                │
 └─────────────────────────────────────────────────────────────────┘
 
 ┌─────────────────────────────────────────────────────────────────┐
@@ -342,7 +342,7 @@ Wallet data is split into two categories:
 │  • fingerprint: "a1b2c3d4"                                      │
 │  • label: "My Main Seed"                                        │
 │                                                                 │
-│  Storage: Session-key encrypted in the storage file             │
+│  Storage: Session-key encrypted once more in the sealed vault   │
 │  Encryption: Dual layer (session key + platform)                │
 └─────────────────────────────────────────────────────────────────┘
 ```
@@ -355,8 +355,10 @@ Keys are shared: wallets made from the same mnemonic + passphrase reference one 
 
 See [SECURITY.md](./SECURITY.md) for full encryption details.
 
+Each vault is one block of storage: its wallets, their order and its keys are encrypted together under the vault's session key.
+
 ```
-WalletKeys ──► AES-256-GCM (Session Key) ──► AES-256-GCM (Keystore) ──► Disk
+Vault ───────► AES-256-GCM (Session Key) ──► AES-256-GCM (Keystore) ──► Disk
                       │                              │
               Password-derived               Hardware-backed
               (wiped on lock)                (survives restart)
@@ -510,5 +512,5 @@ Lock / Background ─┴──► Wipe session key and all keys
 | Seed Derivation | PBKDF2-HMAC-SHA512, 2048 iterations | Standard BIP-39 |
 | Master Key Generation | HMAC-SHA512("Bitcoin seed") | Standard BIP-32 |
 | Key Derivation | HMAC-SHA512 (hardened + normal) | Standard BIP-32 |
-| Storage Encryption | AES-256-GCM (dual layer for keys, single for metadata) | 256-bit symmetric |
+| Storage Encryption | AES-256-GCM (dual layer, each vault as one block) | 256-bit symmetric |
 | Memory Protection | Explicit wiping + SecureByteArray | Defense in depth |

@@ -5,18 +5,24 @@ package com.gorunjinian.metrovault.storage
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.gorunjinian.metrovault.core.crypto.FingerprintSettings
+import com.gorunjinian.metrovault.core.crypto.KeyDerivation
 import com.gorunjinian.metrovault.core.storage.AndroidStorageKeys
 import com.gorunjinian.metrovault.core.storage.AppStorage
 import com.gorunjinian.metrovault.core.storage.LegacyStorage
+import com.gorunjinian.metrovault.core.storage.PasswordHash
 import com.gorunjinian.metrovault.core.storage.PreferenceFiles
 import com.gorunjinian.metrovault.core.storage.SecureStorage
 import com.gorunjinian.metrovault.core.storage.StorageFile
 import com.gorunjinian.metrovault.core.storage.StorageKey
 import com.gorunjinian.metrovault.core.storage.StorageUnavailableException
+import com.gorunjinian.metrovault.data.model.WalletMetadata
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -32,6 +38,7 @@ import java.nio.channels.FileChannel
 import java.nio.file.StandardOpenOption
 import java.security.GeneralSecurityException
 import java.security.KeyStore
+import javax.crypto.KeyGenerator
 
 /**
  * What the JVM tests take on trust: the real Android Keystore, files the real security-crypto
@@ -63,7 +70,8 @@ class StorageOnDeviceTest {
     @Before
     @After
     fun clean() {
-        for (name in LegacyStorage.FILES.values) context.deleteSharedPreferences(name)
+        for (name in LegacyStorage.FILES.values + "biometric_prefs") context.deleteSharedPreferences(name)
+        fingerprintKeys().forEach { keystore().deleteEntry(it) }
         context.noBackupFilesDir.listFiles()!!.filter { it.name.startsWith("storage.") }.forEach { it.delete() }
         StorageKey.entries.forEach(AndroidStorageKeys::delete)
     }
@@ -93,8 +101,11 @@ class StorageOnDeviceTest {
         }
     }
 
-    private fun aliases() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.aliases().toList()
-        .filter { alias -> StorageKey.entries.any { it.alias == alias } }
+    private fun keystore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+
+    private fun aliases() = keystore().aliases().toList().filter { alias -> StorageKey.entries.any { it.alias == alias } }
+
+    private fun fingerprintKeys() = keystore().aliases().toList().filter { it.startsWith("biometric_key") }
 
     private fun AppStorage.assertHoldsEverything() {
         assertEquals(mainEntries, main.all)
@@ -164,6 +175,54 @@ class StorageOnDeviceTest {
     fun aDirectoryCanBeSynced() {
         // StorageFile.syncDirectory tolerates a failure; this says whether there is one
         FileChannel.open(context.noBackupFilesDir.toPath(), StandardOpenOption.READ).use { it.force(true) }
+    }
+
+    @Test
+    fun theOldFingerprintSlotMovesAndItsUnusedKeysGo() {
+        // Without asking for a fingerprint, which the emulator may not have
+        for (alias in listOf("biometric_key_main", "biometric_key_decoy", "biometric_key")) {
+            KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+                init(
+                    KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                        .build()
+                )
+            }.generateKey()
+        }
+        launch().settings.edit().putString("biometric_target", "decoy").putBoolean("biometrics_enabled", true).commit()
+        context.getSharedPreferences("biometric_prefs", Context.MODE_PRIVATE).edit()
+            .putString("encrypted_pass_decoy", "ciphertext").putString("iv_decoy", "iv").commit()
+
+        val storage = launch()
+        SecureStorage(context, { storage }).takeOverFingerprintSlot()
+        val slot = FingerprintSettings.read(launch().settings.all)!!
+        assertEquals("ciphertext", slot.ciphertext)
+        assertEquals("biometric_key_decoy", slot.keyAlias)
+        assertEquals(listOf("biometric_key_decoy"), fingerprintKeys())
+        assertFalse(File(preferences, "biometric_prefs.xml").exists())
+    }
+
+    @Test
+    fun aVaultIsSealedAtItsFirstUnlock() {
+        val password = "a password"
+        val salt = ByteArray(32) { 5 }
+        val masterKey = KeyDerivation.pbkdf2(password, salt, 600_000)
+        val record = PasswordHash(KeyDerivation.deriveVerifier(masterKey), salt, 600_000).toStorageString()
+        launch().main.edit().putString("password_hash", record).putStringSet("wallet_ids", setOf("1"))
+            .putString("wallet_meta_1", WalletMetadata("1", "Savings", "m/84'/0'/0'", "00c0ffee", false, 1L).toJson()).commit()
+
+        val app = launch()
+        val storage = SecureStorage(context, { app })
+        try {
+            assertTrue(storage.verifyPassword(password).success)
+            assertEquals(listOf("Savings"), storage.loadAllWalletMetadata(false).map { it.name })
+        } finally {
+            storage.clearSession()
+        }
+        val stored = launch()
+        assertEquals(setOf("password_hash", "duress_password_hash", "vault"), stored.main.all.keys)
+        assertEquals(setOf("decoy_password_hash", "vault"), stored.decoy.all.keys)
     }
 
     @Test

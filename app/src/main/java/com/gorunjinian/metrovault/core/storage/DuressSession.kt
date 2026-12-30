@@ -41,6 +41,7 @@ object DuressSession {
      * @param acceptAnyPassword true when no verifier is available for
      *   in-session prompts; the caller stores one into [decoyPrefs] otherwise.
      */
+    @Synchronized
     fun start(acceptAnyPassword: Boolean) {
         mainPrefs.wipe()
         decoyPrefs.wipe()
@@ -53,7 +54,19 @@ object DuressSession {
         acceptsAnyPassword = false
     }
 
+    /** Changes the session's vaults as one. False, with nothing changed, when it has ended. */
+    @Synchronized
+    internal fun edit(change: StorageEdit.() -> Unit): Boolean {
+        if (!isActive) return false
+        val sections = mapOf(StorageSection.MAIN to mainPrefs.all, StorageSection.DECOY to decoyPrefs.all)
+        val edit = StorageEdit(sections, inDuressSession = true).apply(change)
+        mainPrefs.replaceAll(edit.main)
+        decoyPrefs.replaceAll(edit.decoy)
+        return true
+    }
+
     /** Ends the session and drops everything it held. Safe to call when inactive. */
+    @Synchronized
     fun end() {
         isActive = false
         acceptsAnyPassword = false

@@ -33,7 +33,7 @@ class StorageUnavailableException(val problem: Problem, cause: Throwable) :
  * [SharedPreferences] of its own ([main], [decoy], [settings]).
  *
  * This is the outer of the two encryption layers, the one a copy of the files can't get past
- * without the phone. Seeds carry the password layer inside it (see [SecureStorage]). Every save
+ * without the phone. The vaults carry the password layer inside it ([SealedVault]). Every save
  * writes the whole file anew at one of a few fixed sizes ([StorageContents.encode]), so neither
  * the file nor two copies of it show whether a decoy vault or a duress password exists, or which
  * part a save changed.
@@ -93,9 +93,9 @@ internal class AppStorage(
     /** Whether an older release's files are still there, to be deleted after the next save. */
     private var legacyRemains = false
 
-    val main: SharedPreferences = Section(StorageSection.MAIN)
-    val decoy: SharedPreferences = Section(StorageSection.DECOY)
-    val settings: SharedPreferences = Section(StorageSection.SETTINGS)
+    val main: MapPreferences = Section(StorageSection.MAIN)
+    val decoy: MapPreferences = Section(StorageSection.DECOY)
+    val settings: MapPreferences = Section(StorageSection.SETTINGS)
 
     // ==================== Opening ====================
 
@@ -313,16 +313,30 @@ internal class AppStorage(
     private fun update(section: StorageSection, durable: Boolean, change: (Map<String, Any>) -> Map<String, Any>): Boolean {
         open()
         synchronized(lock) {
-            val entries = change(contents[section])
-            if (entries == contents[section]) return !durable || !unsaved || save(contents)
-            val next = contents.with(section, entries)
-            if (durable) return save(next)
+            val next = contents.with(section, change(contents[section]))
+            if (durable) return commit(next)
+            if (next.sameEntriesAs(contents)) return true
             contents = next
             unsaved = true
         }
         background.execute(::flush)
         return true
     }
+
+    /**
+     * Changes any of the parts in one write: either all of it reaches the disk, or nothing is
+     * changed and the answer is false. If [change] throws, nothing is changed either.
+     */
+    fun edit(change: StorageEdit.() -> Unit): Boolean {
+        open()
+        synchronized(lock) {
+            return commit(StorageEdit(StorageSection.entries.associateWith { contents[it] }).apply(change).toContents())
+        }
+    }
+
+    /** Puts [next] on disk, along with what is still waiting to get there. */
+    private fun commit(next: StorageContents): Boolean =
+        if (next.sameEntriesAs(contents)) !unsaved || save(contents) else save(next)
 
     /** Writes changes made with `apply()` that aren't on disk yet, and waits for the disk. */
     fun flush() {

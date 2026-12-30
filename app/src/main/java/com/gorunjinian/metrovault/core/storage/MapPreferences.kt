@@ -27,7 +27,7 @@ abstract class MapPreferences : SharedPreferences {
      */
     protected abstract fun update(durable: Boolean, change: (Map<String, Any>) -> Map<String, Any>): Boolean
 
-    override fun getAll(): MutableMap<String, *> =
+    override fun getAll(): MutableMap<String, Any> =
         entries().mapValuesTo(HashMap<String, Any>()) { [_, value] -> if (value is Set<*>) HashSet(value) else value }
 
     override fun getString(key: String?, defValue: String?): String? = entries()[key] as? String ?: defValue

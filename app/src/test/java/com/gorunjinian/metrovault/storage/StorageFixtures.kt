@@ -178,6 +178,23 @@ internal class Phone : AutoCloseable {
 
     fun wrapKeyset(keyset: ByteArray): ByteArray = keys.encrypt(StorageKey.LEGACY, keyset, ByteArray(0))
 
+    /** A copy of everything the phone holds, to come back to with [restore]. */
+    inner class Saved {
+        private val stored = storedBytes()
+        private val keys = HashMap(keystore)
+        private val legacy = LinkedHashMap(legacyFiles)
+
+        fun restore() {
+            noCrash()
+            directory.listFiles()!!.forEach { it.delete() }
+            stored?.let { File(directory, StorageFile.FILE_NAME).writeBytes(it) }
+            keystore.clear()
+            keystore.putAll(keys)
+            legacyFiles.clear()
+            legacyFiles.putAll(legacy)
+        }
+    }
+
     /** Bytes of the storage file, or null when there is none. */
     fun storedBytes(): ByteArray? = File(directory, StorageFile.FILE_NAME).takeIf { it.exists() }?.readBytes()
 

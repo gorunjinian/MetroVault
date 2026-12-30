@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import com.gorunjinian.metrovault.core.crypto.BiometricPasswordManager
 import com.gorunjinian.metrovault.core.ui.components.SecurePasswordTextField
 import com.gorunjinian.metrovault.core.ui.components.rememberPasswordState
 import androidx.compose.ui.Alignment
@@ -15,7 +16,6 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.gorunjinian.metrovault.core.storage.SecureStorage
-import com.gorunjinian.metrovault.data.repository.UserPreferencesRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
@@ -300,7 +300,7 @@ fun BiometricSetupDialog(
     onConfirm: (String) -> Unit,
     hasDecoyPassword: Boolean
 ) {
-    var selectedTarget by remember { mutableStateOf(UserPreferencesRepository.BIOMETRIC_TARGET_MAIN) }
+    var selectedTarget by remember { mutableStateOf(BiometricPasswordManager.TARGET_MAIN) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -310,7 +310,7 @@ fun BiometricSetupDialog(
                 Text("Choose what your fingerprint does on the unlock screen:")
 
                 BiometricTargetOption(
-                    target = UserPreferencesRepository.BIOMETRIC_TARGET_MAIN,
+                    target = BiometricPasswordManager.TARGET_MAIN,
                     label = "Main Wallets",
                     selectedTarget = selectedTarget,
                     onSelect = { selectedTarget = it }
@@ -319,7 +319,7 @@ fun BiometricSetupDialog(
                 // Decoy wallet option (only if decoy password exists)
                 if (hasDecoyPassword) {
                     BiometricTargetOption(
-                        target = UserPreferencesRepository.BIOMETRIC_TARGET_DECOY,
+                        target = BiometricPasswordManager.TARGET_DECOY,
                         label = "Decoy Wallets",
                         selectedTarget = selectedTarget,
                         onSelect = { selectedTarget = it }
@@ -329,7 +329,7 @@ fun BiometricSetupDialog(
                 // Duress wipe option: the fingerprint destroys everything and
                 // opens a throwaway wallet instead of a vault
                 BiometricTargetOption(
-                    target = UserPreferencesRepository.BIOMETRIC_TARGET_DURESS,
+                    target = BiometricPasswordManager.TARGET_DURESS,
                     label = "Duress Wipe",
                     description = "Erases all data instead of unlocking",
                     selectedTarget = selectedTarget,

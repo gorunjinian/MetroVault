@@ -23,8 +23,11 @@ class InMemorySharedPreferences : MapPreferences() {
         return true
     }
 
-    /** Drops every entry. */
-    fun wipe() {
-        synchronized(lock) { entries = emptyMap() }
+    /** Holds exactly [newEntries] from now on. */
+    internal fun replaceAll(newEntries: Map<String, Any>) {
+        synchronized(lock) { entries = HashMap(newEntries) }
     }
+
+    /** Drops every entry. */
+    fun wipe() = replaceAll(emptyMap())
 }

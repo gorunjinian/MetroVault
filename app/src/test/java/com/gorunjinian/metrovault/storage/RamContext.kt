@@ -16,6 +16,11 @@ internal class RamContext(private val directory: File? = null) : ContextWrapper(
     override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences =
         prefs.getOrPut(name.orEmpty()) { InMemorySharedPreferences() }
 
+    override fun deleteSharedPreferences(name: String?): Boolean {
+        prefs.remove(name.orEmpty())
+        return true
+    }
+
     override fun getDataDir(): File = directory!!
     override fun getFilesDir(): File = File(directory!!, "files")
     override fun getCacheDir(): File = File(directory!!, "cache")

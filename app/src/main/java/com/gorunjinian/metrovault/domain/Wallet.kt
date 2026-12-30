@@ -25,6 +25,7 @@ import com.gorunjinian.metrovault.core.crypto.SessionKeyManager
 import com.gorunjinian.metrovault.data.model.PsbtDetails
 import com.gorunjinian.metrovault.data.model.PsbtNetworkMismatch
 import com.gorunjinian.metrovault.data.model.PsbtOutputOwnership
+import com.gorunjinian.metrovault.data.model.WalletKeys
 import com.gorunjinian.metrovault.domain.service.bitcoin.AddressCheckResult
 import com.gorunjinian.metrovault.domain.service.bitcoin.AddressService
 import com.gorunjinian.metrovault.domain.service.bitcoin.OutputScripts
@@ -362,6 +363,9 @@ class   Wallet(context: Context) : WalletPassphrases, MultisigImportWallet {
     // ==================== Wallet Operations ====================
 
     suspend fun deleteWallet(walletId: String): Boolean = walletRepository.deleteWallet(walletId)
+
+    /** Deletes a saved key, with the wallets that can't sign without it. See [WalletRepository.deleteKey]. */
+    suspend fun deleteKey(key: WalletKeys): Boolean = walletRepository.deleteKey(key)
 
     suspend fun renameWallet(walletId: String, newName: String): Boolean =
         walletRepository.renameWallet(walletId, newName)

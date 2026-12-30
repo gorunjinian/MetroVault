@@ -1,7 +1,9 @@
 package com.gorunjinian.metrovault.storage
 
+import com.gorunjinian.metrovault.core.crypto.KeyDerivation
 import com.gorunjinian.metrovault.core.crypto.SessionKeyManager
 import com.gorunjinian.metrovault.core.storage.DuressSession
+import com.gorunjinian.metrovault.core.storage.SealedVault
 import com.gorunjinian.metrovault.core.storage.SecureStorage
 import com.gorunjinian.metrovault.data.model.DerivationPaths
 import com.gorunjinian.metrovault.data.model.WalletMetadata
@@ -25,13 +27,17 @@ import java.util.Base64
 class SeedUpgradeTest {
 
     private val sessions = SessionKeyManager.getInstance()
-    private val vault get() = DuressSession.mainPrefs
+
+    /** What the main vault holds, inside its seal. */
+    private val vault: Map<String, Any>
+        get() = SealedVault.open(DuressSession.mainPrefs.getString("vault", null)!!, vaultKey)
+    private val vaultKey = KeyDerivation.deriveWalletEncryptionKey(MASTER_KEY)
     private lateinit var storage: SecureStorage
 
     @Before
     fun open() {
         DuressSession.start(acceptAnyPassword = true)
-        sessions.initializeSessionWithMasterKey(ByteArray(32) { 0x5A }, sessions.currentGeneration())
+        sessions.initializeSessionWithMasterKey(MASTER_KEY.copyOf(), sessions.currentGeneration())
         storage = SecureStorage(RamContext())
     }
 
@@ -52,7 +58,8 @@ class SeedUpgradeTest {
             createdAt = 1L
         )
         assertTrue(storage.saveWalletMetadata(metadata, false))
-        vault.edit().putString("wallet_secrets_$id", secrets).commit()
+        val sealed = SealedVault.seal(vault + ("wallet_secrets_$id" to secrets), vaultKey)
+        DuressSession.mainPrefs.edit().putString("vault", sealed).commit()
     }
 
     private fun secretsOf(seed: TestSeed): String {
@@ -60,7 +67,7 @@ class SeedUpgradeTest {
         return Base64.getEncoder().encodeToString(sessions.encrypt(json.toString().toByteArray()))
     }
 
-    private fun markedUpgraded() = vault.getInt("migration_version", 1) == 2
+    private fun markedUpgraded() = vault["migration_version"] == 2
 
     private fun mnemonicOf(walletId: String): String {
         val keyId = storage.loadWalletMetadata(walletId, false)!!.keyIds.single()
@@ -77,7 +84,7 @@ class SeedUpgradeTest {
         assertEquals(ABANDON, mnemonicOf("a"))
         assertEquals(ZOO, mnemonicOf("z"))
         assertEquals(setOf("Key 1", "Key 2"), storage.loadAllWalletKeys(false).map { it.label }.toSet())
-        assertTrue(vault.all.keys.none { it.startsWith("wallet_secrets_") })
+        assertTrue(vault.keys.none { it.startsWith("wallet_secrets_") })
         assertTrue(markedUpgraded())
     }
 
@@ -89,7 +96,7 @@ class SeedUpgradeTest {
         assertFalse(storage.runMigrationIfNeeded(false))
 
         assertEquals(ABANDON, mnemonicOf("a"))
-        assertTrue(vault.contains("wallet_secrets_broken"))
+        assertTrue("wallet_secrets_broken" in vault)
         assertFalse(markedUpgraded())
     }
 
@@ -119,7 +126,7 @@ class SeedUpgradeTest {
         sessions.clearSession()
 
         assertFalse(storage.runMigrationIfNeeded(false))
-        assertTrue(vault.contains("wallet_secrets_a"))
+        assertTrue("wallet_secrets_a" in vault)
         assertFalse(markedUpgraded())
     }
 
@@ -133,6 +140,10 @@ class SeedUpgradeTest {
 
         assertEquals(setOf("z"), storage.getWalletIds(false))
         assertEquals(listOf("z"), storage.loadWalletOrder(false))
-        assertTrue(vault.all.keys.none { it.endsWith("_a") })
+        assertTrue(vault.keys.none { it.endsWith("_a") })
+    }
+
+    private companion object {
+        val MASTER_KEY = ByteArray(32) { 0x5A }
     }
 }

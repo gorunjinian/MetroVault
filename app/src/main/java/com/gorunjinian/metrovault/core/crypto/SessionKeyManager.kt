@@ -97,6 +97,23 @@ class SessionKeyManager private constructor() {
     }
 
     /**
+     * Runs [use] with a copy of the master key, which is wiped afterwards. All
+     * that [use] derives from it belongs to one session, even if the app is
+     * locked or another vault is opened meanwhile.
+     *
+     * @throws IllegalStateException if session is not active
+     */
+    fun <T> withMasterKey(use: (ByteArray) -> T): T {
+        val key = synchronized(lock) { masterKey?.copyOf() }
+        check(key != null) { "Session not active" }
+        return try {
+            use(key)
+        } finally {
+            key.fill(0)
+        }
+    }
+
+    /**
      * Moves the session to the key of a changed password, but only if the
      * session is the one under [oldEncryptionKey] (constant-time comparison):
      * compared and replaced under one lock. A session on another vault, or

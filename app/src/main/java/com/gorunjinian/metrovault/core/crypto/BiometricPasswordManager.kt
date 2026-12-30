@@ -1,7 +1,6 @@
 package com.gorunjinian.metrovault.core.crypto
 
 import android.content.Context
-import android.content.SharedPreferences
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
@@ -12,25 +11,21 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import android.util.Base64
-import com.gorunjinian.metrovault.core.crypto.BiometricSlotStore.Slot
 import com.gorunjinian.metrovault.core.logging.AppLog
+import com.gorunjinian.metrovault.core.storage.AppStorage
 
 /**
- * Stores the password of the biometric target, encrypted under a
- * biometric-bound Android Keystore key, so a fingerprint can stand in for
- * typing it.
+ * Seals and opens the secret a fingerprint stands in for, with a Keystore key
+ * that only works right after a fingerprint.
  *
- * Targets are [TARGET_MAIN], [TARGET_DECOY] and [TARGET_DURESS]. Only one is
- * active at a time (the user's biometric target preference), so there is one
- * slot under neutral names (see [BiometricSlotStore]). The duress target
- * stores a random token rather than a password: the unlock screen treats a
- * successful biometric decrypt of that slot as the trigger for the duress
- * wipe, so the on-screen flow is indistinguishable from a real unlock.
+ * Targets are [TARGET_MAIN], [TARGET_DECOY] and [TARGET_DURESS]. There is one
+ * slot, so only one is active at a time. The duress target stores a random
+ * token rather than a password: the unlock screen treats a successful
+ * decrypt of that slot as the trigger for the duress wipe, so the on-screen
+ * flow is indistinguishable from a real unlock.
  *
- * Methods taking a `target` expect the one in the settings: it picks the
- * per-target key of a slot carried over from an older release, and
- * [decryptPassword] checks the slot against it. [TARGET_NONE] (and any
- * unknown value) has no slot, so queries answer false or null.
+ * The slot itself is part of the settings ([FingerprintSettings]).
+ * SecureStorage writes and removes it, since that takes the open vault.
  */
 class BiometricPasswordManager(context: Context) {
 
@@ -40,11 +35,9 @@ class BiometricPasswordManager(context: Context) {
         private const val TRANSFORMATION =
             "${KeyProperties.KEY_ALGORITHM_AES}/${KeyProperties.BLOCK_MODE_GCM}/${KeyProperties.ENCRYPTION_PADDING_NONE}"
 
-        /** Plain SharedPreferences file holding the biometric-wrapped password. */
+        /** The file that held the slot in releases up to 4.1.0. */
         internal const val PREFS_NAME = "biometric_prefs"
 
-        // Canonical biometric target values. The settings persist them as
-        // codes (see BiometricTargetPreference).
         const val TARGET_MAIN = "main"
         const val TARGET_DECOY = "decoy"
         const val TARGET_DURESS = "duress"
@@ -54,8 +47,27 @@ class BiometricPasswordManager(context: Context) {
 
         /** Every alias a biometric key has ever been stored under. */
         private val ALL_KEY_ALIASES: List<String> =
-            listOf(BiometricSlotStore.SHARED_KEY_ALIAS) +
-                BiometricSlotStore.LEGACY_NAMES.values.map { it.keyAlias }
+            listOf(FingerprintSettings.SHARED_KEY_ALIAS) +
+                FingerprintSettings.LEGACY_NAMES.values.map { it.keyAlias }
+
+        /** What [plaintext], decrypted from [slot], holds. */
+        internal fun read(slot: FingerprintSlot, plaintext: ByteArray): DecryptResult {
+            if (!slot.isCurrent) {
+                // The bare secret. What it opens was only ever in the settings
+                val target = slot.plainTarget ?: return DecryptResult.Failed
+                return DecryptResult.Opened(target, String(plaintext, Charsets.UTF_8))
+            }
+            val opened = FingerprintPayload.decode(plaintext) ?: return DecryptResult.Failed
+            try {
+                if (slot.plainTarget != null && opened.target != slot.plainTarget) {
+                    AppLog.w(TAG) { "Biometric slot doesn't match the target in the settings" }
+                    return DecryptResult.TargetMismatch
+                }
+                return DecryptResult.Opened(opened.target, String(opened.secret, Charsets.UTF_8))
+            } finally {
+                opened.secret.fill(0)
+            }
+        }
     }
 
     /** What a fingerprint-authenticated decrypt produced. */
@@ -65,35 +77,47 @@ class BiometricPasswordManager(context: Context) {
 
         /**
          * The slot opened, but it was set up for a different target than the
-         * settings name. Only an enrollment cut short between its two writes
-         * leaves this. Act on neither: wiping, or opening a vault, could both be
-         * what the user didn't choose.
+         * settings name in the clear. Only a setup by 4.1.0 or older, cut
+         * short between its two writes, leaves this. Act on neither: wiping, or
+         * opening a vault, could both be what the user didn't choose.
          */
         data object TargetMismatch : DecryptResult
 
         data object Failed : DecryptResult
     }
 
-    private val prefs: SharedPreferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val storage by lazy { AppStorage.get(context) }
 
-    fun hasEncodedPassword(target: String): Boolean = BiometricSlotStore.read(prefs, target) != null
+    private fun slot(): FingerprintSlot? = FingerprintSettings.read(storage.settings.all)
+
+    /** Whether a fingerprint has something to open. */
+    fun hasSlot(): Boolean = slot()?.keyAlias != null
+
+    /**
+     * Whether the prompt may open by itself now. Read from the storage each time, since the
+     * answer must not be older than the slot: for a duress slot it is always no.
+     */
+    fun mayPromptByItself(): Boolean = FingerprintSettings.mayPromptByItself(storage.settings.all)
+
+    /** The key that opens [slot], or null when there is none. */
+    private fun keyOf(slot: FingerprintSlot): SecretKey? {
+        val alias = slot.keyAlias ?: return null
+        val keyStore = loadKeyStore()
+        if (!keyStore.containsAlias(alias)) return null
+        return keyStore.getKey(alias, null) as? SecretKey
+    }
 
     /**
      * Checks that the key sealing the stored slot is still valid (not
      * invalidated by new biometric enrollment). False when there is no slot,
      * when the key doesn't exist, or when it has been permanently invalidated.
      */
-    fun isKeyValid(target: String): Boolean {
-        val slot = BiometricSlotStore.read(prefs, target) ?: return false
+    fun isKeyValid(): Boolean {
+        val slot = slot() ?: return false
         return try {
-            val keyStore = loadKeyStore()
-            if (!keyStore.containsAlias(slot.keyAlias)) return false
-
-            val secretKey = keyStore.getKey(slot.keyAlias, null) as? SecretKey ?: return false
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-
+            val secretKey = keyOf(slot) ?: return false
             // This will throw KeyPermanentlyInvalidatedException if the key was invalidated
-            cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+            Cipher.getInstance(TRANSFORMATION).init(Cipher.ENCRYPT_MODE, secretKey)
             true
         } catch (_: KeyPermanentlyInvalidatedException) {
             // Key was invalidated due to new biometric enrollment
@@ -104,18 +128,14 @@ class BiometricPasswordManager(context: Context) {
         }
     }
 
-    fun getDecryptCipher(target: String): Cipher? {
-        val slot = BiometricSlotStore.read(prefs, target) ?: return null
+    fun getDecryptCipher(): Cipher? {
+        val slot = slot() ?: return null
         return try {
-            val keyStore = loadKeyStore()
-            if (!keyStore.containsAlias(slot.keyAlias)) return null
-
-            val secretKey = keyStore.getKey(slot.keyAlias, null) as? SecretKey ?: return null
-            val cipher = Cipher.getInstance(TRANSFORMATION)
+            val secretKey = keyOf(slot) ?: return null
             val iv = Base64.decode(slot.iv, Base64.DEFAULT)
-
-            cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(128, iv))
-            cipher
+            Cipher.getInstance(TRANSFORMATION).apply {
+                init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(128, iv))
+            }
         } catch (_: KeyPermanentlyInvalidatedException) {
             // Key was invalidated due to new biometric enrollment
             null
@@ -127,11 +147,10 @@ class BiometricPasswordManager(context: Context) {
 
     /**
      * Opens the stored slot with [cipher], which the fingerprint prompt has
-     * authenticated. A slot from an older release names no target, so it is
-     * taken to be [target], as older releases did.
+     * authenticated.
      */
-    fun decryptPassword(target: String, cipher: Cipher): DecryptResult {
-        val slot = BiometricSlotStore.read(prefs, target) ?: return DecryptResult.Failed
+    fun decryptPassword(cipher: Cipher): DecryptResult {
+        val slot = slot() ?: return DecryptResult.Failed
         val plaintext = try {
             cipher.doFinal(Base64.decode(slot.ciphertext, Base64.DEFAULT))
         } catch (e: Exception) {
@@ -139,35 +158,15 @@ class BiometricPasswordManager(context: Context) {
             return DecryptResult.Failed
         }
         try {
-            return when (slot) {
-                is Slot.Legacy -> DecryptResult.Opened(slot.target, String(plaintext, Charsets.UTF_8))
-                is Slot.Current -> {
-                    val opened = BiometricSlotPayload.decode(plaintext) ?: return DecryptResult.Failed
-                    try {
-                        if (opened.target != target) {
-                            AppLog.w(TAG) { "Biometric slot doesn't match the target in the settings" }
-                            DecryptResult.TargetMismatch
-                        } else {
-                            DecryptResult.Opened(opened.target, String(opened.secret, Charsets.UTF_8))
-                        }
-                    } finally {
-                        opened.secret.fill(0)
-                    }
-                }
-            }
+            return read(slot, plaintext)
         } finally {
             plaintext.fill(0)
         }
     }
 
-    /**
-     * Removes the stored slot and every biometric key. Callers pass nothing:
-     * there is only one slot, so they check the target in the settings first
-     * when only one target's setup should go.
-     */
-    fun removeBiometricData() {
-        BiometricSlotStore.clear(prefs)
-        deleteAllKeys()
+    /** Deletes every biometric key that [slot] doesn't need. */
+    internal fun deleteUnusedKeys(slot: FingerprintSlot?) {
+        deleteKeys(ALL_KEY_ALIASES - setOfNotNull(slot?.keyAlias))
     }
 
     /**
@@ -177,29 +176,12 @@ class BiometricPasswordManager(context: Context) {
     fun deleteAllKeys(): Boolean = deleteKeys(ALL_KEY_ALIASES)
 
     /**
-     * Moves the slot an older release left to the neutral names (see
-     * [BiometricSlotStore.migrateLegacy]), and deletes the per-target keys no
-     * slot can reach any more. [currentTarget] is the target in the settings.
-     * Run once at startup, before any screen reads the slot. Safe to repeat.
-     */
-    fun migrateLegacySlot(currentTarget: String) {
-        if (BiometricSlotStore.migrateLegacy(prefs, currentTarget)) {
-            AppLog.d(TAG) { "Biometric slot moved to neutral names" }
-        }
-        val stillNeeded = (BiometricSlotStore.read(prefs, currentTarget) as? Slot.Legacy)?.keyAlias
-        deleteKeys(BiometricSlotStore.LEGACY_NAMES.values.map { it.keyAlias } - setOfNotNull(stillNeeded))
-    }
-
-    /**
      * Gets or creates a cipher for encrypting the password with biometric protection.
      * If the existing key is permanently invalidated (e.g., new fingerprint enrolled),
      * it deletes the old key and creates a new one.
-     *
-     * @throws IllegalArgumentException for a target without a slot
      */
-    fun getEncryptCipher(target: String): Cipher {
-        require(target in ALL_TARGETS) { "No biometric slot for target '$target'" }
-        val alias = BiometricSlotStore.SHARED_KEY_ALIAS
+    fun getEncryptCipher(): Cipher {
+        val alias = FingerprintSettings.SHARED_KEY_ALIAS
         val keyStore = loadKeyStore()
 
         // Check if key exists and is still valid
@@ -217,7 +199,7 @@ class BiometricPasswordManager(context: Context) {
                 // and create a new one, and drop the ciphertext it sealed, which
                 // can never be opened again.
                 keyStore.deleteEntry(alias)
-                BiometricSlotStore.removeIfCurrent(prefs)
+                storage.edit { if (FingerprintSettings.read(settings)?.isCurrent == true) FingerprintSettings.remove(settings) }
                 needNewKey = true
             }
         }
@@ -255,29 +237,24 @@ class BiometricPasswordManager(context: Context) {
     }
 
     /**
-     * Seals [password] for [target] with a cipher from [getEncryptCipher] that
-     * the fingerprint prompt has authenticated, replacing whatever slot was
-     * stored. Once that is on disk, the per-target keys of older releases are
-     * deleted, since only one target is ever active.
+     * Seals [secret] for [target] with a cipher from [getEncryptCipher] that
+     * the fingerprint prompt has authenticated. Null when that fails.
      */
-    fun storeEncryptedPassword(password: String, target: String, cipher: Cipher): Boolean {
-        val secret = password.toByteArray(Charsets.UTF_8)
-        val payload = BiometricSlotPayload.encode(target, secret)
-        secret.fill(0)
-        if (payload == null) return false
+    internal fun seal(secret: String, target: String, cipher: Cipher): SealedSecret? {
+        val bytes = secret.toByteArray(Charsets.UTF_8)
+        val payload = FingerprintPayload.encode(target, bytes)
+        bytes.fill(0)
+        if (payload == null) return null
 
         return try {
             val encryptedBytes = cipher.doFinal(payload)
-            val stored = BiometricSlotStore.write(
-                prefs,
+            SealedSecret(
                 ciphertext = Base64.encodeToString(encryptedBytes, Base64.NO_WRAP),
                 iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
             )
-            if (stored) deleteKeys(BiometricSlotStore.LEGACY_NAMES.values.map { it.keyAlias })
-            stored
         } catch (e: Exception) {
-            AppLog.e(TAG, e) { "Failed to store encrypted password: ${e.message}" }
-            false
+            AppLog.e(TAG, e) { "Failed to encrypt the password: ${e.message}" }
+            null
         } finally {
             payload.fill(0)
         }

@@ -106,6 +106,7 @@ class SecureStorageWipeTest {
     fun `a duress unlock destroys the vaults and its session leaves nothing on disk`() {
         val storage = launch()
         assertTrue(storage.setMainPassword("main password"))
+        assertTrue(storage.verifyPassword("main password").success)
         assertTrue(storage.setDuressPassword("duress password").first)
         assertTrue(phone.launch().main.contains("password_hash"))
         assertTrue(storage.verifyPassword("duress password").isDuress)
@@ -128,6 +129,7 @@ class SecureStorageWipeTest {
     fun `a duress unlock destroys the vaults even when the Keystore fails in an unknown way`() {
         val storage = launch()
         assertTrue(storage.setMainPassword("main password"))
+        assertTrue(storage.verifyPassword("main password").success)
         assertTrue(storage.setDuressPassword("duress password").first)
         phone.keyDeletionFailure = { IllegalStateException("busy") }
         storage.enterDuressSession()
@@ -145,8 +147,8 @@ class SecureStorageWipeTest {
     fun `wallets and keys saved or deleted at the same moment all count`() {
         val app = phone.launch()
         val storages = List(2) { SecureStorage(context, { app }) } // the app has several as well
-        val sessions = SessionKeyManager.getInstance()
-        sessions.initializeSessionWithMasterKey(ByteArray(32) { 0x5A }, sessions.currentGeneration())
+        assertTrue(storages[0].setMainPassword("main password"))
+        assertTrue(storages[0].verifyPassword("main password").success)
         val pool = Executors.newFixedThreadPool(2)
         fun atOnce(change: (SecureStorage, String) -> Boolean) = pool
             .invokeAll(listOf("a", "b").mapIndexed { i, id -> Callable { change(storages[i], id) } })
@@ -167,7 +169,7 @@ class SecureStorageWipeTest {
             }
         } finally {
             pool.shutdown()
-            sessions.clearSession()
+            SessionKeyManager.getInstance().clearSession()
         }
     }
 

@@ -1,5 +1,6 @@
 package com.gorunjinian.metrovault.feature.settings
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -11,18 +12,20 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.gorunjinian.metrovault.R
-import com.gorunjinian.metrovault.core.crypto.SessionKeyManager
+import com.gorunjinian.metrovault.core.logging.AppLog
 import com.gorunjinian.metrovault.core.storage.SecureStorage
 import com.gorunjinian.metrovault.core.ui.components.MetroTopBar
 import com.gorunjinian.metrovault.core.ui.dialogs.VerifyPasswordDialog
 import com.gorunjinian.metrovault.core.ui.dialogs.PasswordGatedWarningDialog
 import com.gorunjinian.metrovault.data.model.WalletKeys
 import com.gorunjinian.metrovault.data.model.WalletMetadata
+import com.gorunjinian.metrovault.data.repository.signsWithout
 import com.gorunjinian.metrovault.domain.Wallet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -39,6 +42,7 @@ fun WalletKeysScreen(
     secureStorage: SecureStorage,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     
     // Keys list - loaded immediately since authentication was done in AdvancedSettingsScreen
@@ -69,16 +73,19 @@ fun WalletKeysScreen(
     var isDeleting by remember { mutableStateOf(false) }
     var deletionImpact by remember { mutableStateOf(KeyDeletionImpact()) }
 
-    // Load keys on composition, and after a change. A lock can come while that is saved: the keys
-    // can't be read then, and this screen is about to go
+    // Load keys on composition, and after a change. A lock can come at any time: the keys can't be
+    // read then, and this screen is about to go
     fun loadKeys() {
-        if (!SessionKeyManager.getInstance().isSessionActive.value) return
-        keys = secureStorage.loadAllWalletKeys(wallet.isDecoyMode)
+        try {
+            keys = secureStorage.loadAllWalletKeys(wallet.isDecoyMode)
+        } catch (e: IllegalStateException) {
+            AppLog.w("WalletKeysScreen") { "Keys can't be read: ${e.message}" }
+        }
     }
 
     // Every delete starts with the warning, which lists the wallets the deletion affects
     fun requestDeleteKey(key: WalletKeys) {
-        deletionImpact = keyDeletionImpact(key.keyId, secureStorage.loadAllWalletMetadata(wallet.isDecoyMode))
+        deletionImpact = keyDeletionImpact(key.keyId, wallet.wallets.value)
         keyToDelete = key
     }
     
@@ -510,58 +517,12 @@ fun WalletKeysScreen(
             onDismiss = { keyToDelete = null },
             onVerified = {
                 if (isDeleting) return@PasswordGatedWarningDialog
-                val isDecoy = wallet.isDecoyMode
                 isDeleting = true
                 scope.launch {
-                    // First, delete all wallets that reference this key
-                    val walletsList = secureStorage.loadAllWalletMetadata(isDecoy)
-                    for (w in walletsList) {
-                        if (!w.keyIds.contains(key.keyId)) continue
-                        if (!w.signsWithout(key.keyId)) {
-                            // A single-sig wallet, or a multisig with nothing else to sign with
-                            wallet.deleteWallet(w.id)
-                            continue
-                        }
-                        // A multisig that keeps other local keys or an external cosigner just
-                        // loses this key reference
-                        val updatedKeyIds = w.keyIds.filter { it != key.keyId }
-                        // Update cosigner isLocal flags
-                        val updatedCosigners = w.multisigConfig?.cosigners?.map { cosigner ->
-                            if (cosigner.keyId == key.keyId) {
-                                cosigner.copy(isLocal = false, keyId = null)
-                            } else {
-                                cosigner
-                            }
-                        }
-                        val updatedConfig = w.multisigConfig?.copy(
-                            cosigners = updatedCosigners ?: emptyList(),
-                            localKeyFingerprints = w.multisigConfig.localKeyFingerprints.filter {
-                                !it.equals(key.fingerprint, ignoreCase = true)
-                            }
-                        )
-                        // The wallet's fingerprint was this key's: take the next signer's
-                        val nextSigner = updatedConfig?.cosigners?.let { cosigners ->
-                            cosigners.firstOrNull { it.isLocal } ?: cosigners.firstOrNull { it.isExternal }
-                        }
-                        val masterFingerprint = if (w.masterFingerprint.equals(key.fingerprint, ignoreCase = true)) {
-                            nextSigner?.fingerprint ?: w.masterFingerprint
-                        } else {
-                            w.masterFingerprint
-                        }
-                        val updatedMetadata = w.copy(
-                            keyIds = updatedKeyIds,
-                            multisigConfig = updatedConfig,
-                            masterFingerprint = masterFingerprint
-                        )
-                        withContext(Dispatchers.IO) { secureStorage.updateWalletMetadata(updatedMetadata, isDecoy) }
+                    val deleted = wallet.deleteKey(key)
+                    if (!deleted) {
+                        Toast.makeText(context, "Failed to delete the key", Toast.LENGTH_SHORT).show()
                     }
-
-                    // Now delete the key; one a wallet still references is kept
-                    withContext(Dispatchers.IO) { secureStorage.deleteWalletKey(key.keyId, isDecoy) }
-
-                    // Refresh wallet list
-                    wallet.refreshWallets()
-
                     isDeleting = false
                     keyToDelete = null
                     loadKeys()
@@ -592,16 +553,9 @@ fun WalletKeysScreen(
 }
 
 /**
- * Whether this wallet can still sign once [keyId] is deleted: a multisig with another local key,
- * or with a cosigner whose seed the user scans to sign (even one this key also holds).
- */
-private fun WalletMetadata.signsWithout(keyId: String): Boolean =
-    isMultisig && (keyIds.any { it != keyId } || multisigConfig?.cosigners?.any { it.isExternal } == true)
-
-/**
- * What deleting a key does to the vault's wallets, for the delete warning. Mirrors the
- * deletion in the password dialog's `onVerified`: a wallet goes with the key when the key is
- * its only signer, and a multisig wallet with other signers ([signsWithout]) just loses this one.
+ * What deleting a key does to the vault's wallets, for the delete warning. Mirrors
+ * [Wallet.deleteKey]: a wallet goes with the key when the key is its only signer, and a multisig
+ * wallet with other signers ([signsWithout]) just loses this one.
  */
 private class KeyDeletionImpact(
     val deletedWallets: List<String> = emptyList(),
@@ -609,7 +563,7 @@ private class KeyDeletionImpact(
 )
 
 private fun keyDeletionImpact(keyId: String, wallets: List<WalletMetadata>): KeyDeletionImpact {
-    val (losingKey, deleted) = wallets
+    val [losingKey, deleted] = wallets
         .filter { keyId in it.keyIds }
         .partition { it.signsWithout(keyId) }
     return KeyDeletionImpact(

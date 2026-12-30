@@ -3,7 +3,6 @@ package com.gorunjinian.metrovault.feature.settings
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.gorunjinian.metrovault.core.crypto.BiometricPasswordManager
 import com.gorunjinian.metrovault.core.logging.AppLog
 import com.gorunjinian.metrovault.core.storage.SecureStorage
 import com.gorunjinian.metrovault.core.storage.StorageUnavailableException
@@ -62,23 +61,25 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         // Safety net: an unprovisioned app with leftover data on disk
         // (a wipe cut short by a process kill) is wiped before the
         // repository below reads the store, so no reload is needed.
-        SecureStorage(getApplication()).wipeResidueIfUnprovisioned()
-        val preferences = UserPreferencesRepository(getApplication())
-        migrateBiometricSlot(preferences.biometricTarget.value)
-        return preferences
+        val storage = SecureStorage(getApplication())
+        storage.wipeResidueIfUnprovisioned()
+        takeOverFingerprintSlot(storage)
+        return UserPreferencesRepository(getApplication())
     }
 
     /**
-     * Moves a fingerprint setup made by an older release to neutral storage
-     * names. Here, before any screen reads it. A failure only means the old
-     * names stay for now: the slot keeps working under either, and the next
+     * Moves a fingerprint setup made by an older release into the storage.
+     * Here, before any screen reads it. A failure only means that the
+     * fingerprint can't be used for now: the old file stays, and the next
      * launch tries again.
      */
-    private fun migrateBiometricSlot(target: String) {
+    private fun takeOverFingerprintSlot(storage: SecureStorage) {
         try {
-            BiometricPasswordManager(getApplication()).migrateLegacySlot(target)
+            storage.takeOverFingerprintSlot()
+        } catch (e: StorageUnavailableException) {
+            throw e
         } catch (e: Exception) {
-            AppLog.e(TAG, e) { "Biometric slot migration failed: ${e.message}" }
+            AppLog.e(TAG, e) { "The fingerprint setup couldn't be moved: ${e.message}" }
         }
     }
 
