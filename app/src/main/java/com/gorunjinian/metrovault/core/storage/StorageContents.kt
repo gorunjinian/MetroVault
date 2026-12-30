@@ -62,7 +62,7 @@ internal class StorageContents(
             val entries = this[section]
             out.writeByte(section.code)
             out.writeInt(entries.size)
-            for ((name, value) in entries) {
+            for ([name, value] in entries) {
                 out.writeText(name)
                 out.writeValue(value)
             }

@@ -59,7 +59,7 @@ internal object LegacyPreferencesDecoder {
         try {
             val entries = HashMap<String, Any>()
             var unreadable = 0
-            for ((encryptedName, encryptedValue) in stored) {
+            for ([encryptedName, encryptedValue] in stored) {
                 try {
                     val name = decryptName(encryptedName, fileName, nameKeys)
                     val value = decryptValue(encryptedValue as String, encryptedName, valueKeys)
@@ -83,12 +83,12 @@ internal object LegacyPreferencesDecoder {
     // ==================== Entries ====================
 
     private fun decryptName(encryptedName: String, fileName: String, keys: Map<Int, ByteArray>): String {
-        val (key, ciphertext) = keyAndCiphertext(encryptedName, keys)
+        val [key, ciphertext] = keyAndCiphertext(encryptedName, keys)
         return String(decryptAesSiv(key, ciphertext, fileName.toByteArray()), Charsets.UTF_8)
     }
 
     private fun decryptValue(encryptedValue: String, encryptedName: String, keys: Map<Int, ByteArray>): Any? {
-        val (key, ciphertext) = keyAndCiphertext(encryptedValue, keys)
+        val [key, ciphertext] = keyAndCiphertext(encryptedValue, keys)
         if (ciphertext.size < 12 + 16) throw IOException("Value too short")
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, ciphertext, 0, 12))

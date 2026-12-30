@@ -146,7 +146,7 @@ internal class AppStorage(
         }
 
         var failure: GeneralSecurityException? = null
-        for ((key, wrapped) in sealed.wrappedKeys.entries.sortedBy { it.key.code }) {
+        for ([key, wrapped] in sealed.wrappedKeys.entries.sortedBy { it.key.code }) {
             val candidate = try {
                 keys.decrypt(key, wrapped, SealedStorage.WRAP_CONTEXT)
             } catch (e: GeneralSecurityException) {

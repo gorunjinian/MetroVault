@@ -28,7 +28,7 @@ abstract class MapPreferences : SharedPreferences {
     protected abstract fun update(durable: Boolean, change: (Map<String, Any>) -> Map<String, Any>): Boolean
 
     override fun getAll(): MutableMap<String, *> =
-        entries().mapValuesTo(HashMap<String, Any>()) { (_, value) -> if (value is Set<*>) HashSet(value) else value }
+        entries().mapValuesTo(HashMap<String, Any>()) { [_, value] -> if (value is Set<*>) HashSet(value) else value }
 
     override fun getString(key: String?, defValue: String?): String? = entries()[key] as? String ?: defValue
 
@@ -106,7 +106,7 @@ abstract class MapPreferences : SharedPreferences {
 
             val written = update(durable) { current ->
                 val next = if (clear) HashMap() else HashMap(current)
-                for ((key, value) in changes) {
+                for ([key, value] in changes) {
                     if (value == null) next.remove(key) else next[key] = value
                 }
                 next

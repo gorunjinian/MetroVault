@@ -105,7 +105,7 @@ internal class SealedStorage private constructor(
             val count = wrappedKeys.size or if (untouchedImport) UNTOUCHED_IMPORT else 0
             val buffer = ByteBuffer.allocate(MAGIC.size + 2 + wrappedKeys.values.sumOf { 3 + it.size })
             buffer.put(MAGIC).put(VERSION.toByte()).put(count.toByte())
-            for ((key, wrapped) in wrappedKeys) {
+            for ([key, wrapped] in wrappedKeys) {
                 buffer.put(key.code.toByte()).putShort(wrapped.size.toShort()).put(wrapped)
             }
             return buffer.array()

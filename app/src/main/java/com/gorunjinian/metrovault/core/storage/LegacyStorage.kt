@@ -82,7 +82,7 @@ internal class LegacyStorage(private val files: LegacyFiles, private val keys: S
      */
     fun read(): StorageContents {
         var contents = StorageContents()
-        for ((section, name) in FILES) {
+        for ([section, name] in FILES) {
             if (!files.exists(name)) continue
             val decoded = try {
                 LegacyPreferencesDecoder.decode(name, files.read(name)) { encrypted ->
