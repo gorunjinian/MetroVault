@@ -245,6 +245,34 @@ class SealedVaultsTest {
         }
     }
 
+    /**
+     * Up to 3.8.7, changing the decoy password from a main session left the decoy vault's seeds
+     * under the old password. The record held the vault's key then, so it can't stay as it is.
+     */
+    @Test
+    fun `an old record gives no key away although none of its vault's seeds can be read`() {
+        val decoy = OldVault(DECOY, 700, 1)
+        val lostSeed = OldVault("the password before").entries("d").getValue("wallet_key_d")
+        phone.installOldRelease(
+            OldVault(MAIN).let { it.entries("z", "a") + ("password_hash" to it.record) },
+            decoy.entries("d") + mapOf("decoy_password_hash" to decoy.record, "wallet_key_d" to lostSeed)
+        )
+        repeat(2) {
+            unlock(DECOY)
+            val record = PasswordHash.fromStorageString(app.decoy.getString("decoy_password_hash", null)!!)
+            assertEquals(PasswordHash.VERSION_VERIFIER, record.version)
+            assertThrows(IllegalStateException::class.java) {
+                SealedVault.open(app.decoy.getString("vault", null)!!, KeyDerivation.deriveWalletEncryptionKey(record.hash))
+            }
+            // A main wallet made right after that change is under this password and salt
+            assertEquals(PasswordHash.fromStorageString(decoy.record).salt.toList(), record.salt.toList())
+            assertEquals(listOf(wallet("d")), storage.loadAllWalletMetadata(true))
+            val vaultKey = KeyDerivation.deriveWalletEncryptionKey(sessions.withMasterKey { it.copyOf() })
+            assertEquals(lostSeed, SealedVault.open(app.decoy.getString("vault", null)!!, vaultKey)["wallet_key_d"])
+        }
+        assertOpens(MAIN, false, "z", "a")
+    }
+
     @Test
     fun `an old vault opens and works although it can't be sealed yet`() {
         installOldRelease(OldVault(MAIN, 700, 1), OldVault(DECOY), OldVault(DURESS))

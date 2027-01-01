@@ -623,13 +623,14 @@ class SecureStorage internal constructor(
         masterKey: ByteArray
     ) {
         if (stored.version >= PasswordHash.VERSION_VERIFIER) return
-        val upgraded = PasswordHash(
-            KeyDerivation.deriveVerifier(masterKey), stored.salt, stored.iterations
-        )
-        if (prefs.save(key, upgraded.toStorageString())) {
+        if (prefs.save(key, verifierRecord(stored, masterKey).toStorageString())) {
             AppLog.d(TAG) { "Upgraded password record to verifier format" }
         }
     }
+
+    /** [stored] in the verifier format, for the same [masterKey]: salt and iterations stay. */
+    private fun verifierRecord(stored: PasswordHash, masterKey: ByteArray) =
+        PasswordHash(KeyDerivation.deriveVerifier(masterKey), stored.salt, stored.iterations)
 
     /** Saves [value] and waits for the disk. Returns whether it got there. */
     @SuppressLint("UseKtx") // the KTX edit {} drops commit()'s result
@@ -641,6 +642,10 @@ class SecureStorage internal constructor(
      * - a record from before 3.9.5, with fewer iterations or its key in the clear, is replaced.
      *   The password stays the same but the key changes, so its seeds are encrypted anew;
      * - what the fingerprint opens goes out of the settings, once that is known for certain.
+     *
+     * A vault with seeds of which none can be decrypted keeps its key and salt: up to 3.8.7,
+     * changing the decoy password from a main session left the decoy seeds like that, and a main
+     * wallet made next under the decoy vault's key. Only the key in the clear goes then.
      *
      * If it can't be saved, on a full disk for one, the vault opens as it is and the next
      * unlock tries again.
@@ -657,9 +662,12 @@ class SecureStorage internal constructor(
         byFingerprint: Boolean
     ): ByteArray? {
         if (DuressSession.isActive) return null
-        fun write(renewed: NewRecord?): Boolean = try {
+        fun write(renewed: NewRecord?, sameKeyRecord: PasswordHash? = null): Boolean = try {
             synchronized(VAULT_LOCK) {
-                storage.edit { writeVault(vault, masterKey, renewed, byFingerprint) }
+                storage.edit {
+                    writeVault(vault, masterKey, renewed, byFingerprint)
+                    if (sameKeyRecord != null) this[vault.section][vault.recordName] = sameKeyRecord.toStorageString()
+                }
             }
         } catch (e: Exception) {
             AppLog.e(TAG, e) { "A vault can't be brought up to date: ${e.message}" }
@@ -674,7 +682,10 @@ class SecureStorage internal constructor(
         }
         val slot = FingerprintSettings.read(storage.settings.all)
         val targetCanGo = slot != null && canHideTarget(slot, vault, byFingerprint)
-        if (targetCanGo || !storageOf(vault).contains(KEY_VAULT)) write(renewed = null)
+        val withoutKey = if (stored.version < PasswordHash.VERSION_VERIFIER) verifierRecord(stored, masterKey) else null
+        if (withoutKey != null || targetCanGo || !storageOf(vault).contains(KEY_VAULT)) {
+            write(renewed = null, sameKeyRecord = withoutKey)
+        }
         return null
     }
 

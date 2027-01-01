@@ -57,7 +57,10 @@ output (which doubled as the master key) in a 3-part `salt:hash:iterations`
 record, with 210,000 iterations. Such records are still accepted. The first
 unlock with the password replaces the record by one in the verifier format with a
 new salt and the current iteration count, and encrypts the vault's data under the
-new key, all in the same write.
+new key, all in the same write. If the vault has seeds but none of them can be
+decrypted, its key stays, and with it the salt and the iteration count: only the
+record's format changes, so that it no longer holds the key. Changing the decoy
+password from the main vault left the decoy vault's seeds like that up to v3.8.7.
 
 **Unused records:** The storage always holds three records, for the main, decoy and
 duress passwords. The record of a password that isn't set is made of random bytes
@@ -347,6 +350,8 @@ passwords, each guess at the full cost of PBKDF2.
   - A vault from release 4.1.0 or older is sealed when it is first opened. Until
     the decoy password is next used, the old decoy vault's wallet names and
     fingerprints, and that it exists, can still be read inside the Keystore layer
+  - A decoy vault with seeds of which none can be decrypted keeps the iteration
+    count of its old record (see Legacy records), which an unused record never has
   - A decoy vault that outgrows 64 KB (some 40 ordinary wallets) is larger than an
     unused one
   - Two copies of the contents from different times show which block changed. If the
@@ -1122,9 +1127,9 @@ it looks the same whether a decoy password, a duress password, both or neither
 are set. The same holds inside this layer, for someone who can use the Keystore key
 (see [Sealed Vaults](#sealed-vaults), also for the limits).
 
-- **Size**: the contents are padded to 256 KB, enough for over a hundred ordinary
-  wallets, then to 512 KB, and so on. Only the rough total of a very large
-  collection shows
+- **Size**: the contents are padded to 256 KB, enough until one of the two vaults
+  outgrows its smallest size of 64 KB, then to 512 KB, and so on. Only the rough
+  total of a large collection shows
 - **Two copies**: each save encrypts everything anew, so comparing two copies
   shows only that something was saved in between, not what or in which vault. The
   file's modification time likewise only tells when the last save was
