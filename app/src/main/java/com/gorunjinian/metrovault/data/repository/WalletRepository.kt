@@ -3,6 +3,8 @@ package com.gorunjinian.metrovault.data.repository
 import com.gorunjinian.metrovault.core.crypto.SecureByteArray
 import com.gorunjinian.metrovault.core.logging.AppLog
 import com.gorunjinian.metrovault.core.storage.SecureStorage
+import com.gorunjinian.metrovault.data.model.WalletKeys
+import com.gorunjinian.metrovault.data.model.WalletMetadata
 import com.gorunjinian.metrovault.data.model.WalletState
 import com.gorunjinian.metrovault.domain.manager.PassphraseManager
 import com.gorunjinian.metrovault.domain.service.bitcoin.BitcoinService
@@ -190,34 +192,62 @@ class WalletRepository(
         activeWalletId?.let { walletStates[it] }
 
     /**
+     * Runs a [change] to the open vault off the main thread. Which vault that is gets decided
+     * once, before it starts: a lock in the middle resets the mode to main.
+     */
+    private suspend fun inThisVault(change: suspend (isDecoy: Boolean) -> Boolean): Boolean {
+        val isDecoy = getIsDecoyMode()
+        return withContext(Dispatchers.IO) { change(isDecoy) }
+    }
+
+    /**
      * Deletes a wallet and its associated keys from storage.
      * Unloads the wallet from memory first.
      * Cleans up keys that are no longer referenced by any wallet.
      */
-    suspend fun deleteWallet(walletId: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun deleteWallet(walletId: String): Boolean = inThisVault { isDecoy ->
         try {
             // Get metadata before deletion to check keyIds
-            val metadata = secureStorage.loadWalletMetadata(walletId, getIsDecoyMode())
-            val keyIds = metadata?.keyIds ?: emptyList()
+            val keyIds = secureStorage.loadWalletMetadata(walletId, isDecoy)?.keyIds.orEmpty()
 
+            // Delete the wallet, and the keys no other wallet references. If that didn't reach the
+            // disk the wallet is still there, so it stays listed
             unloadWallet(walletId)
+            if (!secureStorage.deleteWallet(walletId, isDecoy)) return@inThisVault false
             walletList.remove(walletId)
 
-            // Delete wallet (metadata and secrets)
-            val deleted = secureStorage.deleteWallet(walletId, getIsDecoyMode())
-
-            // Delete keys no wallet references any more. A key still in use drops a passphrase
-            // that was saved for the deleted wallet alone
-            for (keyId in keyIds) {
-                if (!secureStorage.deleteKeyIfUnreferenced(keyId, getIsDecoyMode())) {
-                    passphraseManager.dropUnneededPassphrase(keyId, getIsDecoyMode())
-                }
-            }
+            // A key still in use drops a passphrase that was saved for the deleted wallet alone
+            for (keyId in keyIds) passphraseManager.dropUnneededPassphrase(keyId, isDecoy)
 
             AppLog.d(TAG) { "Wallet deleted" }
-            deleted
+            true
         } catch (e: Exception) {
             AppLog.e(TAG, e) { "Failed to delete wallet: ${e.message}" }
+            false
+        }
+    }
+
+    /**
+     * Deletes a saved key, along with every wallet that can't sign without it. A multisig wallet
+     * that can ([signsWithout]) stays and just loses this key.
+     */
+    suspend fun deleteKey(key: WalletKeys): Boolean = inThisVault { isDecoy ->
+        try {
+            val [losingKey, deleted] = secureStorage.loadAllWalletMetadata(isDecoy)
+                .filter { key.keyId in it.keyIds }
+                .partition { it.signsWithout(key.keyId) }
+            val updated = losingKey.map { it.without(key) }
+
+            deleted.forEach { unloadWallet(it.id) }
+            val done = secureStorage.deleteWalletKey(key.keyId, deleted.map { it.id }.toSet(), updated, isDecoy)
+            if (done) {
+                deleted.forEach { walletList.remove(it.id) }
+                updated.forEach { walletList.replace(it) }
+                AppLog.d(TAG) { "Key deleted with ${deleted.size} wallet(s)" }
+            }
+            done
+        } catch (e: Exception) {
+            AppLog.e(TAG, e) { "Failed to delete key: ${e.message}" }
             false
         }
     }
@@ -227,12 +257,12 @@ class WalletRepository(
      * Updates both storage and in-memory state.
      */
     suspend fun renameWallet(walletId: String, newName: String): Boolean =
-        withContext(Dispatchers.IO) {
+        inThisVault { isDecoy ->
             try {
-                val metadata = walletList.find(walletId) ?: return@withContext false
+                val metadata = walletList.find(walletId) ?: return@inThisVault false
 
                 val updated = metadata.copy(name = newName)
-                if (secureStorage.updateWalletMetadata(updated, getIsDecoyMode())) {
+                if (secureStorage.updateWalletMetadata(updated, isDecoy)) {
                     walletList.replace(updated)
                     walletStates[walletId]?.rename(newName)
                     AppLog.d(TAG) { "Wallet renamed" }
@@ -258,10 +288,10 @@ class WalletRepository(
      * Persists the current wallet order to storage.
      * Call after swapping wallets to save the new order.
      */
-    suspend fun saveWalletListOrder(): Boolean = withContext(Dispatchers.IO) {
+    suspend fun saveWalletListOrder(): Boolean = inThisVault { isDecoy ->
         try {
             val orderedIds = walletList.current.map { it.id }
-            val success = secureStorage.saveWalletOrder(orderedIds, getIsDecoyMode())
+            val success = secureStorage.saveWalletOrder(orderedIds, isDecoy)
             if (success) AppLog.d(TAG) { "Wallet order saved" }
             success
         } catch (e: Exception) {
@@ -303,4 +333,34 @@ class WalletRepository(
         AppLog.d(TAG) { "Full session wipe: $keyCount keys + $metadataCount metadata cleared" }
     }
 
+}
+
+/**
+ * Whether this wallet can still sign once [keyId] is deleted: a multisig with another local key,
+ * or with a cosigner whose seed the user scans to sign (even one this key also holds).
+ */
+internal fun WalletMetadata.signsWithout(keyId: String): Boolean =
+    isMultisig && (keyIds.any { it != keyId } || multisigConfig?.cosigners?.any { it.isExternal } == true)
+
+/** This multisig wallet once [key] is deleted: the cosigner stays, but no longer signs here. */
+private fun WalletMetadata.without(key: WalletKeys): WalletMetadata {
+    val config = multisigConfig?.let { config ->
+        config.copy(
+            cosigners = config.cosigners.map {
+                if (it.keyId == key.keyId) it.copy(isLocal = false, keyId = null) else it
+            },
+            localKeyFingerprints = config.localKeyFingerprints.filterNot { it.equals(key.fingerprint, ignoreCase = true) }
+        )
+    }
+    // The wallet's fingerprint was this key's: take the next signer's
+    val nextSigner = config?.cosigners?.let { cosigners ->
+        cosigners.firstOrNull { it.isLocal } ?: cosigners.firstOrNull { it.isExternal }
+    }
+    return copy(
+        keyIds = keyIds - key.keyId,
+        multisigConfig = config,
+        masterFingerprint = nextSigner?.fingerprint
+            ?.takeIf { masterFingerprint.equals(key.fingerprint, ignoreCase = true) }
+            ?: masterFingerprint
+    )
 }

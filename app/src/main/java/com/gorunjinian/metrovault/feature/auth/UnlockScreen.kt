@@ -125,10 +125,7 @@ fun UnlockScreen(
     }
 
     val isBiometricAvailable = remember(biometricManager) { biometricManager.isBiometricAvailable() }
-    val canUnlockWithBiometrics = uiState.biometricsEnabled &&
-        isBiometricAvailable &&
-        uiState.hasBiometricPassword &&
-        uiState.biometricTarget != UserPreferencesRepository.BIOMETRIC_TARGET_NONE
+    val canUnlockWithBiometrics = uiState.canUseFingerprint && isBiometricAvailable
 
     fun unlockWithBiometrics() {
         activity?.let { act ->
@@ -179,14 +176,13 @@ fun UnlockScreen(
     val shouldAutoPrompt = autoPromptArmed &&
         biometricAutoPrompt &&
         canUnlockWithBiometrics &&
-        uiState.biometricTarget != UserPreferencesRepository.BIOMETRIC_TARGET_DURESS &&
         !uiState.isAuthenticating &&
         fileNotice?.holdsAutoPrompt != true &&
         lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
     LaunchedEffect(shouldAutoPrompt) {
         if (shouldAutoPrompt) {
             autoPromptArmed = false
-            unlockWithBiometrics()
+            if (viewModel.mayPromptByItself()) unlockWithBiometrics()
         }
     }
 

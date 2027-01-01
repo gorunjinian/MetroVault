@@ -2,7 +2,7 @@ package com.gorunjinian.metrovault.data.model
 
 /**
  * Wallet metadata - non-sensitive data for display.
- * Stored as plain JSON within EncryptedSharedPreferences.
+ * Stored as plain JSON within AppStorage, which encrypts it.
  * 
  * FIELD DEFINITIONS:
  * - hasPassphrase: Controls wallet unlock behavior

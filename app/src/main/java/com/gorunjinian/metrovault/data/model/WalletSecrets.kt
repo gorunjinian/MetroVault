@@ -12,7 +12,7 @@ import com.gorunjinian.metrovault.domain.service.bitcoin.PassphraseSeeds
  * All new code should use WalletKey which provides centralized key management.
  *
  * Security: Single encryption layer via session key (derived from password via PBKDF2+HKDF)
- * stored within EncryptedSharedPreferences (Android Keystore backed).
+ * stored within AppStorage (Android Keystore backed).
  *
  * STORAGE MODEL:
  * - bip39Seed: 512-bit hex-encoded seed derived from mnemonic + passphrase

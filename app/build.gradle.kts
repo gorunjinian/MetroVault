@@ -177,8 +177,7 @@ dependencies {
     implementation(libs.lifecycle.viewmodel.compose)
     implementation(libs.navigation.compose)
 
-    // Crypto & Security
-    implementation(libs.security.crypto)
+    // Security
     implementation(libs.biometric)
 
     // QR Code
@@ -217,6 +216,8 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.secp256k1.jvm.test)
     testImplementation(libs.json)
+    testImplementation(libs.tink)
     androidTestImplementation(libs.junit.ext)
+    androidTestImplementation(libs.security.crypto)
     androidTestImplementation(libs.espresso.core)
 }

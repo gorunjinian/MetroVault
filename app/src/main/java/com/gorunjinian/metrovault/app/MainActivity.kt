@@ -10,6 +10,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import com.gorunjinian.metrovault.navigation.AppNavigation
+import com.gorunjinian.metrovault.core.storage.AppStorage
 import com.gorunjinian.metrovault.core.ui.theme.MetroVaultTheme
 import com.gorunjinian.metrovault.core.util.SecurityUtils
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -20,6 +21,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.ViewModelProvider
 import com.gorunjinian.metrovault.data.repository.UserPreferencesRepository
 import com.gorunjinian.metrovault.domain.Wallet
+import com.gorunjinian.metrovault.feature.auth.StorageProblemScreen
 import com.gorunjinian.metrovault.feature.file.PsbtFilePicker
 import com.gorunjinian.metrovault.feature.file.PsbtFileViewModel
 import com.gorunjinian.metrovault.feature.settings.SettingsViewModel
@@ -50,7 +52,8 @@ class MainActivity : FragmentActivity() {
 
         installSplashScreen().apply {
             setKeepOnScreenCondition {
-                settingsViewModel.UserPreferencesRepository.value == null
+                settingsViewModel.UserPreferencesRepository.value == null &&
+                    settingsViewModel.storageProblem.value == null
             }
         }
 
@@ -61,6 +64,7 @@ class MainActivity : FragmentActivity() {
 
         setContent {
             val userPreferencesRepository by settingsViewModel.UserPreferencesRepository.collectAsState()
+            val storageProblem by settingsViewModel.storageProblem.collectAsState()
 
             // Wait for UserPreferencesRepository to be initialized
             // The splash screen should keep showing until this is ready
@@ -94,6 +98,14 @@ class MainActivity : FragmentActivity() {
                         )
                     }
                 }
+            } else if (storageProblem != null) {
+                // The settings are in the storage too, so this follows the system theme
+                MetroVaultTheme(darkTheme = isSystemInDarkTheme(), dynamicColor = false) {
+                    val isOpening by settingsViewModel.isOpening.collectAsState()
+                    storageProblem?.let { problem ->
+                        StorageProblemScreen(problem, isOpening, onRetry = settingsViewModel::openStorage)
+                    }
+                }
             } else {
                 // Show themed background while preferences load to prevent blank screen
                 MetroVaultTheme(
@@ -119,6 +131,8 @@ class MainActivity : FragmentActivity() {
         // Lock the app and wipe all sensitive keys from memory when backgrounded
         // User will need to re-authenticate when returning to the app
         Wallet.getInstance(applicationContext).emergencyWipe()
+        // Android may kill the app from here on: a changed setting must be on disk by then
+        AppStorage.get(applicationContext).flush()
         // A PSBT read from a file waits for one unlock, so leaving the app before that drops it, and
         // how a save ended is no one's business once the app is left. A rotation pauses the app too,
         // but nobody has left.

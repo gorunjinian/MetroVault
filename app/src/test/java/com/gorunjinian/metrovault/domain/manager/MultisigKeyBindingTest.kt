@@ -30,8 +30,7 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * Which saved keys a multisig wallet is registered with: [WalletCreationManager.createMultisigWallet]
  * and [SecureStorage.refreshMultisigKeyBindings] on a vault held in RAM, as in a duress session.
- * A key can't be stored here (SecureStorage encodes it with android.util.Base64, a stub in unit
- * tests), so the manager is given the saved keys; the wallets it writes are read back from the vault.
+ * The manager is given the saved keys; the wallets it writes are read back from the vault.
  */
 class MultisigKeyBindingTest {
 

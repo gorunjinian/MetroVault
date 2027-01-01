@@ -12,7 +12,9 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.gorunjinian.metrovault.R
 import com.gorunjinian.metrovault.core.ui.components.MetroTopBar
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.gorunjinian.metrovault.core.storage.SecureStorage
 import com.gorunjinian.metrovault.core.ui.components.SettingsInfoCard
 import com.gorunjinian.metrovault.core.ui.components.SettingsItem
@@ -34,8 +36,7 @@ fun AdvancedSettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val autoOpenSingleWalletMain by userPreferencesRepository.autoOpenSingleWalletMain.collectAsState()
-    val autoOpenSingleWalletDecoy by userPreferencesRepository.autoOpenSingleWalletDecoy.collectAsState()
+    var autoOpenEnabled by remember { mutableStateOf(secureStorage.opensSingleWallet(wallet.isDecoyMode)) }
     val autoExpandEnabled by userPreferencesRepository.autoExpandSingleWallet.collectAsState()
     val differentAccountsEnabled by userPreferencesRepository.differentAccountsEnabled.collectAsState()
     val bip85Enabled by userPreferencesRepository.bip85Enabled.collectAsState()
@@ -70,8 +71,6 @@ fun AdvancedSettingsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Auto-open single wallet
-            val autoOpenEnabled = if (wallet.isDecoyMode) autoOpenSingleWalletDecoy else autoOpenSingleWalletMain
-
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -105,10 +104,10 @@ fun AdvancedSettingsScreen(
                 Switch(
                     checked = autoOpenEnabled,
                     onCheckedChange = { enabled ->
-                        if (wallet.isDecoyMode) {
-                            userPreferencesRepository.setAutoOpenSingleWalletDecoy(enabled)
-                        } else {
-                            userPreferencesRepository.setAutoOpenSingleWalletMain(enabled)
+                        val isDecoy = wallet.isDecoyMode
+                        scope.launch {
+                            val saved = withContext(Dispatchers.IO) { secureStorage.setOpensSingleWallet(enabled, isDecoy) }
+                            if (saved) autoOpenEnabled = enabled
                         }
                     }
                 )

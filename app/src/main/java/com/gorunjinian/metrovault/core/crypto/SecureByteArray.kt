@@ -155,34 +155,6 @@ class SecureByteArray(size: Int) : Closeable {
         }
     }
 
-    // ==================== Unsafe Access (Deprecated) ====================
-
-    /**
-     * Gets the underlying byte array directly.
-     *
-     * **DEPRECATED:** This method exposes the internal array reference, which
-     * undermines the security guarantees of SecureByteArray. External code
-     * holding this reference can access data even after [close] is called.
-     *
-     * **Migration guide:**
-     * - For writing data in: use [copyFrom] instead
-     * - For reading data out: use [copyTo] instead
-     * - For string conversion: use [asString] instead
-     * - For System.arraycopy destination: use [copyFrom]
-     *
-     * @return Direct reference to internal array (DO NOT STORE THIS REFERENCE)
-     */
-    @Deprecated(
-        message = "Direct array access is unsafe. Use copyFrom(), copyTo(), or asString() instead.",
-        replaceWith = ReplaceWith("copyFrom(source) or copyTo(dest) or asString()")
-    )
-    fun get(): ByteArray {
-        synchronized(stateLock) {
-            checkNotClosed()
-            return data ?: throw IllegalStateException("Data has been cleared")
-        }
-    }
-
     /**
      * Zeros the memory and marks as closed
      */

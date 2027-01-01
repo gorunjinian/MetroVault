@@ -92,9 +92,8 @@ class WalletCreationManager(
             val (spScanPubKeyHex, spSpendPubKeyHex) =
                 if (isSp) deriveSilentPaymentPubKeys(mnemonic, passphrase, fullPath, accountNumber) else "" to ""
 
-            val storedKey = storeWalletKey(mnemonic, passphrase, requiresPassphraseEntry, fingerprint, isDecoyMode)
-                ?: return@withContext WalletCreationResult.Error(WalletCreationError.STORAGE_FAILED)
-            val keyId = storedKey.keyId
+            val key = keyForNewWallet(mnemonic, passphrase, requiresPassphraseEntry, fingerprint, isDecoyMode)
+            val keyId = key.key.keyId
 
             val metadata = WalletMetadata(
                 id = UUID.randomUUID().toString(),
@@ -111,23 +110,14 @@ class WalletCreationManager(
                 silentPaymentSpendPubKey = spSpendPubKeyHex
             )
 
-            // Key material is already saved in the WalletKey above
-            if (!persistNewWallet(metadata, isDecoyMode)) {
-                // Undo the key step: restore a shared key this wallet rewrote, or delete a key
-                // nothing else uses
-                val replacedKey = storedKey.replaced
-                if (replacedKey != null) {
-                    secureStorage.saveWalletKey(replacedKey, isDecoyMode)
-                } else {
-                    secureStorage.deleteKeyIfUnreferenced(keyId, isDecoyMode)
-                }
+            if (!persistNewWallet(metadata, key.key.takeIf { key.isChanged }, isDecoyMode)) {
                 return@withContext WalletCreationResult.Error(WalletCreationError.STORAGE_FAILED)
             }
 
             // Refresh multisig key bindings in case this new key is a cosigner. A cosigner takes a
             // key only once the key's seed gives the xpub its setup lists; this key's full seed is
             // at hand here, even when only its base seed is stored
-            val newKeySeed by lazy { fullSeedHex(mnemonic, passphrase) }
+            val newKeySeed by lazy { seedHex(mnemonic, passphrase) }
             val updatedMultisigs = secureStorage.refreshMultisigKeyBindings(isDecoyMode, savedKeys(isDecoyMode)) { key, cosigner ->
                 val seed = if (key.keyId == keyId) newKeySeed else passphraseManager.getSessionKeySeed(key.keyId)
                 LocalCosigners.proves(key, cosigner, seed)
@@ -223,7 +213,7 @@ class WalletCreationManager(
             )
 
             // Metadata only - no secrets stored for multisig wallets
-            if (!persistNewWallet(metadata, isDecoyMode)) {
+            if (!persistNewWallet(metadata, key = null, isDecoyMode)) {
                 AppLog.e(TAG) { "Failed to save multisig wallet metadata" }
                 return@withContext null
             }
@@ -239,15 +229,12 @@ class WalletCreationManager(
         }
     }
 
-    /**
-     * The key a new wallet uses. [replaced] is the key as it was before this creation rewrote it,
-     * kept to restore it if the wallet then fails to save; null when the key wasn't rewritten.
-     */
-    private class StoredKey(val keyId: String, val replaced: WalletKeys? = null)
+    /** The key a new wallet uses. [isChanged] when it isn't stored like this yet. */
+    private class KeyForWallet(val key: WalletKeys, val isChanged: Boolean)
 
     /**
-     * Stores the WalletKey for a new wallet, or reuses the one already holding [mnemonic] under
-     * [fingerprint] (mnemonic + passphrase). Returns null when a write failed.
+     * Makes the WalletKey for a new wallet, or finds the one already holding [mnemonic] under
+     * [fingerprint] (mnemonic + passphrase). Saves nothing: the key goes to disk with the wallet.
      *
      * A new key holds the full seed, or only the base seed when [requiresPassphraseEntry]. A
      * reused key may hold either, depending on the wallets already using it. When this wallet
@@ -255,34 +242,36 @@ class WalletCreationManager(
      * the full seed: wallets that ask for the passphrase still ask for it, and deleting this
      * wallet drops the passphrase again (PassphraseManager.dropUnneededPassphrase).
      */
-    private fun storeWalletKey(
+    private fun keyForNewWallet(
         mnemonic: List<String>,
         passphrase: String,
         requiresPassphraseEntry: Boolean,
         fingerprint: String,
         isDecoyMode: Boolean
-    ): StoredKey? {
+    ): KeyForWallet {
         val existingKey = findExistingKey(mnemonic, fingerprint, isDecoyMode)
         return when {
             existingKey == null -> {
-                // Store seed WITH passphrase (wallet ready to use), or WITHOUT it when it must be
-                // entered on open (base seed)
-                val seedPassphrase = if (requiresPassphraseEntry) "" else passphrase
-                saveNewWalletKey(mnemonic, seedPassphrase, fingerprint, isDecoyMode)
-                    ?.let { keyId ->
-                        AppLog.d(TAG) { "Created new key" }
-                        StoredKey(keyId)
-                    }
+                // Holds the seed WITH passphrase (wallet ready to use), or WITHOUT it when it must
+                // be entered on open (base seed)
+                AppLog.d(TAG) { "Creating a new key" }
+                val newKey = WalletKeys(
+                    keyId = UUID.randomUUID().toString(),
+                    mnemonic = mnemonic.joinToString(" "),
+                    bip39Seed = seedHex(mnemonic, if (requiresPassphraseEntry) "" else passphrase),
+                    fingerprint = fingerprint,
+                    label = secureStorage.getNextKeyLabel(isDecoyMode)
+                )
+                KeyForWallet(newKey, isChanged = true)
             }
             requiresPassphraseEntry || passphraseManager.storedSeedMatches(existingKey, fingerprint) -> {
                 AppLog.d(TAG) { "Reusing existing key for new wallet" }
-                StoredKey(existingKey.keyId)
+                KeyForWallet(existingKey, isChanged = false)
             }
-            saveFullSeed(existingKey, mnemonic, passphrase, isDecoyMode) -> {
-                AppLog.d(TAG) { "Reusing existing key, now holding the full seed" }
-                StoredKey(existingKey.keyId, replaced = existingKey)
+            else -> {
+                AppLog.d(TAG) { "Reusing existing key, now to hold the full seed" }
+                KeyForWallet(existingKey.copy(bip39Seed = seedHex(mnemonic, passphrase)), isChanged = true)
             }
-            else -> null
         }
     }
 
@@ -297,56 +286,12 @@ class WalletCreationManager(
         }
     }
 
-    /**
-     * Rewrites [key] to hold the full seed, [mnemonic] + [passphrase]. Returns false when the
-     * write failed. The seed bytes are wiped before returning.
-     */
-    private fun saveFullSeed(
-        key: WalletKeys,
-        mnemonic: List<String>,
-        passphrase: String,
-        isDecoyMode: Boolean
-    ): Boolean {
-        val seedBytes = MnemonicCode.toSeed(mnemonic, passphrase)
-        try {
-            return secureStorage.saveWalletKey(key.copy(bip39Seed = seedBytes.toHexString()), isDecoyMode)
-        } finally {
-            seedBytes.fill(0)
-        }
-    }
-
     /** The hex BIP39 seed of [mnemonic] + [passphrase]; the seed bytes are wiped before returning. */
-    private fun fullSeedHex(mnemonic: List<String>, passphrase: String): String {
+    private fun seedHex(mnemonic: List<String>, passphrase: String): String {
         val seedBytes = MnemonicCode.toSeed(mnemonic, passphrase)
         try {
             return seedBytes.toHexString()
         } finally {
-            seedBytes.fill(0)
-        }
-    }
-
-    /**
-     * Stores a new WalletKey holding [mnemonic] and the BIP39 seed derived with [seedPassphrase].
-     * Returns its keyId, or null when the write failed. The seed bytes are wiped before returning.
-     */
-    private fun saveNewWalletKey(
-        mnemonic: List<String>,
-        seedPassphrase: String,
-        fingerprint: String,
-        isDecoyMode: Boolean
-    ): String? {
-        val seedBytes = MnemonicCode.toSeed(mnemonic, seedPassphrase)
-        try {
-            val walletKeys = WalletKeys(
-                keyId = UUID.randomUUID().toString(),
-                mnemonic = mnemonic.joinToString(" "),
-                bip39Seed = seedBytes.toHexString(),
-                fingerprint = fingerprint,
-                label = secureStorage.getNextKeyLabel(isDecoyMode)
-            )
-            return if (secureStorage.saveWalletKey(walletKeys, isDecoyMode)) walletKeys.keyId else null
-        } finally {
-            // Securely wipe seed bytes from memory
             seedBytes.fill(0)
         }
     }
@@ -375,13 +320,12 @@ class WalletCreationManager(
     }
 
     /**
-     * Saves a new wallet's metadata, appends it to the stored display order and publishes it to
-     * the in-memory list. Returns false, publishing nothing, when the metadata write fails.
+     * Saves a new wallet, last in the display order, together with its [key] unless that is stored
+     * already, and publishes it to the in-memory list. Returns false, with nothing saved or
+     * published, when the write fails.
      */
-    private fun persistNewWallet(metadata: WalletMetadata, isDecoyMode: Boolean): Boolean {
-        if (!secureStorage.saveWalletMetadata(metadata, isDecoyMode)) return false
-        val order = secureStorage.loadWalletOrder(isDecoyMode).orEmpty() + metadata.id
-        secureStorage.saveWalletOrder(order, isDecoyMode)
+    private fun persistNewWallet(metadata: WalletMetadata, key: WalletKeys?, isDecoyMode: Boolean): Boolean {
+        if (!secureStorage.saveNewWallet(metadata, key, isDecoyMode)) return false
         walletList.add(metadata)
         return true
     }

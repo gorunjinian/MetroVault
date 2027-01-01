@@ -1,7 +1,6 @@
 package com.gorunjinian.metrovault.core.storage
 
 import com.gorunjinian.metrovault.core.crypto.KeyDerivation
-import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
@@ -92,17 +91,7 @@ internal object UnlockRecordCheck {
             derive(password, randomSalt(), iterations - record.iterations).fill(0)
         }
 
-        val matches = if (record.version >= PasswordHash.VERSION_VERIFIER) {
-            val verifier = KeyDerivation.deriveVerifier(masterKey)
-            try {
-                MessageDigest.isEqual(verifier, record.hash)
-            } finally {
-                verifier.fill(0)
-            }
-        } else {
-            MessageDigest.isEqual(masterKey, record.hash)
-        }
-        if (!matches) {
+        if (!record.matches(masterKey)) {
             masterKey.fill(0)
             return null
         }

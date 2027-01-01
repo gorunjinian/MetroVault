@@ -74,7 +74,9 @@ class LoginAttemptManager(context: Context) {
 
         val lockoutUntil = System.currentTimeMillis() + delay
         val nowElapsed = SystemClock.elapsedRealtime()
-        prefs.edit {
+        // On disk before the answer is shown: killing the app right after a
+        // wrong password must not take the attempt back
+        prefs.edit(commit = true) {
             putInt(KEY_FAILED_ATTEMPTS, newAttempts)
             putLong(KEY_LOCKOUT_UNTIL, lockoutUntil)
             putLong(KEY_LAST_ATTEMPT, System.currentTimeMillis())

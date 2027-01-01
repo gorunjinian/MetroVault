@@ -13,7 +13,7 @@ import org.json.JSONObject
      * - Multisig wallets have 0-N keyId references (for local signing keys)
      *
      * SECURITY:
-     * - Stored as encrypted JSON (session key + EncryptedSharedPreferences)
+     * - Stored as encrypted JSON (session key + AppStorage)
      * - Fingerprint stored for fast cosigner matching (avoids re-derivation)
      * - Label is user-facing only (not sensitive)
      *
