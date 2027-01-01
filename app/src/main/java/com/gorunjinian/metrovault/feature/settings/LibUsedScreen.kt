@@ -45,7 +45,6 @@ fun LibUsedScreen(
         Library("Navigation Compose", "UI & Design", "Navigation for Compose apps", "2.10.2"),
 
         // Security & Crypto
-        Library("AndroidX Security Crypto", "Security", "Encrypted SharedPreferences", "1.1.0"),
         Library("AndroidX Biometric", "Security", "Fingerprint & face authentication", "1.4.0"),
         Library("Vaultovich", "Bitcoin", "Bitcoin keys, PSBT, descriptors & transaction signing", "0.3.2"),
         Library("Secp256k1 KMP", "Cryptography", "Bitcoin elliptic curve cryptography", "0.26.0"),
@@ -53,8 +52,8 @@ fun LibUsedScreen(
         // QR Code
         Library("ZXing Core", "QR Code", "Barcode/QR code processing library", "3.6.0"),
         Library("ZXing Android Embedded", "QR Code", "Android camera integration for ZXing", "4.3.0"),
-        Library("BC-UR Kotlin", "QR Code", "BC-UR v1/v2 encoding with CBOR serialization", "1.1.0"),
-        Library("BBQr", "QR Code", "Multi-frame QR code encoding/decoding", "1.1.0"),
+        Library("BC-UR Kotlin", "QR Code", "BC-UR v1/v2 encoding with CBOR serialization", "1.1.1"),
+        Library("BBQr", "QR Code", "Multi-frame QR code encoding/decoding", "1.1.1"),
 
         // Concurrency
         Library("Kotlin Coroutines", "Concurrency", "Asynchronous programming support", "1.11.0"),
