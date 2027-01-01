@@ -33,10 +33,10 @@ fun LibUsedScreen(
     val libraries = listOf(
         // Core Android
         Library("Kotlin Standard Library", "Language", "Core Kotlin runtime, collections & utilities", "2.5.0"),
-        Library("AndroidX Core KTX", "Core Android", "Kotlin extensions for Android core", "1.19.1"),
+        Library("AndroidX Core KTX", "Core Android", "Kotlin extensions for Android core", "1.20.0"),
         Library("AndroidX AppCompat", "Core Android", "Backward-compatible Android components", "1.8.0"),
-        Library("AndroidX Activity KTX", "Core Android", "Kotlin extensions for Activity", "1.13.0"),
-        Library("AndroidX Fragment KTX", "Core Android", "Kotlin extensions for Fragment", "1.9.1"),
+        Library("AndroidX Activity KTX", "Core Android", "Kotlin extensions for Activity", "1.13.1"),
+        Library("AndroidX Fragment KTX", "Core Android", "Kotlin extensions for Fragment", "1.9.2"),
         Library("AndroidX Splash Screen", "Core Android", "Modern splash screen API", "1.2.0"),
 
         // UI & Design
