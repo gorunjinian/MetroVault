@@ -1,0 +1,7 @@
+- Back up your seeds first: app data moves to new encrypted storage
+- Fixes silent payments shown as change, or lost to the recipient
+- Wallets sign only their own coins; multisig keys are proven to be yours
+- Messages are shown in full before signing
+- No secrets on screen after a lock; the decoy password can't reset failed attempts
+- Optional PSBT files (microSD, USB)
+- Opens pre-4.0 wallets with accented passphrases again
